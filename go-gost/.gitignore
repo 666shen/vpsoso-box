@@ -1,0 +1,6 @@
+/gost
+/gost_*
+/gost-*
+/vpsoso-agent
+*.sha256
+*.exe
