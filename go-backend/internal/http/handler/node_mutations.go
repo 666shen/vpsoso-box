@@ -506,34 +506,46 @@ func dockerInstallCommand(version, panelAddr, secret string, privileged bool) st
 		privilegedFlag = " --privileged"
 	}
 	script := fmt.Sprintf(`set -eu
-name=flyx-agent
-data=/etc/flyx-agent
-destination=/etc/flyx-agent
-current=$(docker inspect -f '{{.Name}}' flyx-agent 2>/dev/null || true)
+name=vpsoso-box-agent
+data=/etc/vpsoso-box-agent
+destination=/etc/vpsoso-box-agent
+current=$(docker inspect -f '{{.Name}}' vpsoso-box-agent 2>/dev/null || true)
 legacy=$(docker inspect -f '{{.Config.Image}}' flux_agent 2>/dev/null || true)
 case "$legacy" in %s) ;; *) legacy= ;; esac
+if [ -z "$legacy" ]; then
+  legacy=$(docker inspect -f '{{.Config.Image}}' flyx-agent 2>/dev/null || true)
+  case "$legacy" in %s) legacy_name=flyx-agent ;; *) legacy= ;; esac
+else
+  legacy_name=flux_agent
+fi
 if [ -n "$current" ] && [ -n "$legacy" ]; then
   echo '同时发现新旧节点容器，请先确认要重装的实例' >&2
   exit 1
 fi
-if [ -n "$legacy" ]; then name=flux_agent; destination=/etc/flux_agent; fi
+if [ -n "$legacy" ]; then
+  name="$legacy_name"
+  if [ "$legacy_name" = "flux_agent" ]; then destination=/etc/flux_agent; else destination=/etc/flyx-agent; fi
+fi
 if [ -n "$current$legacy" ]; then
-  data=$(docker inspect -f '{{range .Mounts}}{{if or (eq .Destination "/etc/flyx-agent") (eq .Destination "/etc/flux_agent")}}{{if eq .Type "volume"}}{{.Name}}{{else}}{{.Source}}{{end}}{{println}}{{end}}{{end}}' "$name")
+  data=$(docker inspect -f '{{range .Mounts}}{{if or (eq .Destination "/etc/vpsoso-box-agent") (eq .Destination "/etc/flyx-agent") (eq .Destination "/etc/flux_agent")}}{{if eq .Type "volume"}}{{.Name}}{{else}}{{.Source}}{{end}}{{println}}{{end}}{{end}}' "$name")
   case "$data" in ''|*'
 '*) echo '无法唯一识别节点数据挂载，重装已停止' >&2; exit 1;; esac
 fi
 image=%s
 if ! docker pull "$image"; then
   image=%s
-  docker pull "$image"
-  destination=/etc/flux_agent
+  if ! docker pull "$image"; then
+    image=%s
+    docker pull "$image"
+    destination=/etc/flux_agent
+  fi
 fi
 if [ -n "$current$legacy" ]; then docker rm -f "$name"; fi
 docker run -d --name "$name" --restart unless-stopped --network host --cap-add NET_ADMIN%s \
   -v "$data:$destination" -e FLYX_AGENT_DATA_DIR="$destination" \
   -e FLYX_AGENT_ADDR=%s -e FLUX_AGENT_ADDR=%s \
   -e FLYX_AGENT_SECRET=%s -e FLUX_AGENT_SECRET=%s "$image"`,
-		flyxImagePattern(owner), quote("ghcr.io/"+owner+"/flyx-agent:"+version), quote("ghcr.io/"+owner+"/flux-agent:"+version), privilegedFlag, quote(panelAddr), quote(panelAddr), quote(secret), quote(secret))
+		flyxImagePattern(owner), flyxImagePattern(owner), quote("ghcr.io/"+owner+"/vpsoso-box-agent:"+version), quote("ghcr.io/"+owner+"/flyx-agent:"+version), quote("ghcr.io/"+owner+"/flux-agent:"+version), privilegedFlag, quote(panelAddr), quote(panelAddr), quote(secret), quote(secret))
 	return "sh -c " + quote(script)
 }
 
@@ -551,31 +563,31 @@ func dockerComposeInstallCommand(version, panelAddr, secret string, privileged b
   echo '检测到旧版 flux_agent 容器；请先使用 Docker 安装命令升级，或停止并移除旧容器后再执行。' >&2
   exit 1;;
 esac
-mkdir -p /opt/docker/flyx-agent
+mkdir -p /opt/docker/vpsoso-box-agent
 # The file holds the node secret: create it unreadable to other users.
-(umask 077 && cat > /opt/docker/flyx-agent/docker-compose.yaml) <<'EOF'
+(umask 077 && cat > /opt/docker/vpsoso-box-agent/docker-compose.yaml) <<'EOF'
 services:
-  flyx-agent:
-    image: ghcr.io/%s/flyx-agent:%s
-    container_name: flyx-agent
+  vpsoso-box-agent:
+    image: ghcr.io/%s/vpsoso-box-agent:%s
+    container_name: vpsoso-box-agent
     restart: unless-stopped
     network_mode: host
     cap_add:
       - NET_ADMIN
 %s    volumes:
-      - /etc/flyx-agent:/etc/flyx-agent
+      - /etc/vpsoso-box-agent:/etc/vpsoso-box-agent
     environment:
-      FLYX_AGENT_DATA_DIR: "/etc/flyx-agent"
+      FLYX_AGENT_DATA_DIR: "/etc/vpsoso-box-agent"
       FLYX_AGENT_ADDR: %s
       FLUX_AGENT_ADDR: %s
       FLYX_AGENT_SECRET: %s
       FLUX_AGENT_SECRET: %s
 EOF
-chmod 600 /opt/docker/flyx-agent/docker-compose.yaml
-if docker container inspect flyx-agent >/dev/null 2>&1; then
-  docker rm -f flyx-agent >/dev/null
+chmod 600 /opt/docker/vpsoso-box-agent/docker-compose.yaml
+if docker container inspect vpsoso-box-agent >/dev/null 2>&1; then
+  docker rm -f vpsoso-box-agent >/dev/null
 fi
-docker compose -f /opt/docker/flyx-agent/docker-compose.yaml up -d`,
+docker compose -f /opt/docker/vpsoso-box-agent/docker-compose.yaml up -d`,
 		flyxImagePattern(owner), owner, version, privilegedLine, value(panelAddr), value(panelAddr), value(secret), value(secret))
 }
 

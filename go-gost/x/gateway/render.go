@@ -37,6 +37,9 @@ func ValidateRoute(r Route) error {
 	default:
 		return fmt.Errorf("不支持的路由模式: %q", r.Mode)
 	}
+	if r.Mode == ModeRealitySelf && r.BackendPort == 0 {
+		return nil
+	}
 	if r.BackendPort < 1 || r.BackendPort > 65535 {
 		return fmt.Errorf("域名 %s 的后端端口无效: %d", d, r.BackendPort)
 	}
@@ -103,7 +106,15 @@ func RenderNginxConfig(req ApplyRequest) (string, error) {
 			nginxKey = "." + strings.TrimPrefix(nginxKey, "*.")
 		}
 		switch r.Mode {
-		case ModeRealitySelf, ModeRealityNeighbor:
+		case ModeRealitySelf:
+			if r.BackendPort <= 0 || r.BackendPort == req.HTTPSPort {
+				b.WriteString(fmt.Sprintf("        %-36s caddy_https;\n", nginxKey))
+			} else {
+				up := fmt.Sprintf("reality_%d", r.BackendPort)
+				realityPorts[r.BackendPort] = up
+				b.WriteString(fmt.Sprintf("        %-36s %s;\n", nginxKey, up))
+			}
+		case ModeRealityNeighbor:
 			up := fmt.Sprintf("reality_%d", r.BackendPort)
 			realityPorts[r.BackendPort] = up
 			b.WriteString(fmt.Sprintf("        %-36s %s;\n", nginxKey, up))

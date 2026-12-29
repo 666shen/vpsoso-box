@@ -388,12 +388,14 @@ export default function GatewayPage() {
 
       return;
     }
+    const fallbackPort =
+      routeDraft.mode === "reality_self" ? Number(httpsPort) || 444 : 8080;
     const res = await saveGatewayRoute({
       id: editingRoute?.id,
       nodeId,
       domain: routeDraft.domain.trim(),
       mode: routeDraft.mode,
-      backendPort: Number(routeDraft.port) || 8080,
+      backendPort: Number(routeDraft.port) || fallbackPort,
       decoyTemplate: routeDraft.decoy,
       useCfHeaders: routeDraft.cf,
       remark: routeDraft.remark.trim(),
@@ -915,12 +917,33 @@ export default function GatewayPage() {
                   size="sm"
                   variant="bordered"
                   onSelectionChange={(keys) => {
-                    const k = String(Array.from(keys)[0] || "caddy_proxy");
+                    const k = String(
+                      Array.from(keys)[0] || "caddy_proxy",
+                    ) as RouteDraft["mode"];
 
-                    setRouteDraft((prev) => ({
-                      ...prev,
-                      mode: k as RouteDraft["mode"],
-                    }));
+                    setRouteDraft((prev) => {
+                      let nextPort = prev.port;
+
+                      if (!editingRoute) {
+                        if (
+                          k === "reality_self" &&
+                          (!prev.port || prev.port === "8080")
+                        ) {
+                          nextPort = httpsPort || "444";
+                        } else if (
+                          k === "caddy_proxy" &&
+                          prev.port === (httpsPort || "444")
+                        ) {
+                          nextPort = "8080";
+                        }
+                      }
+
+                      return {
+                        ...prev,
+                        mode: k,
+                        port: nextPort,
+                      };
+                    });
                   }}
                 >
                   <SelectItem key="caddy_proxy">
@@ -938,7 +961,9 @@ export default function GatewayPage() {
                   description={
                     routeDraft.mode === "caddy_proxy"
                       ? "本地网站或面板监听端口（例如 Vpsoso Box 前端 6366 / 博客 3000）"
-                      : "本地 Xray / sing-box 入站监听的 127.0.0.1 端口"
+                      : routeDraft.mode === "reality_self"
+                        ? `纯伪装站直接填 ${httpsPort || "444"}（直连 Caddy 展示伪装站并签发证书），后续新建 Reality 节点时会自动联动接管`
+                        : "本地 Xray / sing-box 入站监听的 127.0.0.1 端口"
                   }
                   label="本地后端端口"
                   size="sm"

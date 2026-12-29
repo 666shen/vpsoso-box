@@ -63,6 +63,7 @@ install_panel() {
     local pub_ip
     pub_ip=$(curl -fsSL --max-time 4 https://api.ipify.org 2>/dev/null || curl -fsSL --max-time 4 https://ifconfig.me 2>/dev/null || echo "")
 
+    local target_ver="${VPSOSO_VERSION:-latest}"
     if [ ! -f "${INSTALL_DIR}/.env" ]; then
         local jwt_secret
         jwt_secret=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
@@ -70,9 +71,16 @@ install_panel() {
 JWT_SECRET=${jwt_secret}
 FRONTEND_PORT=${FRONTEND_PORT}
 BACKEND_PORT=${BACKEND_PORT}
-FLYX_VERSION=latest
+FLYX_VERSION=${target_ver}
 VPSOSO_DEFAULT_PANEL_ADDR=${pub_ip:+${pub_ip}:${BACKEND_PORT}}
 EOF
+    else
+        # 更新面板时同步重置版本为目标版本（默认 latest），避免之前在 Web 端锁定旧版本后更新无效
+        if grep -q '^FLYX_VERSION=' "${INSTALL_DIR}/.env"; then
+            sed -i "s|^FLYX_VERSION=.*|FLYX_VERSION=${target_ver}|" "${INSTALL_DIR}/.env"
+        else
+            echo "FLYX_VERSION=${target_ver}" >>"${INSTALL_DIR}/.env"
+        fi
     fi
 
     cat <<'EOF' >"${COMPOSE_FILE}"
@@ -106,8 +114,8 @@ services:
       - "${FRONTEND_PORT:-6366}:80"
 EOF
 
-    echo -e "${YELLOW}正在拉取并启动 Vpsoso Box 主控面板...${NC}"
-    cd "${INSTALL_DIR}" && docker compose pull && docker compose up -d
+    echo -e "${YELLOW}正在拉取并启动 Vpsoso Box 主控面板 (${target_ver})...${NC}"
+    cd "${INSTALL_DIR}" && docker compose pull && docker compose up -d --force-recreate
     local display_ip="${pub_ip:-服务器IP}"
     echo -e "${GREEN}✅ Vpsoso Box 安装完成！${NC}"
     echo -e "${CYAN}访问地址: http://${display_ip}:${FRONTEND_PORT}${NC}"

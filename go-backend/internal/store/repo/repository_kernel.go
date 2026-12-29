@@ -189,6 +189,8 @@ func (r *Repository) SaveNodeInbound(in *model.NodeInbound) error {
 		"rate_up_mbps":          in.RateUpMbps,
 		"rate_down_mbps":        in.RateDownMbps,
 		"outbound_ip_strategy":  in.OutboundIPStrategy,
+		"reuse_443":             in.Reuse443,
+		"reality_mode":          in.RealityMode,
 		"updated_time":          in.UpdatedTime,
 	}).Error
 }

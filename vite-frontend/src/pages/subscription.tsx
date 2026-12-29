@@ -38,6 +38,7 @@ import {
   getSubscriptions,
   orderNodeGroups,
   orderSubscriptions,
+  previewNodeGroup,
   previewSubscription,
   resetSubscription,
   resetSubscriptionTraffic,
@@ -371,33 +372,54 @@ function SubscriptionEditor({
       : `${draft.pickedInboundIds.length + draft.pickedSourceIds.length}`;
 
   const runPreview = async () => {
-    if (draft.groupIds.length === 0) return;
     setPreviewing(true);
     try {
-      const res = await previewSubscription(
-        toSubPayload(draft, draft.groupIds),
-      );
+      const grpRes = await previewNodeGroup({
+        name: draft.name.trim() || "preview",
+        sourceAll: draft.nodeMode === "all",
+        inboundIds: draft.nodeMode === "all" ? [] : draft.pickedInboundIds,
+        sourceIds: draft.nodeMode === "all" ? [] : draft.pickedSourceIds,
+        options: {
+          ...EMPTY_GROUP_OPTIONS,
+          addFlag: draft.addFlag,
+          dedupe: draft.dedupe,
+        },
+      });
 
-      if (res.code === 0 && res.data) {
-        setPreview(res.data);
-      } else {
-        toast.error(res.msg || "预览失败");
+      if (grpRes.code !== 0 || !grpRes.data) {
+        toast.error(grpRes.msg || "预览失败");
+
+        return;
       }
+
+      let templatesPreview: SubPreview["templates"] = undefined;
+
+      if (draft.groupIds.length > 0 && templateOn) {
+        const subRes = await previewSubscription(
+          toSubPayload(draft, draft.groupIds),
+        );
+
+        if (subRes.code === 0 && subRes.data?.templates) {
+          templatesPreview = subRes.data.templates;
+        }
+      }
+
+      setPreview({
+        items: grpRes.data.items ?? [],
+        total: grpRes.data.total ?? 0,
+        dropped: grpRes.data.dropped ?? 0,
+        templates: templatesPreview,
+      });
     } finally {
       setPreviewing(false);
     }
   };
 
   useEffect(() => {
-    if (
-      step === "quota" &&
-      !preview &&
-      !previewing &&
-      draft.groupIds.length > 0
-    ) {
+    if (step === "quota" && !preview && !previewing) {
       void runPreview();
     }
-  }, [step, preview, draft.groupIds.length]);
+  }, [step, preview]);
 
   return (
     <>
@@ -811,15 +833,7 @@ function SubscriptionEditor({
             </Section>
 
             <Section title="当前订阅节点预览">
-              {draft.groupIds.length === 0 ? (
-                <p className="text-xs text-default-500">
-                  新建订阅将在保存时按「① 选节点」中的选择自动生成节点清单（
-                  {draft.nodeMode === "all"
-                    ? `当前全部 ${activeInbounds.length} 个启用节点`
-                    : `已选 ${draft.pickedInboundIds.length} 个节点 + ${draft.pickedSourceIds.length} 个订阅源`}
-                  ）。
-                </p>
-              ) : previewing ? (
+              {previewing ? (
                 <p className="py-4 text-center text-xs text-default-400">
                   正在生成节点预览...
                 </p>
@@ -835,21 +849,28 @@ function SubscriptionEditor({
                       刷新预览
                     </button>
                   </div>
-                  <div className="max-h-48 divide-y divide-divider overflow-y-auto rounded-lg border border-divider text-xs">
-                    {preview.items.map((item, idx) => (
-                      <div
-                        key={`${item.name}-${idx}`}
-                        className="flex items-center justify-between gap-2 px-3 py-1.5"
-                      >
-                        <span className="truncate font-medium text-foreground">
-                          {item.name}
-                        </span>
-                        <span className="shrink-0 font-mono text-[10px] text-default-400">
-                          {item.protocol.toUpperCase()}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
+                  {preview.items.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-default-400">
+                      当前条件下暂无可下发节点，请回到「①
+                      选节点」确认已启用节点或订阅源
+                    </p>
+                  ) : (
+                    <div className="max-h-48 divide-y divide-divider overflow-y-auto rounded-lg border border-divider text-xs">
+                      {preview.items.map((item, idx) => (
+                        <div
+                          key={`${item.name}-${idx}`}
+                          className="flex items-center justify-between gap-2 px-3 py-1.5"
+                        >
+                          <span className="truncate font-medium text-foreground">
+                            {item.name}
+                          </span>
+                          <span className="shrink-0 font-mono text-[10px] text-default-400">
+                            {item.protocol.toUpperCase()}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {Object.keys(preview.templates ?? {}).length > 0 && (
                     <div className="space-y-2 pt-1">
                       <div className="flex flex-wrap gap-1.5">

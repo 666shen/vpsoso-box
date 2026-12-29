@@ -786,6 +786,7 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 		return
 	}
 	// VPSOSO Box: 443 端口复用与 Reality 双模式（自有域名伪装站 / 邻居域名）自动编排
+	prevReuse443 := update && row.Reuse443 == 1
 	reuse443 := row.Reuse443 == 1
 	if req.Reuse443 != nil {
 		reuse443 = *req.Reuse443
@@ -821,6 +822,9 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 			// TCP 协议复用 443 时内核仅监听回环端口，对外由 Nginx 443 按 SNI 转发，防止内部端口裸露
 			in.Listen = "127.0.0.1"
 		}
+	} else if prevReuse443 && isLoopbackListen(in.Listen) {
+		// 关闭 443 复用时，将先前自动锁定的 127.0.0.1 监听恢复为 ::，避免节点彻底失联
+		in.Listen = "::"
 	}
 
 	if in.Port == 0 {
@@ -1045,6 +1049,9 @@ func (h *Handler) inboundDelete(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.OKEmpty())
 		return
 	}
+	if h.syncInboundGatewayToggleNoApply(row) {
+		_, _ = h.applyNodeGateway(row.NodeID)
+	}
 	if err := h.applyKernel(row.KernelID, false); err != nil {
 		response.WriteJSON(w, response.R{Code: 0, Msg: "已删除，但下发到服务器失败: " + err.Error(), TS: time.Now().UnixMilli()})
 		return
@@ -1065,6 +1072,8 @@ func (h *Handler) inboundBatchDelete(w http.ResponseWriter, r *http.Request) {
 	var targetIDs []int64
 	kernelIDs := make([]int64, 0)
 	seenKernel := make(map[int64]bool)
+	gwNodeIDs := make([]int64, 0)
+	seenGWNode := make(map[int64]bool)
 	for _, id := range ids {
 		row, err := h.repo.GetNodeInbound(id)
 		if err != nil || row == nil {
@@ -1078,6 +1087,10 @@ func (h *Handler) inboundBatchDelete(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		h.removeInboundRelays(id)
+		if h.releaseInboundGatewayRouteNoApply(row.NodeID, id) && !seenGWNode[row.NodeID] {
+			seenGWNode[row.NodeID] = true
+			gwNodeIDs = append(gwNodeIDs, row.NodeID)
+		}
 		if err := h.repo.DeleteNodeInbound(id); err != nil {
 			f++
 			failures = appendBatchFailure(failures, id, row.Name, err)
@@ -1091,6 +1104,9 @@ func (h *Handler) inboundBatchDelete(w http.ResponseWriter, r *http.Request) {
 		targetIDs = append(targetIDs, outboundTargets(*row)...)
 	}
 	msg := "操作成功"
+	for _, nodeID := range gwNodeIDs {
+		_, _ = h.applyNodeGateway(nodeID)
+	}
 	for _, kernelID := range kernelIDs {
 		if err := h.applyKernel(kernelID, false); err != nil {
 			msg = "已删除，但下发到服务器失败: " + err.Error()
@@ -1131,6 +1147,8 @@ func (h *Handler) inboundBatchToggle(w http.ResponseWriter, r *http.Request) {
 	failures := make([]batchFailureDetail, 0)
 	kernelIDs := make([]int64, 0)
 	seenKernel := make(map[int64]bool)
+	gwNodeIDs := make([]int64, 0)
+	seenGWNode := make(map[int64]bool)
 	now := time.Now().UnixMilli()
 	for _, id := range req.IDs {
 		row, err := h.repo.GetNodeInbound(id)
@@ -1150,6 +1168,10 @@ func (h *Handler) inboundBatchToggle(w http.ResponseWriter, r *http.Request) {
 			failures = appendBatchFailure(failures, id, row.Name, err)
 			continue
 		}
+		if h.syncInboundGatewayToggleNoApply(row) && !seenGWNode[row.NodeID] {
+			seenGWNode[row.NodeID] = true
+			gwNodeIDs = append(gwNodeIDs, row.NodeID)
+		}
 		s++
 		if !isExternalInbound(row) && !seenKernel[row.KernelID] {
 			seenKernel[row.KernelID] = true
@@ -1157,6 +1179,9 @@ func (h *Handler) inboundBatchToggle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	msg := "操作成功"
+	for _, nodeID := range gwNodeIDs {
+		_, _ = h.applyNodeGateway(nodeID)
+	}
 	for _, kernelID := range kernelIDs {
 		if err := h.applyKernel(kernelID, false); err != nil {
 			msg = "已保存，但下发到服务器失败: " + err.Error()
@@ -1197,6 +1222,9 @@ func (h *Handler) inboundToggle(w http.ResponseWriter, r *http.Request) {
 	if isExternalInbound(row) {
 		response.WriteJSON(w, response.OKEmpty())
 		return
+	}
+	if h.syncInboundGatewayToggleNoApply(row) {
+		_, _ = h.applyNodeGateway(row.NodeID)
 	}
 	if err := h.applyKernel(row.KernelID, false); err != nil {
 		response.WriteJSON(w, response.R{Code: 0, Msg: "已保存，但下发到服务器失败: " + err.Error(), TS: row.UpdatedTime})

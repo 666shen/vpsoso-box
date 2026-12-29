@@ -156,6 +156,33 @@ func (h *Handler) applyNodeGateway(nodeID int64) (interface{}, error) {
 	return res.Data, nil
 }
 
+// releaseOrDeleteInboundGatewayRoute unbinds an inbound from its 443 gateway
+// route. For self-hosted decoy sites (reality_self), the decoy site and its
+// Caddy certificate are preserved as a standalone route pointing to Caddy HTTPS
+// so deleting or editing a VLESS+Reality node NEVER destroys the user's decoy
+// website. Temporary neighbor SNI routes (reality_neighbor) are deleted.
+func (h *Handler) releaseOrDeleteInboundGatewayRoute(nodeID int64, route *model.GatewayRoute) error {
+	if route == nil {
+		return nil
+	}
+	if route.Mode == model.GatewayModeRealitySelf {
+		settings, _ := h.ensureGatewaySettings(nodeID)
+		httpsPort := settings.HTTPSPort
+		if httpsPort <= 0 {
+			httpsPort = 444
+		}
+		route.InboundID = 0
+		route.BackendPort = httpsPort
+		route.Enabled = 1
+		if strings.HasPrefix(route.Remark, "节点联动:") || strings.TrimSpace(route.Remark) == "" {
+			route.Remark = "自有伪装站（待绑定节点）"
+		}
+		route.UpdatedTime = time.Now().UnixMilli()
+		return h.repo.SaveGatewayRoute(route)
+	}
+	return h.repo.DeleteGatewayRoute(route.ID)
+}
+
 // syncInboundGatewayRoute keeps the node's 443 Gateway route in sync with a
 // Reality (or TLS) inbound that has Reuse443 enabled.
 func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reuse443 bool, realityMode, sni string, backendPort int, inboundName string) string {
@@ -166,9 +193,9 @@ func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reus
 
 	if !reuse443 {
 		if existing != nil {
-			_ = h.repo.DeleteGatewayRoute(existing.ID)
+			_ = h.releaseOrDeleteInboundGatewayRoute(nodeID, existing)
 			if _, err := h.applyNodeGateway(nodeID); err != nil {
-				return "已移除 443 路由但同步网关失败: " + err.Error()
+				return "已解除 443 节点绑定但同步网关失败: " + err.Error()
 			}
 		}
 		return ""
@@ -181,6 +208,13 @@ func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reus
 	gwMode := model.GatewayModeRealityNeighbor
 	if realityMode == "self" {
 		gwMode = model.GatewayModeRealitySelf
+	}
+
+	// If this inbound previously used a self-hosted decoy domain and switched to
+	// a different domain, preserve the old self-hosted decoy site standalone.
+	if existing != nil && existing.Mode == model.GatewayModeRealitySelf && existing.Domain != domain {
+		_ = h.releaseOrDeleteInboundGatewayRoute(nodeID, existing)
+		existing = nil
 	}
 
 	// Check conflict with another route on the same node
@@ -196,15 +230,28 @@ func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reus
 	}
 
 	now := time.Now().UnixMilli()
+	effectivePort := backendPort
+	routeEnabled := boolToInt(enabled)
+	if gwMode == model.GatewayModeRealitySelf && !enabled {
+		// Disabling a self-hosted Reality node MUST keep the decoy site live on Caddy HTTPS
+		// instead of pointing Nginx at a dead Xray/sing-box loopback port or dropping the route.
+		settings, _ := h.ensureGatewaySettings(nodeID)
+		httpsPort := settings.HTTPSPort
+		if httpsPort <= 0 {
+			httpsPort = 444
+		}
+		effectivePort = httpsPort
+		routeEnabled = 1
+	}
 	row := model.GatewayRoute{
 		NodeID:        nodeID,
 		InboundID:     inboundID,
 		Domain:        domain,
 		Mode:          gwMode,
-		BackendPort:   backendPort,
+		BackendPort:   effectivePort,
 		DecoyTemplate: "ai_hub",
 		Remark:        "节点联动: " + inboundName,
-		Enabled:       boolToInt(enabled),
+		Enabled:       routeEnabled,
 		CreatedTime:   now,
 		UpdatedTime:   now,
 	}
@@ -215,7 +262,7 @@ func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reus
 			row.DecoyTemplate = adopted.DecoyTemplate
 		}
 		if existing != nil && existing.ID != adopted.ID {
-			_ = h.repo.DeleteGatewayRoute(existing.ID)
+			_ = h.releaseOrDeleteInboundGatewayRoute(nodeID, existing)
 		}
 	} else if existing != nil {
 		row.ID = existing.ID
@@ -233,13 +280,56 @@ func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reus
 	return ""
 }
 
-func (h *Handler) cleanupInboundGatewayRoute(nodeID, inboundID int64) {
+func (h *Handler) releaseInboundGatewayRouteNoApply(nodeID, inboundID int64) bool {
 	existing, _ := h.repo.GetGatewayRouteByInbound(inboundID)
 	if existing == nil {
+		return false
+	}
+	_ = h.releaseOrDeleteInboundGatewayRoute(nodeID, existing)
+	return true
+}
+
+func (h *Handler) cleanupInboundGatewayRoute(nodeID, inboundID int64) {
+	if !h.releaseInboundGatewayRouteNoApply(nodeID, inboundID) {
 		return
 	}
-	_ = h.repo.DeleteGatewayRoute(existing.ID)
 	_, _ = h.applyNodeGateway(nodeID)
+}
+
+// syncInboundGatewayToggle updates the 443 gateway route when an inbound is
+// toggled on/off. For reality_self, toggling OFF switches BackendPort to Caddy
+// HTTPS (:444) so the decoy website stays reachable, and toggling ON restores
+// the Xray/sing-box loopback port. For reality_neighbor, Enabled tracks the inbound.
+func (h *Handler) syncInboundGatewayToggleNoApply(row *model.NodeInbound) bool {
+	if row == nil || isExternalInbound(row) {
+		return false
+	}
+	existing, _ := h.repo.GetGatewayRouteByInbound(row.ID)
+	if existing == nil {
+		return false
+	}
+	now := time.Now().UnixMilli()
+	if existing.Mode == model.GatewayModeRealitySelf {
+		existing.Enabled = 1
+		if row.Enabled == 1 {
+			existing.BackendPort = row.Port
+		} else {
+			settings, _ := h.ensureGatewaySettings(row.NodeID)
+			httpsPort := settings.HTTPSPort
+			if httpsPort <= 0 {
+				httpsPort = 444
+			}
+			existing.BackendPort = httpsPort
+		}
+	} else {
+		existing.Enabled = row.Enabled
+		if row.Enabled == 1 && row.Port > 0 {
+			existing.BackendPort = row.Port
+		}
+	}
+	existing.UpdatedTime = now
+	_ = h.repo.SaveGatewayRoute(existing)
+	return true
 }
 
 func (h *Handler) gatewayStatus(w http.ResponseWriter, r *http.Request) {
@@ -471,6 +561,14 @@ func (h *Handler) gatewayRouteSave(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("无效路由模式"))
 		return
 	}
+	if req.Mode == model.GatewayModeRealitySelf && req.BackendPort == 0 {
+		settings, _ := h.ensureGatewaySettings(req.NodeID)
+		if settings.HTTPSPort > 0 {
+			req.BackendPort = settings.HTTPSPort
+		} else {
+			req.BackendPort = 444
+		}
+	}
 	if req.BackendPort < 1 || req.BackendPort > 65535 {
 		response.WriteJSON(w, response.ErrDefault("后端端口需在 1-65535 之间"))
 		return
@@ -533,6 +631,12 @@ func (h *Handler) gatewayRouteDelete(w http.ResponseWriter, r *http.Request) {
 	if err != nil || row == nil {
 		response.WriteJSON(w, response.ErrDefault("路由不存在"))
 		return
+	}
+	if row.InboundID > 0 {
+		if bound, _ := h.repo.GetNodeInbound(row.InboundID); bound != nil && bound.Reuse443 == 1 {
+			response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("该 443 路由正被节点「%s」复用，请先在「节点」页关闭该节点的 443 复用或删除该节点后再删除", bound.Name)))
+			return
+		}
 	}
 	if err := h.repo.DeleteGatewayRoute(id); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))

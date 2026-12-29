@@ -1,6 +1,10 @@
 package handler
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -189,5 +193,268 @@ func TestUDP443Hysteria2CoexistsWithTCP443Reality(t *testing.T) {
 	endpoints, _ := h.inboundEndpoints([]model.NodeInbound{row})
 	if len(endpoints) != 1 || endpoints[0].Port != 443 {
 		t.Fatalf("expected 1 UDP:443 endpoint, got %+v", endpoints)
+	}
+}
+
+func TestDeletingRealityInboundPreservesSelfDecoySite(t *testing.T) {
+	h, r := setupLatencyHandler(t, "")
+	now := time.Now().UnixMilli()
+	node := model.Node{Name: "66yun", Secret: "gw-test-preserve", ServerIP: "216.167.113.233", Status: 1}
+	if err := r.DB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. User creates a standalone self-hosted decoy site in 443 Gateway.
+	decoy := model.GatewayRoute{
+		NodeID:        node.ID,
+		InboundID:     0,
+		Domain:        "ceshi.tkdong.com",
+		Mode:          model.GatewayModeRealitySelf,
+		BackendPort:   444,
+		DecoyTemplate: "ai_hub",
+		Remark:        "reality伪装",
+		Enabled:       1,
+		CreatedTime:   now,
+		UpdatedTime:   now,
+	}
+	if err := r.SaveGatewayRoute(&decoy); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. A VLESS+Reality inbound adopts this decoy domain.
+	_ = h.syncInboundGatewayRoute(node.ID, 42, true, true, "self", "ceshi.tkdong.com", 8443, "66yun-Reality")
+	bound, err := r.GetGatewayRouteByNodeDomain(node.ID, "ceshi.tkdong.com")
+	if err != nil || bound == nil || bound.InboundID != 42 || bound.BackendPort != 8443 {
+		t.Fatalf("expected decoy to be adopted by inbound 42 on port 8443, got %+v", bound)
+	}
+
+	// 3. Deleting the VLESS+Reality inbound MUST NOT delete the self-hosted decoy site;
+	// it must release it back to standalone Caddy HTTPS (:444) with InboundID=0.
+	h.cleanupInboundGatewayRoute(node.ID, 42)
+	preserved, err := r.GetGatewayRouteByNodeDomain(node.ID, "ceshi.tkdong.com")
+	if err != nil || preserved == nil {
+		t.Fatalf("self-hosted decoy site ceshi.tkdong.com was wrongly deleted on inbound removal!")
+	}
+	if preserved.InboundID != 0 || preserved.BackendPort != 444 || preserved.Mode != model.GatewayModeRealitySelf {
+		t.Fatalf("expected preserved standalone decoy on :444, got %+v", preserved)
+	}
+
+	// 4. Conversely, deleting a temporary neighbor SNI inbound DOES delete its neighbor route.
+	_ = h.syncInboundGatewayRoute(node.ID, 43, true, true, "neighbor", "neighbor.example.com", 8444, "66yun-Neighbor")
+	h.cleanupInboundGatewayRoute(node.ID, 43)
+	gone, _ := r.GetGatewayRouteByNodeDomain(node.ID, "neighbor.example.com")
+	if gone != nil {
+		t.Fatalf("expected temporary neighbor route to be cleaned up, got %+v", gone)
+	}
+}
+
+func postJSONHandler(t *testing.T, fn http.HandlerFunc, body interface{}) map[string]interface{} {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(raw))
+	rec := httptest.NewRecorder()
+	fn(rec, req)
+	var out map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode response %q: %v", rec.Body.String(), err)
+	}
+	return out
+}
+
+func TestInboundToggleAndBatchDeleteGatewayLinkage(t *testing.T) {
+	h, r := setupLatencyHandler(t, "")
+	now := time.Now().UnixMilli()
+	node := model.Node{Name: "jp-link", Secret: "sec-link", ServerIP: "198.51.100.22", Status: 1}
+	if err := r.DB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	nk := model.NodeKernel{
+		NodeID: node.ID, KernelType: kernel.TypeXray, Version: "latest",
+		Status: "running", Enabled: 1, CreatedTime: now, UpdatedTime: now,
+	}
+	if err := r.DB().Create(&nk).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	makeInbound := func(name string, port int, sni, mode string) model.NodeInbound {
+		in := kernel.Inbound{
+			Protocol:  kernel.ProtocolVLESS,
+			Listen:    "127.0.0.1",
+			Port:      port,
+			Settings:  kernel.Settings{Flow: kernel.FlowVision},
+			Transport: kernel.Transport{Type: kernel.TransportTCP},
+			Security: kernel.Security{
+				Type:        kernel.SecurityReality,
+				SNI:         sni,
+				RealityDest: "127.0.0.1:444",
+			},
+		}
+		if err := kernel.Normalize(kernel.TypeXray, &in); err != nil {
+			t.Fatal(err)
+		}
+		row := model.NodeInbound{
+			KernelID: nk.ID, NodeID: node.ID, Name: name,
+			Enabled: 1, Reuse443: 1, RealityMode: mode,
+			CreatedTime: now, UpdatedTime: now,
+		}
+		if err := applyInboundToModel(in, &row); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.CreateNodeInbound(&row); err != nil {
+			t.Fatal(err)
+		}
+		_ = h.syncInboundGatewayRoute(node.ID, row.ID, true, true, mode, sni, port, name)
+		return row
+	}
+
+	selfIn := makeInbound("self-node", 18443, "decoy.vpsoso.com", "self")
+	nbrIn := makeInbound("nbr-node", 18444, "nbr.example.com", "neighbor")
+
+	// 1. Toggling OFF reality_self switches route BackendPort to Caddy :444 and keeps Enabled=1
+	postJSONHandler(t, h.inboundToggle, map[string]interface{}{"id": selfIn.ID, "enabled": false})
+	selfRoute, _ := r.GetGatewayRouteByInbound(selfIn.ID)
+	if selfRoute == nil || selfRoute.Enabled != 1 || selfRoute.BackendPort != 444 {
+		t.Fatalf("expected disabled self inbound to keep decoy live on :444, got %+v", selfRoute)
+	}
+
+	// 2. Toggling ON reality_self restores BackendPort back to 18443
+	postJSONHandler(t, h.inboundToggle, map[string]interface{}{"id": selfIn.ID, "enabled": true})
+	selfRoute, _ = r.GetGatewayRouteByInbound(selfIn.ID)
+	if selfRoute == nil || selfRoute.Enabled != 1 || selfRoute.BackendPort != 18443 {
+		t.Fatalf("expected re-enabled self inbound to restore port 18443, got %+v", selfRoute)
+	}
+
+	// 3. Batch toggling OFF neighbor disables its route
+	postJSONHandler(t, h.inboundBatchToggle, map[string]interface{}{"ids": []int64{nbrIn.ID}, "enabled": false})
+	nbrRoute, _ := r.GetGatewayRouteByInbound(nbrIn.ID)
+	if nbrRoute == nil || nbrRoute.Enabled != 0 {
+		t.Fatalf("expected disabled neighbor inbound to disable route, got %+v", nbrRoute)
+	}
+
+	// 4. Attempting to delete a gateway route still bound to an active Reuse443 inbound is blocked
+	delRes := postJSONHandler(t, h.gatewayRouteDelete, map[string]interface{}{"id": selfRoute.ID})
+	if code, _ := delRes["code"].(float64); code == 0 {
+		t.Fatalf("expected gatewayRouteDelete to reject deleting route bound to active inbound, got %v", delRes)
+	}
+
+	// 5. Batch-deleting both inbounds preserves reality_self standalone on :444 and deletes reality_neighbor
+	postJSONHandler(t, h.inboundBatchDelete, map[string]interface{}{"ids": []int64{selfIn.ID, nbrIn.ID}})
+	preserved, _ := r.GetGatewayRouteByNodeDomain(node.ID, "decoy.vpsoso.com")
+	if preserved == nil || preserved.InboundID != 0 || preserved.BackendPort != 444 || preserved.Enabled != 1 {
+		t.Fatalf("expected batch delete to preserve standalone decoy on :444, got %+v", preserved)
+	}
+	if gone, _ := r.GetGatewayRouteByNodeDomain(node.ID, "nbr.example.com"); gone != nil {
+		t.Fatalf("expected batch delete to remove neighbor route, got %+v", gone)
+	}
+
+	// 6. Now that decoy is standalone (InboundID=0), deleting it explicitly in 443 Gateway succeeds
+	delStandalone := postJSONHandler(t, h.gatewayRouteDelete, map[string]interface{}{"id": preserved.ID})
+	if code, _ := delStandalone["code"].(float64); code != 0 {
+		t.Fatalf("expected deleting standalone decoy to succeed, got %v", delStandalone)
+	}
+}
+
+func TestGatewayRouteSaveDefaultPortAndDeleteNodeCascade(t *testing.T) {
+	h, r := setupLatencyHandler(t, "")
+	node := model.Node{Name: "cascade-node", Secret: "sec-cas", ServerIP: "198.51.100.33", Status: 1}
+	if err := r.DB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Saving standalone reality_self with backendPort=0 auto-fills Caddy HTTPS port (444)
+	res := postJSONHandler(t, h.gatewayRouteSave, map[string]interface{}{
+		"nodeId":      node.ID,
+		"domain":      "standalone.vpsoso.com",
+		"mode":        model.GatewayModeRealitySelf,
+		"backendPort": 0,
+	})
+	if code, _ := res["code"].(float64); code != 0 {
+		t.Fatalf("expected gatewayRouteSave with backendPort=0 for reality_self to succeed, got %v", res)
+	}
+	route, _ := r.GetGatewayRouteByNodeDomain(node.ID, "standalone.vpsoso.com")
+	if route == nil || route.BackendPort != 444 {
+		t.Fatalf("expected default backendPort=444, got %+v", route)
+	}
+
+	// 2. DeleteNodeCascade cleans up both node_gateway and node_gateway_route
+	if err := r.DeleteNodeCascade(node.ID); err != nil {
+		t.Fatalf("DeleteNodeCascade failed: %v", err)
+	}
+	if gw, _ := r.GetNodeGateway(node.ID); gw != nil {
+		t.Fatalf("expected node_gateway cleaned on DeleteNodeCascade, got %+v", gw)
+	}
+	if routes, _ := r.ListGatewayRoutes(node.ID); len(routes) != 0 {
+		t.Fatalf("expected node_gateway_route cleaned on DeleteNodeCascade, got %+v", routes)
+	}
+}
+
+func TestDisablingReuse443RestoresPublicListen(t *testing.T) {
+	h, r := setupLatencyHandler(t, "")
+	now := time.Now().UnixMilli()
+	node := model.Node{Name: "unreuse-node", Secret: "sec-unreuse", ServerIP: "198.51.100.44", Status: 1}
+	if err := r.DB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	nk := model.NodeKernel{
+		NodeID: node.ID, KernelType: kernel.TypeXray, Version: "latest",
+		Status: "running", Enabled: 1, CreatedTime: now, UpdatedTime: now,
+	}
+	if err := r.DB().Create(&nk).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Create Reuse443=true reality_self inbound -> Listen locked to 127.0.0.1
+	createRes := postJSONHandler(t, h.inboundCreate, map[string]interface{}{
+		"nodeId":      node.ID,
+		"kernelType":  kernel.TypeXray,
+		"name":        "reality-443",
+		"protocol":    kernel.ProtocolVLESS,
+		"port":        19443,
+		"settings":    map[string]interface{}{"flow": kernel.FlowVision},
+		"transport":   map[string]interface{}{"type": kernel.TransportTCP},
+		"security":    map[string]interface{}{"type": kernel.SecurityReality, "sni": "unreuse.vpsoso.com"},
+		"reuse443":    true,
+		"realityMode": "self",
+		"enabled":     true,
+	})
+	if code, _ := createRes["code"].(float64); code != 0 {
+		t.Fatalf("inboundCreate failed: %v", createRes)
+	}
+	dataMap, _ := createRes["data"].(map[string]interface{})
+	inID := int64(dataMap["id"].(float64))
+	created, _ := r.GetNodeInbound(inID)
+	if created == nil || created.Listen != "127.0.0.1" || created.Reuse443 != 1 {
+		t.Fatalf("expected 127.0.0.1 listen when Reuse443=1, got %+v", created)
+	}
+
+	// Edit inbound turning Reuse443 OFF -> Listen MUST automatically reset to "::" and decoy preserved!
+	updateRes := postJSONHandler(t, h.inboundUpdate, map[string]interface{}{
+		"id":          inID,
+		"nodeId":      node.ID,
+		"kernelType":  kernel.TypeXray,
+		"name":        "reality-direct",
+		"protocol":    kernel.ProtocolVLESS,
+		"listen":      "127.0.0.1",
+		"port":        19443,
+		"settings":    map[string]interface{}{"flow": kernel.FlowVision},
+		"transport":   map[string]interface{}{"type": kernel.TransportTCP},
+		"security":    map[string]interface{}{"type": kernel.SecurityReality, "sni": "unreuse.vpsoso.com"},
+		"reuse443":    false,
+		"realityMode": "self",
+		"enabled":     true,
+	})
+	if code, _ := updateRes["code"].(float64); code != 0 {
+		t.Fatalf("inboundUpdate failed: %v", updateRes)
+	}
+	updated, _ := r.GetNodeInbound(inID)
+	if updated == nil || updated.Listen != "::" || updated.Reuse443 != 0 {
+		t.Fatalf("expected Listen restored to :: when Reuse443 turned off, got %+v", updated)
+	}
+	decoy, _ := r.GetGatewayRouteByNodeDomain(node.ID, "unreuse.vpsoso.com")
+	if decoy == nil || decoy.InboundID != 0 || decoy.BackendPort != 444 {
+		t.Fatalf("expected self decoy site preserved standalone on :444 after turning off Reuse443, got %+v", decoy)
 	}
 }
