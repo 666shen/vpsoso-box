@@ -5,11 +5,7 @@ import { useState } from "react";
 import toast from "react-hot-toast";
 import { ArrowRight, Sparkles, Wand2 } from "lucide-react";
 
-import {
-  getNodeList,
-  probeNodeUnlock,
-  saveSubscription,
-} from "@/api";
+import { getNodeList, probeNodeUnlock, saveSubscription } from "@/api";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import { Input } from "@/shadcn-bridge/heroui/input";
@@ -53,7 +49,7 @@ export function ChainStudioModal({
   inbounds,
   onCreated,
 }: Props) {
-  const [subName, setSubName] = useState("VPSOSO 链式精选");
+  const [subName, setSubName] = useState("Vpsoso 链式精选");
   const [relayNames, setRelayNames] = useState<string[]>([]);
   const [landingNames, setLandingNames] = useState<string[]>([]);
   const [enableRules, setEnableRules] = useState(true);
@@ -64,9 +60,9 @@ export function ChainStudioModal({
   // Unlock probe state per server node
   const [nodes, setNodes] = useState<NodeApiItem[]>([]);
   const [probingNodeId, setProbingNodeId] = useState<number>(0);
-  const [unlockMap, setUnlockMap] = useState<
-    Record<number, UnlockProbeItem[]>
-  >({});
+  const [unlockMap, setUnlockMap] = useState<Record<number, UnlockProbeItem[]>>(
+    {},
+  );
 
   const ensureNodesLoaded = async () => {
     if (nodes.length > 0) return;
@@ -132,7 +128,7 @@ export function ChainStudioModal({
       const draft: SubscriptionDraft = {
         name: subName.trim(),
         kind: "own",
-        remark: "由 VPSOSO Box 链式速配工作台生成",
+        remark: "由 Vpsoso Box 链式代理工作台生成",
         enabled: true,
         groupIds: [],
         expireTime: 0,
@@ -271,7 +267,9 @@ export function ChainStudioModal({
                     >
                       <span className="truncate">{item.name}</span>
                       <span className="ml-2 shrink-0 text-[10px] text-default-400">
-                        {item.reuse443 ? "443复用" : item.protocol.toUpperCase()}
+                        {item.reuse443
+                          ? "443复用"
+                          : item.protocol.toUpperCase()}
                       </span>
                     </button>
                   );
@@ -415,11 +413,7 @@ export function ChainStudioModal({
           <Button variant="light" onPress={onClose}>
             取消
           </Button>
-          <Button
-            color="primary"
-            isLoading={saving}
-            onPress={handleGenerate}
-          >
+          <Button color="primary" isLoading={saving} onPress={handleGenerate}>
             一键生成链式订阅
           </Button>
         </ModalFooter>

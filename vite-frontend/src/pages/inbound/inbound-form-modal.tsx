@@ -4,6 +4,7 @@ import type {
   KernelCapabilitiesApiData,
   NodeApiItem,
 } from "@/api/types";
+import type { GatewayCertItem, NeighborScanResult } from "@/api/types";
 
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -37,7 +38,6 @@ import {
   scanRealityNeighbors,
   updateInbound,
 } from "@/api";
-import type { GatewayCertItem, NeighborScanResult } from "@/api/types";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Input, Textarea } from "@/shadcn-bridge/heroui/input";
 import {
@@ -893,7 +893,11 @@ export function InboundFormModal({
                           setForm((prev) => ({
                             ...prev,
                             reuse443: enabled,
-                            port: enabled ? "443" : prev.port === "443" ? "" : prev.port,
+                            port: enabled
+                              ? "443"
+                              : prev.port === "443"
+                                ? ""
+                                : prev.port,
                             listen: enabled ? "::" : prev.listen,
                           }))
                         }
@@ -996,7 +1000,9 @@ export function InboundFormModal({
                       <div className="space-y-3 rounded-lg border border-divider p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
-                            <p className="text-sm font-medium">Reality 伪装与 443 复用</p>
+                            <p className="text-sm font-medium">
+                              Reality 伪装与 443 复用
+                            </p>
                             <a
                               className="text-xs text-primary hover:underline"
                               href="https://vpsoso.com/blog/kxsw/reality_safe"
@@ -1017,7 +1023,9 @@ export function InboundFormModal({
                                 realityMode:
                                   prev.realityMode || (v ? "self" : "neighbor"),
                                 realityDest:
-                                  v && (prev.realityMode === "self" || !prev.realityMode)
+                                  v &&
+                                  (prev.realityMode === "self" ||
+                                    !prev.realityMode)
                                     ? "127.0.0.1:444"
                                     : prev.realityDest,
                               }));
@@ -1030,11 +1038,19 @@ export function InboundFormModal({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-xs text-default-500">伪装模式：</span>
+                          <span className="text-xs text-default-500">
+                            伪装模式：
+                          </span>
                           <Button
-                            color={form.realityMode === "self" ? "primary" : "default"}
+                            color={
+                              form.realityMode === "self"
+                                ? "primary"
+                                : "default"
+                            }
                             size="sm"
-                            variant={form.realityMode === "self" ? "solid" : "flat"}
+                            variant={
+                              form.realityMode === "self" ? "solid" : "flat"
+                            }
                             onPress={() =>
                               setForm((prev) => ({
                                 ...prev,
@@ -1049,7 +1065,9 @@ export function InboundFormModal({
                           </Button>
                           <Button
                             color={
-                              form.realityMode !== "self" ? "primary" : "default"
+                              form.realityMode !== "self"
+                                ? "primary"
+                                : "default"
                             }
                             size="sm"
                             variant={
@@ -1443,9 +1461,13 @@ function RealityNeighborQuickScan({
 
         setResults(list);
         if (list.length === 0) {
-          toast("同网段未扫描到符合 TLS 1.3 的邻居，可手动填写或在「443 网关」页指定网段");
+          toast(
+            "同网段未扫描到符合 TLS 1.3 的邻居，可手动填写或在「443 网关」页指定网段",
+          );
         } else {
-          toast.success(`发现 ${list.length} 个优质 TLS 1.3 邻居，点击即可一键填入`);
+          toast.success(
+            `发现 ${list.length} 个优质 TLS 1.3 邻居，点击即可一键填入`,
+          );
         }
       } else {
         toast.error(res.msg || "扫描邻居失败");
@@ -1522,9 +1544,13 @@ function Udp443AndCaddyCertBox({
       if (res.code === 0 && Array.isArray(res.data)) {
         setCerts(res.data);
         if (res.data.length === 0) {
-          toast("该服务器尚未检测到 Caddy 签发的 HTTPS 证书（可先在「443 网关」绑定域名）");
+          toast(
+            "该服务器尚未检测到 Caddy 签发的 HTTPS 证书（可先在「443 网关」绑定域名）",
+          );
         } else {
-          toast.success(`读取到 ${res.data.length} 张本机 Caddy 证书，点击即可一键复用`);
+          toast.success(
+            `读取到 ${res.data.length} 张本机 Caddy 证书，点击即可一键复用`,
+          );
         }
       } else {
         toast.error(res.msg || "读取证书失败");
@@ -1542,7 +1568,8 @@ function Udp443AndCaddyCertBox({
             sing-box UDP:443 复用 &amp; Caddy 证书直连
           </p>
           <p className="text-[11px] text-default-500">
-            Nginx 占 TCP:443，Hysteria2 / TUIC 直听 UDP:443 零冲突，且可直接复用 Caddy 签发的 Let&apos;s Encrypt 证书。
+            Nginx 占 TCP:443，Hysteria2 / TUIC 直听 UDP:443 零冲突，且可直接复用
+            Caddy 签发的 Let&apos;s Encrypt 证书。
           </p>
         </div>
         <Switch

@@ -106,7 +106,7 @@ export function VersionFooter({
             rel="noopener noreferrer"
             target="_blank"
           >
-            VPSOSO Box
+            Vpsoso Box
           </a>
           {" · 6神出品 · "}
           <a

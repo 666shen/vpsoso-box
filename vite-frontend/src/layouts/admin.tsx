@@ -3,6 +3,7 @@ import { useNavigate, useLocation } from "react-router-dom";
 import {
   ChevronsLeft,
   ChevronsRight,
+  GitBranch,
   Globe,
   LayoutGrid,
   Link2,
@@ -46,7 +47,7 @@ export default function AdminLayout({
   );
   const isMobile = useMobileBreakpoint();
 
-  // 菜单项按 线路 / 分发 / 系统 分组；规则和隧道在 中转 里，监控在 节点 和 中转 里
+  // 菜单按 资产与网关 / 加速与中转 / 分发 / 系统 清晰分层，L4 中转转发 与 L7 链式代理 彻底分开
   const menuItems: MenuItem[] = [
     {
       path: "/dashboard",
@@ -55,7 +56,7 @@ export default function AdminLayout({
     },
     {
       path: "/node",
-      section: "线路",
+      section: "资产与网关",
       label: "服务器",
       icon: <Server className="h-4 w-4" strokeWidth={1.85} />,
     },
@@ -71,8 +72,14 @@ export default function AdminLayout({
     },
     {
       path: "/relay",
-      label: "中转",
+      section: "加速与中转",
+      label: "中转转发",
       icon: <Link2 className="h-4 w-4" strokeWidth={1.85} />,
+    },
+    {
+      path: "/chain",
+      label: "链式代理",
+      icon: <GitBranch className="h-4 w-4" strokeWidth={1.85} />,
     },
     {
       path: "/subscription",

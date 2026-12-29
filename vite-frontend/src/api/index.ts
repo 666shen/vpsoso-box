@@ -23,6 +23,11 @@ import type {
   ServiceMonitorLimitsApiData,
   ServiceMonitorMutationPayload,
   MonitorNodeApiItem,
+  GatewayCertItem,
+  GatewayRouteApiItem,
+  GatewayStatusResponse,
+  NeighborScanResponse,
+  UnlockProbeResponse,
   MonitorTunnelApiItem,
   TunnelQualityApiItem,
   StorageSummaryApiData,
@@ -1506,15 +1511,8 @@ export async function fetchStatusThemePreview(
 }
 
 // =========================================================================
-// VPSOSO Box: Native 443 Gateway (Nginx + Caddy) & Reality Neighbor Scanner
+// Vpsoso Box: Native 443 Gateway (Nginx + Caddy) & Reality Neighbor Scanner
 // =========================================================================
-import type {
-  GatewayCertItem,
-  GatewayRouteApiItem,
-  GatewayStatusResponse,
-  NeighborScanResponse,
-  UnlockProbeResponse,
-} from "./types";
 
 export const probeNodeUnlock = (nodeId: number, applyTags = true) =>
   Network.post<UnlockProbeResponse>(
@@ -1533,11 +1531,7 @@ export const getGatewayStatus = (nodeId: number, includeLogs = false) =>
   });
 
 export const installGateway = (nodeId: number) =>
-  Network.post<unknown>(
-    "/gateway/install",
-    { nodeId },
-    { timeout: 300_000 },
-  );
+  Network.post<unknown>("/gateway/install", { nodeId }, { timeout: 300_000 });
 
 export const saveGatewaySettings = (payload: {
   nodeId: number;

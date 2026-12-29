@@ -235,9 +235,9 @@ export const validateTunnelForm = (
 export const getTunnelTypeDisplay = (type: number) => {
   switch (type) {
     case 1:
-      return { text: "端口转发", color: "primary" };
+      return { text: "单端转发", color: "primary" };
     case 2:
-      return { text: "隧道转发", color: "secondary" };
+      return { text: "双端/多跳隧道", color: "secondary" };
     default:
       return { text: "未知", color: "default" };
   }

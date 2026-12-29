@@ -28,6 +28,7 @@ const loadNodeHub = () => import("@/pages/node-hub");
 const loadGateway = () => import("@/pages/gateway");
 const loadInbound = () => import("@/pages/inbound");
 const loadRelay = () => import("@/pages/relay");
+const loadChain = () => import("@/pages/chain");
 const loadSubscription = () => import("@/pages/subscription");
 const loadConfig = () => import("@/pages/config");
 
@@ -41,6 +42,7 @@ const GatewayPage = lazy(loadGateway);
 const ProfilePage = lazy(() => import("@/pages/profile"));
 const InboundPage = lazy(loadInbound);
 const RelayPage = lazy(loadRelay);
+const ChainPage = lazy(loadChain);
 const SubscriptionPage = lazy(loadSubscription);
 const ConfigPage = lazy(loadConfig);
 const PanelSharingPage = lazy(() => import("@/pages/panel-sharing"));
@@ -317,6 +319,14 @@ function App() {
           </ProtectedRoute>
         }
         path="/relay"
+      />
+      <Route
+        element={
+          <ProtectedRoute>
+            <ChainPage />
+          </ProtectedRoute>
+        }
+        path="/chain"
       />
       <Route
         element={

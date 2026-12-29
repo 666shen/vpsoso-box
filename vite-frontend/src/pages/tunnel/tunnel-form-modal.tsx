@@ -104,26 +104,117 @@ export function TunnelFormModal({
                   }
                 />
 
-                <Select
-                  description={isEdit ? "编辑时无法修改隧道类型" : undefined}
-                  errorMessage={errors.type}
-                  isDisabled={isEdit}
-                  isInvalid={!!errors.type}
-                  label="隧道类型"
-                  placeholder="请选择隧道类型"
-                  selectedKeys={[form.type.toString()]}
-                  variant="bordered"
-                  onSelectionChange={(keys) => {
-                    const selectedKey = Array.from(keys)[0] as string;
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-medium text-foreground">
+                      转发模式（业内标准拓扑）
+                    </span>
+                    {isEdit && (
+                      <span className="text-xs text-default-400">
+                        编辑时无法切换单端/隧道大类
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {(() => {
+                      const hasChain = getChainGroups().length > 0;
+                      const activeMode =
+                        form.type === 1
+                          ? "single"
+                          : hasChain
+                            ? "multihop"
+                            : "double";
 
-                    if (selectedKey) {
-                      handleTypeChange(parseInt(selectedKey));
-                    }
-                  }}
-                >
-                  <SelectItem key="1">端口转发</SelectItem>
-                  <SelectItem key="2">隧道转发</SelectItem>
-                </Select>
+                      return [
+                        {
+                          key: "single",
+                          title: "单端转发",
+                          badge: "端口 / IPLC专线",
+                          desc: "仅入口单端直转，适合 IPLC/IEPL 专线、单机裸转或前置→厂商式 IX 端口",
+                          disabled: isEdit && form.type !== 1,
+                          onSelect: () => handleTypeChange(1),
+                        },
+                        {
+                          key: "double",
+                          title: "双端隧道",
+                          badge: "加密过墙 / 前置→IX",
+                          desc: "入口与出口双端对接，适合国内过墙防阻断、前置→独立 IX 或隐藏落地端口",
+                          disabled: isEdit && form.type !== 2,
+                          onSelect: () => {
+                            if (form.type !== 2) handleTypeChange(2);
+                            setForm((prev) => ({
+                              ...prev,
+                              type: 2,
+                              chainNodes: [],
+                            }));
+                          },
+                        },
+                        {
+                          key: "multihop",
+                          title: "多跳隧道",
+                          badge: "前置 → IX → 落地",
+                          desc: "3 台及以上逐跳接力，支持每跳指定内网 IP（如大厂前置内网连独立 IX）",
+                          disabled: isEdit && form.type !== 2,
+                          onSelect: () => {
+                            if (form.type !== 2) handleTypeChange(2);
+                            setForm((prev) => ({
+                              ...prev,
+                              type: 2,
+                              chainNodes:
+                                prev.chainNodes && prev.chainNodes.length > 0
+                                  ? prev.chainNodes
+                                  : [
+                                      [
+                                        {
+                                          nodeId: -1,
+                                          chainType: 2,
+                                          protocol: "tcp",
+                                          strategy: "round",
+                                        },
+                                      ],
+                                    ],
+                            }));
+                          },
+                        },
+                      ].map((mode) => {
+                        const selected = activeMode === mode.key;
+
+                        return (
+                          <button
+                            key={mode.key}
+                            className={`flex flex-col items-start rounded-xl border p-3 text-left transition ${
+                              selected
+                                ? "border-primary bg-primary/8 shadow-sm"
+                                : "border-divider bg-content1 hover:border-default-400"
+                            } ${mode.disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
+                            disabled={mode.disabled}
+                            type="button"
+                            onClick={mode.onSelect}
+                          >
+                            <div className="flex w-full items-center justify-between gap-1">
+                              <span
+                                className={`text-sm font-semibold ${
+                                  selected ? "text-primary" : "text-foreground"
+                                }`}
+                              >
+                                {mode.title}
+                              </span>
+                              <span className="rounded bg-default-100 px-1.5 py-0.5 text-[10px] text-default-600">
+                                {mode.badge}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-[11px] leading-relaxed text-default-500">
+                              {mode.desc}
+                            </p>
+                          </button>
+                        );
+                      });
+                    })()}
+                  </div>
+                  {errors.type && (
+                    <p className="text-xs text-danger">{errors.type}</p>
+                  )}
+                </div>
 
                 {form.type === 1 &&
                   (getTunnelForwardMode(form.inNodeId, nodes) === "nftables" ? (
@@ -243,7 +334,15 @@ export function TunnelFormModal({
                   <>
                     <Divider />
                     <div className="flex items-center justify-between">
-                      <h3 className="text-lg font-semibold">转发链配置</h3>
+                      <div>
+                        <h3 className="text-lg font-semibold">
+                          中继跳配置（多跳隧道 / IX 互联）
+                        </h3>
+                        <p className="text-xs text-default-500">
+                          双端隧道无需添加；多跳（前置 → IX →
+                          落地）可在此添加中间机并指定内网连接 IP
+                        </p>
+                      </div>
                       <Button
                         color="primary"
                         size="sm"

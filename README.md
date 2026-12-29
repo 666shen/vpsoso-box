@@ -1,6 +1,6 @@
 <div align="center">
 
-# VPSOSO Box
+# Vpsoso Box
 
 **443 全协议复用 · 多核节点 (Xray + sing-box) · 中转链路 · 订阅规则一体化中控面板**
 

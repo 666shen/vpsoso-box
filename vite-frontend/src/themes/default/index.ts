@@ -15,9 +15,9 @@ import type { ThemePackage } from "../types";
 const defaultTheme: ThemePackage = {
   id: "default",
   name: "默认主题",
-  author: "FLYX Team",
+  author: "Vpsoso Box",
   version: "1.0.0",
-  description: "FLYX 内置暖米黄护眼高密度控制台主题",
+  description: "Vpsoso Box 内置暖米黄护眼高密度控制台主题",
 
   tokens: {
     light: {

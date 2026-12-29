@@ -8,8 +8,10 @@ import type {
 
 import { useCallback, useEffect, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { ChevronRight, RefreshCw } from "lucide-react";
+import { ArrowUpRight, ChevronRight, RefreshCw } from "lucide-react";
 
+import brandLogoImg from "@/assets/logo.png";
+import vpsosoSiteImg from "@/assets/vpsoso-site.png";
 import { StatusPill } from "@/components/page-kit";
 import { useVisiblePolling } from "@/hooks/use-visible-polling";
 import {
@@ -500,6 +502,8 @@ export function AdminOverview() {
         </div>
       </div>
 
+      <VpsosoEcosystemCard />
+
       {/* 紧凑 4 列核心指标条 */}
       <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <Metric
@@ -784,91 +788,102 @@ export function AdminOverview() {
             )}
           </Panel>
         </div>
-
-        <VpsosoEcosystemCard />
       </div>
     </AnimatedPage>
   );
 }
 
 function VpsosoEcosystemCard() {
-  const [hidden, setHidden] = useState(
-    () => localStorage.getItem("vpsoso_eco_hidden") === "1",
-  );
-
-  if (hidden) return null;
-
   const links = [
     {
-      title: "VPS 实时库存监控",
+      title: "VPS实时监控网",
       desc: "搬瓦工 / DMIT / 9929 / CMIN2 秒级补货",
+      host: "vpsoso.com",
       href: "https://vpsoso.com/",
+      icon: vpsosoSiteImg,
+      iconClass: "h-7 w-7 object-contain",
     },
     {
-      title: "全球住宅家宽双 ISP",
-      desc: "原生住宅落地机 · TikTok / AI 解锁",
+      title: "全球住宅家宽监控网",
+      desc: "原生住宅双 ISP 落地 · TikTok / AI 解锁",
+      host: "isp.vpsoso.com",
       href: "https://isp.vpsoso.com/",
+      icon: vpsosoSiteImg,
+      iconClass: "h-7 w-7 object-contain",
     },
     {
-      title: "Reality 443 安全避坑",
-      desc: "自有伪装站防死循环与邻居域名实战",
-      href: "https://vpsoso.com/blog/kxsw/reality_safe",
+      title: "6神技术博客",
+      desc: "Reality 443 避坑 · BBR 调优 · 线路实测",
+      host: "vpsoso.com/blog",
+      href: "https://vpsoso.com/blog/",
+      icon: vpsosoSiteImg,
+      iconClass: "h-7 w-7 object-contain",
     },
     {
-      title: "BBR 与 TCP 深度调优",
-      desc: "跨境高延迟链路提速与内核参数详解",
-      href: "https://vpsoso.com/blog/vps/tcp_better",
+      title: "Vpsoso Box文档",
+      desc: "一键部署 · 443 网关 · 中转与链式教程",
+      host: "vpsoso.com/box",
+      href: "https://vpsoso.com/box",
+      icon: brandLogoImg,
+      iconClass: "h-7 w-7 rounded-md object-cover",
+    },
+    {
+      title: "TG 补货频道",
+      desc: "特价传家宝 / 热门机房秒级补货通知",
+      host: "@vps_soso",
+      href: "https://telegram.me/vps_soso",
+      icon: brandLogoImg,
+      iconClass: "h-7 w-7 rounded-md object-cover",
     },
   ];
 
   return (
-    <div className="rounded-xl border border-divider bg-content1 p-3.5">
+    <section className="rounded-2xl border border-border bg-content1 p-3.5 shadow-[0_1px_3px_rgba(60,42,20,0.05)]">
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs">
-          <span className="font-semibold text-foreground">
-            VPSOSO 生态与实战文档
-          </span>
+          <img
+            alt="Vpsoso Box"
+            className="h-4 w-4 rounded object-cover"
+            src={brandLogoImg}
+          />
+          <span className="font-semibold text-foreground">Vpsoso 生态导航</span>
           <span className="text-default-400">6神出品 · vpsoso.com</span>
         </div>
-        <div className="flex items-center gap-3 text-xs">
-          <a
-            className="text-primary hover:underline"
-            href="https://telegram.me/vps_soso"
-            rel="noopener noreferrer"
-            target="_blank"
-          >
-            TG 补货频道 @vps_soso
-          </a>
-          <button
-            className="text-default-400 hover:text-foreground"
-            type="button"
-            onClick={() => {
-              localStorage.setItem("vpsoso_eco_hidden", "1");
-              setHidden(true);
-            }}
-          >
-            收起
-          </button>
-        </div>
       </div>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
         {links.map((item) => (
           <a
             key={item.href}
-            className="rounded-lg border border-divider/70 px-3 py-2 transition hover:border-primary/50 hover:bg-default-100/50"
+            className="group flex items-center gap-2.5 rounded-xl border border-border/80 bg-surface-subtle/45 px-3 py-2.5 transition-all hover:-translate-y-0.5 hover:border-primary/45 hover:bg-content1 hover:shadow-[0_4px_12px_rgba(60,42,20,0.06)]"
             href={item.href}
             rel="noopener noreferrer"
             target="_blank"
           >
-            <div className="text-xs font-medium text-foreground">
-              {item.title}
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border/80 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:bg-default-100">
+              <img
+                alt={item.title}
+                className={item.iconClass}
+                src={item.icon}
+              />
             </div>
-            <div className="mt-0.5 text-[11px] text-default-500">
-              {item.desc}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-1">
+                <span className="truncate text-[13px] font-semibold text-foreground transition-colors group-hover:text-primary">
+                  {item.title}
+                </span>
+                <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-default-400 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-primary" />
+              </div>
+              <p className="mt-0.5 truncate text-[11px] text-default-500">
+                {item.desc}
+              </p>
+              <span className="mt-0.5 block truncate font-mono text-[10px] text-default-400">
+                {item.host}
+              </span>
             </div>
           </a>
         ))}
       </div>
-    </div>
+    </section>
   );
 }

@@ -17,13 +17,14 @@ export interface SwitchProps
 }
 
 export function Switch({
+  children,
   className,
   isDisabled,
   isSelected,
   onValueChange,
   ...props
 }: SwitchProps) {
-  return (
+  const control = (
     <BaseSwitch
       checked={Boolean(isSelected)}
       className={cn(className)}
@@ -31,5 +32,19 @@ export function Switch({
       onCheckedChange={onValueChange}
       {...props}
     />
+  );
+
+  if (!children) return control;
+
+  return (
+    <label
+      className={cn(
+        "inline-flex items-center gap-2 select-none",
+        isDisabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
+      )}
+    >
+      {control}
+      <span>{children}</span>
+    </label>
   );
 }

@@ -157,7 +157,11 @@ export default function GatewayPage() {
       const res = await installGateway(selectedNodeId);
 
       if (res.code === 0) {
-        toast.success(res.msg && res.msg !== "OK" ? res.msg : "原生 443 网关（Nginx + Caddy）安装并启动成功！");
+        toast.success(
+          res.msg && res.msg !== "OK"
+            ? res.msg
+            : "原生 443 网关（Nginx + Caddy）安装并启动成功！",
+        );
         await loadNodeGateway(selectedNodeId, false);
       } else {
         toast.error(res.msg || "安装失败");
@@ -269,7 +273,9 @@ export default function GatewayPage() {
       });
 
       if (res.code === 0) {
-        toast.success(res.msg && res.msg !== "OK" ? res.msg : "443 路由已保存并热重载");
+        toast.success(
+          res.msg && res.msg !== "OK" ? res.msg : "443 路由已保存并热重载",
+        );
         setRouteOpen(false);
         await loadNodeGateway(selectedNodeId, false);
       } else {
@@ -337,7 +343,8 @@ export default function GatewayPage() {
               </Chip>
             </div>
             <p className="mt-1 text-xs text-default-500">
-              单 443 端口同时承载自有域名 Reality 伪装站、邻居域名 Reality、HTTPS 网站反代，并与 sing-box UDP:443 零冲突复用。
+              单 443 端口同时承载自有域名 Reality 伪装站、邻居域名
+              Reality、HTTPS 网站反代，并与 sing-box UDP:443 零冲突复用。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -389,7 +396,8 @@ export default function GatewayPage() {
             <CardBody className="py-10 text-center space-y-3">
               <Server className="mx-auto h-8 w-8 text-default-400" />
               <p className="text-sm text-default-600">
-                还没有接入任何服务器，请先在「服务器」页面添加 VPS 并安装 Agent。
+                还没有接入任何服务器，请先在「服务器」页面添加 VPS 并安装
+                Agent。
               </p>
               <p className="text-xs text-default-400">
                 正在挑选三网优化线路或住宅家宽 VPS？可前往{" "}
@@ -494,9 +502,7 @@ export default function GatewayPage() {
                     ) : (
                       <>
                         <XCircle className="h-3.5 w-3.5 text-default-400" />
-                        <span className="text-default-400">
-                          未初始化伪装站
-                        </span>
+                        <span className="text-default-400">未初始化伪装站</span>
                       </>
                     )}
                   </div>
@@ -576,7 +582,9 @@ export default function GatewayPage() {
                     443 SNI 分流与反代路由表 ({routes.length})
                   </h2>
                   <p className="text-xs text-default-500">
-                    在「节点」页开启 443 复用的 Reality 节点会自动出现在这里；你也可以手动新增任意网站/面板的 HTTPS 反代。
+                    在「节点」页开启 443 复用的 Reality
+                    节点会自动出现在这里；你也可以手动新增任意网站/面板的 HTTPS
+                    反代。
                   </p>
                 </div>
                 <Button color="primary" size="sm" onPress={openAddRoute}>
@@ -587,7 +595,9 @@ export default function GatewayPage() {
               <CardBody>
                 {routes.length === 0 ? (
                   <p className="py-6 text-center text-xs text-default-400">
-                    暂无 443 路由规则。点击右上角「新增反代」，或前往「节点」页创建开启 443 复用的 VLESS Reality 节点。
+                    暂无 443
+                    路由规则。点击右上角「新增反代」，或前往「节点」页创建开启
+                    443 复用的 VLESS Reality 节点。
                   </p>
                 ) : (
                   <div className="overflow-x-auto">
@@ -614,7 +624,11 @@ export default function GatewayPage() {
                                 </span>
                               </td>
                               <td className="py-2.5 pr-3">
-                                <Chip color={meta.color} size="sm" variant="flat">
+                                <Chip
+                                  color={meta.color}
+                                  size="sm"
+                                  variant="flat"
+                                >
                                   {meta.label}
                                 </Chip>
                               </td>
@@ -627,7 +641,10 @@ export default function GatewayPage() {
                                 )}
                               </td>
                               <td className="py-2.5 pr-3 text-default-500">
-                                {r.remark || (r.inboundId > 0 ? `联动节点 #${r.inboundId}` : "-")}
+                                {r.remark ||
+                                  (r.inboundId > 0
+                                    ? `联动节点 #${r.inboundId}`
+                                    : "-")}
                               </td>
                               <td className="py-2.5 text-right">
                                 <div className="inline-flex items-center gap-1.5">
@@ -715,7 +732,9 @@ export default function GatewayPage() {
                               </td>
                               <td className="px-2 py-1.5">
                                 <Chip
-                                  color={n.alpn === "h2" ? "success" : "default"}
+                                  color={
+                                    n.alpn === "h2" ? "success" : "default"
+                                  }
                                   size="sm"
                                   variant="flat"
                                 >
@@ -733,7 +752,9 @@ export default function GatewayPage() {
                                   size="sm"
                                   variant="light"
                                   onPress={() => {
-                                    void navigator.clipboard.writeText(n.domain);
+                                    void navigator.clipboard.writeText(
+                                      n.domain,
+                                    );
                                     toast.success(`已复制 ${n.domain}`);
                                   }}
                                 >
@@ -868,7 +889,11 @@ export default function GatewayPage() {
                 </Select>
               )}
               {routeMode === "caddy_proxy" && (
-                <Switch isSelected={routeCF} size="sm" onValueChange={setRouteCF}>
+                <Switch
+                  isSelected={routeCF}
+                  size="sm"
+                  onValueChange={setRouteCF}
+                >
                   <span className="text-xs">
                     开启 Cloudflare 代理透传头 (X-Real-IP / 隐藏 Server)
                   </span>

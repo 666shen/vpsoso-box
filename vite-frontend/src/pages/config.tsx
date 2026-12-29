@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import toast from "react-hot-toast";
 
+import brandLogoImg from "@/assets/logo.png";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Input } from "@/shadcn-bridge/heroui/input";
 import { Spinner } from "@/shadcn-bridge/heroui/spinner";
@@ -163,8 +164,8 @@ const CONFIG_ITEMS: ConfigItem[] = [
   },
   {
     key: "hide_footer_brand",
-    label: "隐藏底部 FLYX 版权",
-    description: "开启后页面底部不再显示 Powered by FLYX",
+    label: "隐藏底部 Vpsoso Box 版权",
+    description: "开启后页面底部不再显示 Vpsoso Box · 6神出品 · vpsoso.com",
     type: "switch",
   },
   {
@@ -1148,7 +1149,11 @@ export default function ConfigPage() {
                 }
               />
             ) : (
-              <div className="h-6 w-6 shrink-0 rounded-sm bg-default-200" />
+              <img
+                alt="默认导航栏图标"
+                className="h-6 w-6 shrink-0 rounded-sm border border-divider object-cover"
+                src={brandLogoImg}
+              />
             )}
             <span className="truncate text-sm font-semibold">
               {appNamePreview}
@@ -1169,7 +1174,11 @@ export default function ConfigPage() {
                 }
               />
             ) : (
-              <div className="h-4 w-4 shrink-0 rounded-sm bg-default-300" />
+              <img
+                alt="默认标签图标"
+                className="h-4 w-4 shrink-0 rounded-sm object-cover"
+                src={brandLogoImg}
+              />
             )}
             <span className="truncate text-xs text-default-600">
               {appNamePreview}

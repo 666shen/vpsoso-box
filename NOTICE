@@ -1,8 +1,8 @@
-VPSOSO Box (666shen/vpsoso-box · https://vpsoso.com)
+Vpsoso Box (666shen/vpsoso-box · https://vpsoso.com)
 Copyright 2026 6神 (666shen)
 Native 443 multiplexing gateway (Nginx L4 SNI + Caddy), Reality dual-mode
 (own-domain decoy & local TLS 1.3 neighbor scanner), 443 share-port rewrite,
-and VPSOSO Box UI enhancements.
+and Vpsoso Box UI enhancements.
 
 Based on FLYX (kure29/flyx)
 Copyright 2026 kure29

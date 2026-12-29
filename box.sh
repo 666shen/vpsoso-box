@@ -1,6 +1,6 @@
 #!/bin/bash
 # ==============================================================================
-# VPSOSO Box — 一键安装与管理脚本 (by 6神 · https://vpsoso.com)
+# Vpsoso Box — 一键安装与管理脚本 (by 6神 · https://vpsoso.com)
 # 官网与实时库存监控: https://vpsoso.com  |  TG 频道: https://telegram.me/vps_soso
 # ==============================================================================
 set -e
@@ -24,7 +24,7 @@ fi
 banner() {
     clear
     echo -e "${GREEN}============================================================${NC}"
-    echo -e "${GREEN}          VPSOSO Box 一键部署与管理脚本 (by 6神)            ${NC}"
+    echo -e "${GREEN}          Vpsoso Box 一键部署与管理脚本 (by 6神)            ${NC}"
     echo -e "${CYAN}   443 全协议复用 · Xray/sing-box 多核 · 中转与订阅中控    ${NC}"
     echo -e "${CYAN}   官网: https://vpsoso.com  |  家宽: https://isp.vpsoso.com ${NC}"
     echo -e "${GREEN}============================================================${NC}"
@@ -78,18 +78,18 @@ services:
       - "${FRONTEND_PORT:-6366}:80"
 EOF
 
-    echo -e "${YELLOW}正在拉取并启动 VPSOSO Box 主控面板...${NC}"
+    echo -e "${YELLOW}正在拉取并启动 Vpsoso Box 主控面板...${NC}"
     cd "${INSTALL_DIR}" && docker compose pull && docker compose up -d
     local pub_ip
     pub_ip=$(curl -fsSL --max-time 4 https://api.ipify.org 2>/dev/null || echo "服务器IP")
-    echo -e "${GREEN}✅ VPSOSO Box 安装完成！${NC}"
+    echo -e "${GREEN}✅ Vpsoso Box 安装完成！${NC}"
     echo -e "${CYAN}访问地址: http://${pub_ip}:${FRONTEND_PORT}${NC}"
     echo -e "${YELLOW}默认账号: admin_user  默认密码: admin_user（请立即修改）${NC}"
     echo -e "${CYAN}提示：可在「443 网关」页为本机部署原生 Nginx+Caddy 443 复用网关。${NC}"
 }
 
 uninstall_panel() {
-    read -p "确认卸载 VPSOSO Box 主控面板? (y/n): " confirm
+    read -p "确认卸载 Vpsoso Box 主控面板? (y/n): " confirm
     if [[ "$confirm" == "y" ]]; then
         if [ -d "${INSTALL_DIR}" ]; then
             cd "${INSTALL_DIR}" && docker compose down 2>/dev/null || true
@@ -104,7 +104,7 @@ uninstall_panel() {
 
 while true; do
     banner
-    echo "  1. 安装 / 更新 VPSOSO Box 主控面板"
+    echo "  1. 安装 / 更新 Vpsoso Box 主控面板"
     echo "  2. 查看主控运行状态与日志"
     echo "  3. 重启主控面板"
     echo "  4. 卸载主控面板"

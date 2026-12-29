@@ -108,7 +108,7 @@ const fetchPublicBrandConfigs = async (): Promise<Record<string, string>> => {
 const getInitialConfig = () => {
   if (typeof window === "undefined") {
     return {
-      name: "VPSOSO Box",
+      name: "Vpsoso Box",
       version: VERSION,
       app_version: APP_VERSION,
       github_repo: GITHUB_REPO,
@@ -138,7 +138,7 @@ const getInitialConfig = () => {
 
   if (cachedAppName) {
     return {
-      name: cachedAppName,
+      name: cachedAppName === "VPSOSO Box" ? "Vpsoso Box" : cachedAppName,
       version: VERSION,
       app_version: APP_VERSION,
       github_repo: GITHUB_REPO,
@@ -152,7 +152,7 @@ const getInitialConfig = () => {
   }
 
   return {
-    name: "VPSOSO Box",
+    name: "Vpsoso Box",
     version: VERSION,
     app_version: APP_VERSION,
     github_repo: GITHUB_REPO,
@@ -416,7 +416,9 @@ export const updateSiteConfig = async (configMap?: Record<string, string>) => {
     ? String(resolvedConfigMap.app_bg_image_dark || "").trim()
     : (siteConfig.app_bg_image_dark || "").trim();
 
-  siteConfig.name = appName || "VPSOSO Box";
+  const normalizedAppName = appName === "VPSOSO Box" ? "Vpsoso Box" : appName;
+
+  siteConfig.name = normalizedAppName || "Vpsoso Box";
   siteConfig.app_logo = appLogo;
   siteConfig.app_favicon = appFavicon;
   siteConfig.app_bg_image = appBgImage;

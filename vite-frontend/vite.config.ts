@@ -14,9 +14,9 @@ export default defineConfig({
       injectRegister: "auto",
       includeAssets: ["favicon.ico", "apple-touch-icon.png"],
       manifest: {
-        name: "FLYX",
-        short_name: "FLYX",
-        description: "FLYX forwarding management panel",
+        name: "Vpsoso Box",
+        short_name: "Vpsoso Box",
+        description: "Vpsoso Box — 节点、443 网关与中转/链式编排面板",
         theme_color: "#0a0a0a",
         background_color: "#ffffff",
         display: "standalone",
@@ -62,6 +62,14 @@ export default defineConfig({
     // Bind localhost by default so the dev server is not exposed on public interfaces.
     // Set VITE_HOST=0.0.0.0 only on trusted LAN / SSH tunnel setups.
     host: process.env.VITE_HOST || "127.0.0.1",
+    watch: {
+      followSymlinks: false,
+      ignored: (watchPath: string) =>
+        watchPath.includes("/node_modules/") ||
+        watchPath.includes("/.pnpm/") ||
+        watchPath.includes("/pnpm/store/") ||
+        watchPath.includes("/dist/"),
+    },
   },
   build: {
     outDir: "dist",
