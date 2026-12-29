@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -399,13 +400,18 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	panelAddr, err := h.repo.GetViteConfigValue("ip")
-	if err != nil {
-		if err == sql.ErrNoRows {
-			response.WriteJSON(w, response.ErrDefault("请先前往网站配置中设置ip"))
-			return
-		}
+	if err != nil && err != sql.ErrNoRows {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
+	}
+	if strings.TrimSpace(panelAddr) == "" {
+		if detected := detectPanelAddrFromRequest(r); detected != "" {
+			panelAddr = detected
+			_ = h.repo.UpsertConfig("ip", detected, time.Now().UnixMilli())
+		} else {
+			response.WriteJSON(w, response.ErrDefault("请先前往网站配置中设置面板后端地址"))
+			return
+		}
 	}
 	enabled, proxyURL := h.getGithubProxyConfig()
 
@@ -434,6 +440,32 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 	default:
 		response.WriteJSON(w, response.OK(cmd))
 	}
+}
+
+func detectPanelAddrFromRequest(r *http.Request) string {
+	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if idx := strings.Index(host, ","); idx >= 0 {
+		host = strings.TrimSpace(host[:idx])
+	}
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	if host == "" {
+		return ""
+	}
+	hostOnly := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		hostOnly = h
+	}
+	lower := strings.ToLower(strings.Trim(hostOnly, "[]"))
+	if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" || lower == "backend" {
+		return ""
+	}
+	proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
+	if proto == "https" {
+		return "https://" + host
+	}
+	return host
 }
 
 type nodeInstallCommands struct {

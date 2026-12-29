@@ -21,7 +21,8 @@ func TestInstallationFollowsRunningBinary(t *testing.T) {
 	for _, tc := range []struct{ executable, dir, binary, service string }{
 		{"/etc/flux_agent/flux_agent", "/etc/flux_agent", "/etc/flux_agent/flux_agent", "flux_agent"},
 		{"/etc/flyx-agent/flyx-agent", "/etc/flyx-agent", "/etc/flyx-agent/flyx-agent", "flyx-agent"},
-		{"/tmp/test-agent", "/etc/flyx-agent", "/etc/flyx-agent/flyx-agent", "flyx-agent"},
+		{"/etc/vpsoso-box-agent/vpsoso-box-agent", "/etc/vpsoso-box-agent", "/etc/vpsoso-box-agent/vpsoso-box-agent", "vpsoso-box-agent"},
+		{"/tmp/test-agent", "/etc/vpsoso-box-agent", "/etc/vpsoso-box-agent/vpsoso-box-agent", "vpsoso-box-agent"},
 	} {
 		t.Run(tc.executable, func(t *testing.T) {
 			dir, binary, service := installation(tc.executable)

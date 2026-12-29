@@ -636,7 +636,29 @@ export default function ConfigPage() {
     }
 
     try {
-      const configData = await getCachedConfigs();
+      const configData = { ...(await getCachedConfigs()) };
+
+      // 若面板后端地址尚未填写，且当前通过公网 IP/域名访问，则自动识别并保存
+      if (
+        !String(configData.ip || "").trim() &&
+        typeof window !== "undefined" &&
+        window.location.hostname &&
+        !["localhost", "127.0.0.1", "::1"].includes(
+          window.location.hostname.toLowerCase(),
+        )
+      ) {
+        const autoAddr =
+          window.location.protocol === "https:"
+            ? window.location.origin
+            : window.location.host;
+
+        configData.ip = autoAddr;
+        void updateConfigs({ ip: autoAddr }).then((res) => {
+          if (res.code === 0) {
+            configCache.set("ip", autoAddr);
+          }
+        });
+      }
 
       // 只有在数据有变化时才更新
       const hasDataChanged =
@@ -646,7 +668,6 @@ export default function ConfigPage() {
         setConfigs(configData);
         setOriginalConfigs({ ...configData });
         setHasChanges(false);
-      } else {
       }
     } catch {
       // 只有在没有缓存数据时才显示错误

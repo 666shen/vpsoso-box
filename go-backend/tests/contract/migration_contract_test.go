@@ -37,7 +37,7 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 	}
 
 	t.Run("login allowed when cloudflare keys are missing", func(t *testing.T) {
-		body := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":""}`)
+		body := bytes.NewBufferString(`{"username":"vpsoso","password":"vpsoso","captchaId":""}`)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
 		req.Header.Set("Content-Type", "application/json")
 		resp := httptest.NewRecorder()
@@ -86,7 +86,7 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 	}
 
 	t.Run("login denied without verified captcha token", func(t *testing.T) {
-		body := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":""}`)
+		body := bytes.NewBufferString(`{"username":"vpsoso","password":"vpsoso","captchaId":""}`)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
 		req.Header.Set("Content-Type", "application/json")
 		resp := httptest.NewRecorder()
@@ -98,7 +98,7 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 
 	for _, client := range []string{"whmcs", "whmcs-module", " WHMCS ", "unknown-client"} {
 		t.Run("client header cannot bypass captcha/"+client, func(t *testing.T) {
-			body := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":""}`)
+			body := bytes.NewBufferString(`{"username":"vpsoso","password":"vpsoso","captchaId":""}`)
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-FLVX-API-Client", client)
@@ -115,7 +115,7 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 			t.Fatalf("expected verified token from compatibility captcha verify")
 		}
 
-		loginBody := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":"` + verifiedToken + `"}`)
+		loginBody := bytes.NewBufferString(`{"username":"vpsoso","password":"vpsoso","captchaId":"` + verifiedToken + `"}`)
 		loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", loginBody)
 		loginReq.Header.Set("Content-Type", "application/json")
 		loginReq.Header.Set("X-FLVX-API-Client", "whmcs")
@@ -123,7 +123,7 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 		router.ServeHTTP(loginResp, loginReq)
 		assertCode(t, loginResp, 0)
 
-		replayBody := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":"` + verifiedToken + `"}`)
+		replayBody := bytes.NewBufferString(`{"username":"vpsoso","password":"vpsoso","captchaId":"` + verifiedToken + `"}`)
 		replayReq := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", replayBody)
 		replayReq.Header.Set("Content-Type", "application/json")
 		replayReq.Header.Set("X-FLVX-API-Client", "whmcs")
@@ -199,7 +199,7 @@ func TestOpenAPISubStoreContracts(t *testing.T) {
 	}
 
 	t.Run("default user subscription payload", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user=admin_user&pwd=admin_user", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user=vpsoso&pwd=vpsoso", nil)
 		resp := httptest.NewRecorder()
 
 		router.ServeHTTP(resp, req)
@@ -222,7 +222,7 @@ func TestOpenAPISubStoreContracts(t *testing.T) {
 	})
 
 	t.Run("tunnel scoped subscription payload", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user=admin_user&pwd=admin_user&tunnel="+strconv.FormatInt(tunnelID, 10), nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user=vpsoso&pwd=vpsoso&tunnel="+strconv.FormatInt(tunnelID, 10), nil)
 		resp := httptest.NewRecorder()
 
 		router.ServeHTTP(resp, req)
@@ -242,7 +242,7 @@ func TestOpenAPISubStoreContracts(t *testing.T) {
 	})
 
 	t.Run("invalid credentials returns contract error", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user=admin_user&pwd=wrong", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user=vpsoso&pwd=wrong", nil)
 		resp := httptest.NewRecorder()
 
 		router.ServeHTTP(resp, req)
@@ -251,7 +251,7 @@ func TestOpenAPISubStoreContracts(t *testing.T) {
 	})
 
 	t.Run("missing tunnel returns contract error", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user=admin_user&pwd=admin_user&tunnel=999999", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user=vpsoso&pwd=vpsoso&tunnel=999999", nil)
 		resp := httptest.NewRecorder()
 
 		router.ServeHTTP(resp, req)

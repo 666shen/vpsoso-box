@@ -42,6 +42,9 @@ install_panel() {
     ensure_docker
     mkdir -p "${INSTALL_DIR}/data"
 
+    local pub_ip
+    pub_ip=$(curl -fsSL --max-time 4 https://api.ipify.org 2>/dev/null || curl -fsSL --max-time 4 https://ifconfig.me 2>/dev/null || echo "")
+
     if [ ! -f "${INSTALL_DIR}/.env" ]; then
         local jwt_secret
         jwt_secret=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
@@ -49,6 +52,7 @@ install_panel() {
 JWT_SECRET=${jwt_secret}
 FRONTEND_PORT=${FRONTEND_PORT}
 BACKEND_PORT=${BACKEND_PORT}
+VPSOSO_DEFAULT_PANEL_ADDR=${pub_ip:+${pub_ip}:${BACKEND_PORT}}
 EOF
     fi
 
@@ -66,7 +70,7 @@ services:
     volumes:
       - ./data:/app/data
     ports:
-      - "127.0.0.1:${BACKEND_PORT:-6365}:6365"
+      - "${BACKEND_PORT:-6365}:6365"
 
   frontend:
     image: ghcr.io/666shen/vpsoso-box-frontend:latest
@@ -80,11 +84,11 @@ EOF
 
     echo -e "${YELLOW}正在拉取并启动 Vpsoso Box 主控面板...${NC}"
     cd "${INSTALL_DIR}" && docker compose pull && docker compose up -d
-    local pub_ip
-    pub_ip=$(curl -fsSL --max-time 4 https://api.ipify.org 2>/dev/null || echo "服务器IP")
+    local display_ip="${pub_ip:-服务器IP}"
     echo -e "${GREEN}✅ Vpsoso Box 安装完成！${NC}"
-    echo -e "${CYAN}访问地址: http://${pub_ip}:${FRONTEND_PORT}${NC}"
-    echo -e "${YELLOW}默认账号: admin_user  默认密码: admin_user（请立即修改）${NC}"
+    echo -e "${CYAN}访问地址: http://${display_ip}:${FRONTEND_PORT}${NC}"
+    echo -e "${CYAN}节点连接地址（已自动填入）: ${display_ip}:${BACKEND_PORT}${NC}"
+    echo -e "${YELLOW}默认账号: vpsoso  默认密码: vpsoso（请立即修改）${NC}"
     echo -e "${CYAN}提示：可在「443 网关」页为本机部署原生 Nginx+Caddy 443 复用网关。${NC}"
 }
 

@@ -28,7 +28,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 
 # GitHub repo used for release downloads
-REPO="kure29/flyx"
+REPO="666shen/vpsoso-box"
 
 # 固定版本号（Release 构建时自动填充，留空则获取最新版）
 PINNED_VERSION=""
@@ -50,15 +50,12 @@ get_architecture() {
 }
 
 # 安装目录
-INSTALL_DIR="/etc/flyx-agent"
-AGENT_NAME="flyx-agent"
-AGENT_SYSTEMD_SERVICE_FILE="/etc/systemd/system/flyx-agent.service"
-AGENT_OPENRC_SERVICE_FILE="/etc/init.d/flyx-agent"
+INSTALL_DIR="/etc/vpsoso-box-agent"
+AGENT_NAME="vpsoso-box-agent"
+AGENT_SYSTEMD_SERVICE_FILE="/etc/systemd/system/vpsoso-box-agent.service"
+AGENT_OPENRC_SERVICE_FILE="/etc/init.d/vpsoso-box-agent"
 
-# flux-panel, FLVX and FLYX before 3.4.0 all install to /etc/flux_agent.
-# Only a FLYX agent of this panel (same addr in config.json) is kept in place,
-# so it upgrades and rolls back from its old path; any other agent there
-# belongs to another panel and is left alone.
+# 兼容历史遗留的 flux_agent 路径检测
 legacy_agent_matches_panel() {
   local config="$1/config.json" addr
   [[ -n "$SERVER_ADDR" && -f "$config" ]] || return 1
@@ -72,8 +69,8 @@ confirm_legacy_agent() {
   [[ ! -e "$INSTALL_DIR/config.json" && ! -e "$INSTALL_DIR/$AGENT_NAME" ]] || return 0
   [[ -e "$etc_root/flux_agent/config.json" || -e "$etc_root/flux_agent/flux_agent" ]] || return 0
   echo "⚠️ 未找到 $INSTALL_DIR，但发现 $etc_root/flux_agent。"
-  echo "   它可能是 3.4.0 之前的 FLYX agent，也可能属于 flux-panel / FLVX 等其他面板。"
-  read -p "确认 $etc_root/flux_agent 是本面板的 FLYX agent 吗？(y/N): " confirm
+  echo "   它可能是旧版 Agent，也可能属于其他面板。"
+  read -p "确认 $etc_root/flux_agent 是本面板的 Agent 吗？(y/N): " confirm
   [[ "$confirm" == "y" || "$confirm" == "Y" ]] || return 0
   AGENT_NAME="flux_agent"
   INSTALL_DIR="$etc_root/flux_agent"
@@ -83,10 +80,10 @@ confirm_legacy_agent() {
 
 resolve_agent_installation() {
   local etc_root="${AGENT_ETC_ROOT:-/etc}"
-  local current="$etc_root/flyx-agent" legacy="$etc_root/flux_agent"
-  AGENT_NAME="flyx-agent"
+  local current="$etc_root/vpsoso-box-agent" legacy="$etc_root/flux_agent"
+  AGENT_NAME="vpsoso-box-agent"
   INSTALL_DIR="$current"
-  if [[ ! -e "$current/config.json" && ! -e "$current/flyx-agent" ]] && legacy_agent_matches_panel "$legacy"; then
+  if [[ ! -e "$current/config.json" && ! -e "$current/vpsoso-box-agent" ]] && legacy_agent_matches_panel "$legacy"; then
     AGENT_NAME="flux_agent"
     INSTALL_DIR="$legacy"
   fi
@@ -438,7 +435,7 @@ write_agent_service() {
       mkdir -p "$(dirname "$AGENT_SYSTEMD_SERVICE_FILE")"
       cat > "$AGENT_SYSTEMD_SERVICE_FILE" <<EOF
 [Unit]
-Description=FLYX Agent Proxy Service
+Description=Vpsoso Box Agent Proxy Service
 After=network.target
 
 [Service]
@@ -459,7 +456,7 @@ EOF
 #!/sbin/openrc-run
 
 name="$AGENT_NAME"
-description="FLYX Agent Proxy Service"
+description="Vpsoso Box Agent Proxy Service"
 command="$INSTALL_DIR/$AGENT_NAME"
 directory="$INSTALL_DIR"
 command_background="yes"
@@ -591,7 +588,7 @@ done
 
 # 安装功能
 install_agent() {
-  echo "🚀 开始安装 FLYX agent..."
+  echo "🚀 开始安装 vpsoso-box agent..."
 
   ask_proxy_config
   ensure_download_url_initialized || exit 1
@@ -606,17 +603,28 @@ install_agent() {
 
   local tmp_binary="$INSTALL_DIR/$AGENT_NAME.new"
 
+  # 如果旧版 flyx-agent 仍在运行，停止并禁用以免冲突
+  if [[ "$AGENT_NAME" == "vpsoso-box-agent" ]]; then
+    if [[ "$SERVICE_MANAGER" == "systemd" && -f /etc/systemd/system/flyx-agent.service ]]; then
+      systemctl stop flyx-agent 2>/dev/null || true
+      systemctl disable flyx-agent 2>/dev/null || true
+    elif [[ "$SERVICE_MANAGER" == "openrc" && -f /etc/init.d/flyx-agent ]]; then
+      rc-service flyx-agent stop 2>/dev/null || true
+      rc-update del flyx-agent default 2>/dev/null || true
+    fi
+  fi
+
   # 停止并禁用已有服务
   if agent_service_exists; then
-    echo "🔍 检测到已存在的FLYX agent服务"
+    echo "🔍 检测到已存在的 vpsoso-box agent 服务"
     stop_agent_service
     echo "🛑 停止服务"
     disable_agent_service
     echo "🚫 禁用自启"
   fi
 
-  # 下载 FLYX agent
-  echo "⬇️ 下载 FLYX agent 中..."
+  # 下载 vpsoso-box agent
+  echo "⬇️ 下载 vpsoso-box agent 中..."
   rm -f "$tmp_binary"
   curl -L "$DOWNLOAD_URL" -o "$tmp_binary"
   if [[ ! -f "$tmp_binary" || ! -s "$tmp_binary" ]]; then
@@ -629,7 +637,7 @@ install_agent() {
   echo "✅ 下载完成"
 
   # 打印版本
-  echo "🔎 FLYX agent 版本：$($INSTALL_DIR/$AGENT_NAME -V)"
+  echo "🔎 vpsoso-box agent 版本：$($INSTALL_DIR/$AGENT_NAME -V)"
 
   # 写入 config.json (安装时总是创建新的)
   CONFIG_FILE="$INSTALL_DIR/config.json"
@@ -659,22 +667,22 @@ EOF
   # 检查状态
   echo "🔄 检查服务状态..."
   if agent_service_is_active; then
-    echo "✅ 安装完成，FLYX agent服务已启动并设置为开机启动。"
+    echo "✅ 安装完成，vpsoso-box agent 服务已启动并设置为开机启动。"
     echo "📁 配置目录: $INSTALL_DIR"
     echo "🔧 服务状态: $(agent_service_status)"
   else
-    echo "❌ FLYX agent服务启动失败，请执行以下命令查看状态："
+    echo "❌ vpsoso-box agent 服务启动失败，请执行以下命令查看状态："
     agent_service_status_hint
   fi
 }
 
 # 更新功能
 update_agent() {
-  echo "🔄 开始更新 FLYX agent..."
+  echo "🔄 开始更新 vpsoso-box agent..."
   confirm_legacy_agent
   
   if [[ ! -d "$INSTALL_DIR" ]]; then
-    echo "❌ FLYX agent 未安装，请先选择安装。"
+    echo "❌ vpsoso-box agent 未安装，请先选择安装。"
     return 1
   fi
 
@@ -698,7 +706,7 @@ update_agent() {
 
   # 停止服务
   if agent_service_exists; then
-    echo "🛑 停止 FLYX agent 服务..."
+    echo "🛑 停止 vpsoso-box agent 服务..."
     stop_agent_service
   fi
 
@@ -718,15 +726,15 @@ update_agent() {
 
 # 卸载功能
 uninstall_agent() {
-  echo "🗑️ 开始卸载 FLYX agent..."
+  echo "🗑️ 开始卸载 vpsoso-box agent..."
   ensure_service_manager || return 1
   confirm_legacy_agent
   if [[ ! -d "$INSTALL_DIR" ]]; then
-    echo "❌ FLYX agent 未安装。"
+    echo "❌ vpsoso-box agent 未安装。"
     return 1
   fi
 
-  read -p "确认卸载 FLYX agent 吗？此操作将删除所有相关文件 (y/N): " confirm
+  read -p "确认卸载 vpsoso-box agent 吗？此操作将删除所有相关文件 (y/N): " confirm
   if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
     echo "❌ 取消卸载"
     return 0

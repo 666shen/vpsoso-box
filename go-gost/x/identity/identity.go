@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 )
 
-const AgentName = "flyx-agent"
+const AgentName = "vpsoso-box-agent"
 
 func Env(name, legacy string) string {
 	if value, ok := os.LookupEnv(name); ok {
@@ -19,10 +19,10 @@ func Env(name, legacy string) string {
 // running executable preserves its service, kernels, spool and rollback file.
 func installation(executable string) (dir, binary, service string) {
 	switch filepath.Base(executable) {
-	case AgentName, "flux_agent":
+	case AgentName, "flyx-agent", "flux_agent":
 		return filepath.Dir(executable), executable, filepath.Base(executable)
 	default:
-		return "/etc/flyx-agent", "/etc/flyx-agent/flyx-agent", AgentName
+		return "/etc/vpsoso-box-agent", "/etc/vpsoso-box-agent/vpsoso-box-agent", AgentName
 	}
 }
 

@@ -74,8 +74,8 @@ func stateOf(t *testing.T, out response.R) string {
 func TestGithubLoginBindAndLogin(t *testing.T) {
 	fakeGithub(t)
 	router, r := setupConfigAccessTestRouter(t)
-	admin := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
-	begin := `{"redirectUri":"https://panel.example.com/","password":"admin_user"}`
+	admin := mustGenerateConfigAccessToken(t, 1, "vpsoso", 0)
+	begin := `{"redirectUri":"https://panel.example.com/","password":"vpsoso"}`
 
 	status := githubPost(t, router, "", "/api/v1/user/github/status", `{}`)
 	if status.Data.(map[string]interface{})["enabled"] != false {
@@ -105,7 +105,7 @@ func TestGithubLoginBindAndLogin(t *testing.T) {
 		if out.Code == 0 {
 			t.Fatalf("wrong password accepted: %+v", out)
 		}
-		if out := githubPost(t, router, admin, "/api/v1/user/github/bind/begin", `{"redirectUri":"javascript:alert(1)","password":"admin_user"}`); out.Code == 0 {
+		if out := githubPost(t, router, admin, "/api/v1/user/github/bind/begin", `{"redirectUri":"javascript:alert(1)","password":"vpsoso"}`); out.Code == 0 {
 			t.Fatalf("bad redirect accepted: %+v", out)
 		}
 	})
@@ -129,14 +129,14 @@ func TestGithubLoginBindAndLogin(t *testing.T) {
 
 	state = stateOf(t, githubPost(t, router, "", "/api/v1/user/github/login/begin", begin))
 	out := githubPost(t, router, "", "/api/v1/user/github/login/finish", `{"code":"octo","state":"`+state+`"}`)
-	if d, _ := out.Data.(map[string]interface{}); out.Code != 0 || d["name"] != "admin_user" || d["token"] == "" {
+	if d, _ := out.Data.(map[string]interface{}); out.Code != 0 || d["name"] != "vpsoso" || d["token"] == "" {
 		t.Fatalf("login: %+v", out)
 	}
 	if again := githubPost(t, router, "", "/api/v1/user/github/login/finish", `{"code":"octo","state":"`+state+`"}`); again.Code == 0 {
 		t.Fatal("state must be single use")
 	}
 
-	if out := githubPost(t, router, admin, "/api/v1/user/github/unbind", `{"password":"admin_user"}`); out.Code != 0 {
+	if out := githubPost(t, router, admin, "/api/v1/user/github/unbind", `{"password":"vpsoso"}`); out.Code != 0 {
 		t.Fatalf("unbind: %+v", out)
 	}
 	state = stateOf(t, githubPost(t, router, "", "/api/v1/user/github/login/begin", begin))
@@ -148,7 +148,7 @@ func TestGithubLoginBindAndLogin(t *testing.T) {
 func TestAdminPasswordLoginCanBeDisabledOnlyWithGithub(t *testing.T) {
 	fakeGithub(t)
 	router, r := setupConfigAccessTestRouter(t)
-	admin := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
+	admin := mustGenerateConfigAccessToken(t, 1, "vpsoso", 0)
 	pwd, err := security.HashPassword("user_pass")
 	if err != nil {
 		t.Fatal(err)
@@ -157,7 +157,7 @@ func TestAdminPasswordLoginCanBeDisabledOnlyWithGithub(t *testing.T) {
 		t.Fatal(err)
 	}
 	adminLogin := func() response.R {
-		return githubPost(t, router, "", "/api/v1/user/login", `{"username":"admin_user","password":"admin_user"}`)
+		return githubPost(t, router, "", "/api/v1/user/login", `{"username":"vpsoso","password":"vpsoso"}`)
 	}
 	userLogin := func() response.R {
 		return githubPost(t, router, "", "/api/v1/user/login", `{"username":"alice","password":"user_pass"}`)
@@ -167,7 +167,7 @@ func TestAdminPasswordLoginCanBeDisabledOnlyWithGithub(t *testing.T) {
 		t.Fatal("must not disable admin password login without GitHub login")
 	}
 	if out := githubPost(t, router, admin, "/api/v1/config/update",
-		`{"github_login_enabled":"true","github_oauth_client_id":"cid","github_oauth_secret":"shh","admin_password_login_disabled":"true"}`); out.Code == 0 || !strings.Contains(out.Msg, "admin_user") {
+		`{"github_login_enabled":"true","github_oauth_client_id":"cid","github_oauth_secret":"shh","admin_password_login_disabled":"true"}`); out.Code == 0 || !strings.Contains(out.Msg, "vpsoso") {
 		t.Fatalf("must not disable it while an admin has no GitHub bound: %+v", out)
 	}
 	if adminLogin().Code != 0 {
@@ -177,7 +177,7 @@ func TestAdminPasswordLoginCanBeDisabledOnlyWithGithub(t *testing.T) {
 	seedConfigValue(t, r, "github_login_enabled", "true")
 	seedConfigValue(t, r, "github_oauth_client_id", "cid")
 	seedConfigValue(t, r, "github_oauth_secret", "shh")
-	state := stateOf(t, githubPost(t, router, admin, "/api/v1/user/github/bind/begin", `{"redirectUri":"https://panel.example.com/","password":"admin_user"}`))
+	state := stateOf(t, githubPost(t, router, admin, "/api/v1/user/github/bind/begin", `{"redirectUri":"https://panel.example.com/","password":"vpsoso"}`))
 	if out := githubPost(t, router, admin, "/api/v1/user/github/bind/finish", `{"code":"octo","state":"`+state+`"}`); out.Code != 0 {
 		t.Fatalf("bind: %+v", out)
 	}
@@ -188,7 +188,7 @@ func TestAdminPasswordLoginCanBeDisabledOnlyWithGithub(t *testing.T) {
 	if out := adminLogin(); out.Code == 0 || !strings.Contains(out.Msg, "禁止密码登录") {
 		t.Fatalf("admin password login must be refused: %+v", out)
 	}
-	if out := githubPost(t, router, "", "/api/v1/user/login", `{"username":"admin_user","password":"wrong"}`); strings.Contains(out.Msg, "禁止") {
+	if out := githubPost(t, router, "", "/api/v1/user/login", `{"username":"vpsoso","password":"wrong"}`); strings.Contains(out.Msg, "禁止") {
 		t.Fatal("a wrong password must not reveal the account is an admin")
 	}
 	if out := userLogin(); out.Code == 0 || !strings.Contains(out.Msg, "只有管理员") {
@@ -207,7 +207,7 @@ func TestAdminPasswordLoginCanBeDisabledOnlyWithGithub(t *testing.T) {
 	if m := methods(); m["password"] || !m["github"] {
 		t.Fatalf("with password login off the page must offer GitHub only: %v", m)
 	}
-	if out := githubPost(t, router, admin, "/api/v1/user/github/unbind", `{"password":"admin_user"}`); out.Code == 0 {
+	if out := githubPost(t, router, admin, "/api/v1/user/github/unbind", `{"password":"vpsoso"}`); out.Code == 0 {
 		t.Fatal("an admin must not unbind while admin password login is off")
 	}
 

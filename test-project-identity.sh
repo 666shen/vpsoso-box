@@ -13,17 +13,17 @@ test_agent_installation_identity() (
   AGENT_ETC_ROOT="$root"
   SERVER_ADDR="panel.example.com:6365"
   resolve_agent_installation
-  [[ "$INSTALL_DIR" == "$root/flyx-agent" && "$AGENT_NAME" == flyx-agent ]]
+  [[ "$INSTALL_DIR" == "$root/vpsoso-box-agent" && "$AGENT_NAME" == vpsoso-box-agent ]]
   # flux-panel / FLVX use the same directory; another panel's agent is left alone.
   mkdir -p "$root/flux_agent"
   printf '{\n  "addr": "other.example.com:6365",\n  "secret": "theirs"\n}\n' > "$root/flux_agent/config.json"
   touch "$root/flux_agent/flux_agent"
   resolve_agent_installation
-  [[ "$INSTALL_DIR" == "$root/flyx-agent" && "$AGENT_NAME" == flyx-agent ]]
+  [[ "$INSTALL_DIR" == "$root/vpsoso-box-agent" && "$AGENT_NAME" == vpsoso-box-agent ]]
   SERVER_ADDR=
   resolve_agent_installation
-  [[ "$INSTALL_DIR" == "$root/flyx-agent" ]]
-  # A pre-3.4.0 FLYX agent of this panel keeps its path and config.
+  [[ "$INSTALL_DIR" == "$root/vpsoso-box-agent" ]]
+  # A pre-3.4.0 legacy agent of this panel keeps its path and config.
   SERVER_ADDR="panel.example.com:6365"
   printf '{"addr":"panel.example.com:6365","secret":"preserved"}\n' > "$root/flux_agent/config.json"
   resolve_agent_installation
@@ -31,16 +31,16 @@ test_agent_installation_identity() (
   [[ "$AGENT_SYSTEMD_SERVICE_FILE" == "$root/systemd/system/flux_agent.service" ]]
   [[ $(cat "$root/flux_agent/config.json") == '{"addr":"panel.example.com:6365","secret":"preserved"}' ]]
   # Once the new installation exists it is the one managed.
-  mkdir -p "$root/flyx-agent"
-  touch "$root/flyx-agent/config.json"
+  mkdir -p "$root/vpsoso-box-agent"
+  touch "$root/vpsoso-box-agent/config.json"
   resolve_agent_installation
-  [[ "$INSTALL_DIR" == "$root/flyx-agent" ]]
+  [[ "$INSTALL_DIR" == "$root/vpsoso-box-agent" ]]
   # The menu cannot compare addresses and asks before using the old path.
-  rm -rf "$root/flyx-agent"
+  rm -rf "$root/vpsoso-box-agent"
   SERVER_ADDR=
   resolve_agent_installation
   confirm_legacy_agent <<<'n' >/dev/null
-  [[ "$INSTALL_DIR" == "$root/flyx-agent" ]]
+  [[ "$INSTALL_DIR" == "$root/vpsoso-box-agent" ]]
   confirm_legacy_agent <<<'y' >/dev/null
   [[ "$INSTALL_DIR" == "$root/flux_agent" && "$AGENT_NAME" == flux_agent ]]
   # The original flux-panel gost service is not removed any more.

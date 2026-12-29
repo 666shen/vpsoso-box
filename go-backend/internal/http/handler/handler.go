@@ -523,7 +523,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	requirePasswordChange := req.Username == "admin_user" || req.Password == "admin_user"
+	requirePasswordChange := req.Username == "vpsoso" || req.Password == "vpsoso" || req.Username == "admin_user" || req.Password == "admin_user"
 	response.WriteJSON(w, response.OK(map[string]interface{}{
 		"token":                 token,
 		"name":                  user.User,

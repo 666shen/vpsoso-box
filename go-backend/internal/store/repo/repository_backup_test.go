@@ -16,7 +16,7 @@ func TestSeedDataDefaultAdminUsesBcrypt(t *testing.T) {
 	}
 	defer r.Close()
 
-	admin, err := r.GetUserByUsername("admin_user")
+	admin, err := r.GetUserByUsername("vpsoso")
 	if err != nil {
 		t.Fatalf("get admin user: %v", err)
 	}
@@ -26,7 +26,7 @@ func TestSeedDataDefaultAdminUsesBcrypt(t *testing.T) {
 	if security.IsLegacyPasswordHash(admin.Pwd) {
 		t.Fatalf("seeded admin password is legacy MD5: %q", admin.Pwd)
 	}
-	if ok, legacy := security.VerifyPassword(admin.Pwd, "admin_user"); !ok || legacy {
+	if ok, legacy := security.VerifyPassword(admin.Pwd, "vpsoso"); !ok || legacy {
 		t.Fatalf("VerifyPassword() = (%v,%v), want (true,false)", ok, legacy)
 	}
 }

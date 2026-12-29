@@ -311,12 +311,12 @@ func autoMigrateModels(db *gorm.DB) error {
 func seedData(db *gorm.DB) {
 	var adminCount int64
 	if err := db.Model(&model.User{}).Where("id = ?", 1).Count(&adminCount).Error; err == nil && adminCount == 0 {
-		adminPwd, err := security.HashPassword("admin_user")
+		adminPwd, err := security.HashPassword("vpsoso")
 		if err != nil {
 			log.Printf("seed admin password hash failed: %v", err)
 		} else {
 			adminUser := model.User{
-				ID: 1, User: "admin_user", Pwd: adminPwd,
+				ID: 1, User: "vpsoso", Pwd: adminPwd,
 				RoleID: 0, ExpTime: 2727251700000, Flow: 99999, InFlow: 0, OutFlow: 0,
 				FlowResetTime: 1, Num: 99999, CreatedTime: 1748914865000,
 				UpdatedTime:       sql.NullInt64{Int64: 1754011744252, Valid: true},
@@ -337,9 +337,13 @@ func seedData(db *gorm.DB) {
 	// follow, a name the admin chose is kept.
 	db.Model(&model.ViteConfig{}).Where("name = ? AND value = ?", "app_name", "FLVX").Update("value", "FLYX")
 	now := time.Now().UnixMilli()
-	for name, value := range map[string]string{
+	seedDefaults := map[string]string{
 		"hide_footer_brand": "false",
-	} {
+	}
+	if defaultAddr := strings.TrimSpace(os.Getenv("VPSOSO_DEFAULT_PANEL_ADDR")); defaultAddr != "" {
+		seedDefaults["ip"] = defaultAddr
+	}
+	for name, value := range seedDefaults {
 		cfg := model.ViteConfig{Name: name, Value: value, Time: now}
 		db.Where("name = ?", name).FirstOrCreate(&cfg)
 	}
