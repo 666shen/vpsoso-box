@@ -57,24 +57,25 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResponse, error) {
 	if req.TopN <= 0 || req.TopN > 50 {
 		req.TopN = 15
 	}
-	if req.MaxHosts <= 0 || req.MaxHosts > 512 {
+	if req.MaxHosts <= 0 || req.MaxHosts > 1024 {
 		req.MaxHosts = 254
 	}
 
+	localIP, _ := detectLocalPublicIP()
 	subnetLabel := ""
 	targets := req.Targets
 	if len(targets) == 0 {
-		cidr, err := detectLocalPublicSubnet()
-		if err != nil {
-			return nil, fmt.Errorf("无法自动探测本机公网网段，请手动输入网段或候选域名: %w", err)
+		if localIP == nil {
+			return nil, fmt.Errorf("无法自动探测本机公网网段，请手动输入网段或候选域名")
 		}
+		cidr := fmt.Sprintf("%d.%d.%d.0/24", localIP[0], localIP[1], localIP[2])
 		subnetLabel = cidr
 		targets = []string{cidr}
 	} else {
 		subnetLabel = strings.Join(targets, ", ")
 	}
 
-	addrs := expandTargets(targets, req.Port, req.MaxHosts)
+	addrs := expandTargets(targets, req.Port, req.MaxHosts, localIP)
 	if len(addrs) == 0 {
 		return &ScanResponse{Subnet: subnetLabel, Neighbors: []NeighborResult{}}, nil
 	}
@@ -185,6 +186,16 @@ func probeTLS13(ctx context.Context, addr string, timeout time.Duration) (Neighb
 		return NeighborResult{}, false
 	}
 
+	// Filter out fake/stolen certificates served by other Reality proxy servers
+	// in the same VPS subnet (e.g. a neighbor VPS forwarding handshakes to
+	// icloud.com / cloudflare.com / python.org). For public IPv4 targets, verify
+	// that the domain's DNS actually resolves to the scanned IP or same /16.
+	if scannedIP := net.ParseIP(host).To4(); scannedIP != nil && !scannedIP.IsLoopback() && !scannedIP.IsPrivate() {
+		if !verifyDomainBelongsToSubnet(ctx, primary, scannedIP) {
+			return NeighborResult{}, false
+		}
+	}
+
 	issuer := leaf.Issuer.CommonName
 	if issuer == "" && len(leaf.Issuer.Organization) > 0 {
 		issuer = leaf.Issuer.Organization[0]
@@ -213,6 +224,46 @@ func probeTLS13(ctx context.Context, addr string, timeout time.Duration) (Neighb
 	}, true
 }
 
+func isJunkNeighborDomain(d string) bool {
+	badSuffixes := []string{
+		".local", ".internal", ".localhost", ".arpa",
+		".duckdns.org", ".no-ip.org", ".no-ip.biz", ".ddns.net",
+		".freeddns.org", ".dynv6.net", ".hopto.org", ".zapto.org",
+	}
+	for _, s := range badSuffixes {
+		if strings.HasSuffix(d, s) {
+			return true
+		}
+	}
+	badKeywords := []string{"proxy", "v2ray", "xray", "trojan", "shadowsocks", "clash"}
+	for _, kw := range badKeywords {
+		if strings.Contains(d, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func verifyDomainBelongsToSubnet(ctx context.Context, domain string, scannedIP net.IP) bool {
+	dnsCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIPAddr(dnsCtx, domain)
+	if err != nil || len(addrs) == 0 {
+		return false
+	}
+	for _, a := range addrs {
+		ip4 := a.IP.To4()
+		if ip4 == nil {
+			continue
+		}
+		// Exact IP match or same /16 datacenter block
+		if ip4[0] == scannedIP[0] && ip4[1] == scannedIP[1] {
+			return true
+		}
+	}
+	return false
+}
+
 func pickCleanDomains(dnsNames []string, cn string) (string, []string) {
 	var clean []string
 	seen := make(map[string]bool)
@@ -221,7 +272,7 @@ func pickCleanDomains(dnsNames []string, cn string) (string, []string) {
 		if d == "" || strings.HasPrefix(d, "*.") || !strings.Contains(d, ".") || strings.Contains(d, " ") {
 			return
 		}
-		if net.ParseIP(d) != nil || strings.HasSuffix(d, ".local") || strings.HasSuffix(d, ".internal") {
+		if net.ParseIP(d) != nil || isJunkNeighborDomain(d) {
 			return
 		}
 		if !seen[d] {
@@ -242,27 +293,31 @@ func pickCleanDomains(dnsNames []string, cn string) (string, []string) {
 	return clean[0], clean
 }
 
-func detectLocalPublicSubnet() (string, error) {
+func detectLocalPublicIP() (net.IP, error) {
 	// Fast non-sending UDP dial to discover the default outbound IPv4 address
 	conn, err := net.DialTimeout("udp4", "1.1.1.1:53", 500*time.Millisecond)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer conn.Close()
 	localAddr, ok := conn.LocalAddr().(*net.UDPAddr)
 	if !ok || localAddr.IP == nil {
-		return "", fmt.Errorf("no outbound ipv4")
+		return nil, fmt.Errorf("no outbound ipv4")
 	}
 	ip4 := localAddr.IP.To4()
 	if ip4 == nil {
-		return "", fmt.Errorf("not ipv4")
+		return nil, fmt.Errorf("not ipv4")
 	}
-	return fmt.Sprintf("%d.%d.%d.0/24", ip4[0], ip4[1], ip4[2]), nil
+	return ip4, nil
 }
 
-func expandTargets(targets []string, defaultPort, maxHosts int) []string {
+func expandTargets(targets []string, defaultPort, maxHosts int, excludeIP net.IP) []string {
 	var out []string
 	seen := make(map[string]bool)
+	excludeStr := ""
+	if excludeIP != nil {
+		excludeStr = excludeIP.String()
+	}
 	push := func(a string) {
 		if len(out) >= maxHosts || seen[a] {
 			return
@@ -288,7 +343,10 @@ func expandTargets(targets []string, defaultPort, maxHosts int) []string {
 			cur := make(net.IP, len(ip4))
 			copy(cur, ip4.Mask(ipNet.Mask))
 			for incIP(cur); ipNet.Contains(cur) && len(out) < maxHosts; incIP(cur) {
-				if cur[3] == 255 {
+				if cur[3] == 255 || cur[3] == 0 {
+					continue
+				}
+				if excludeStr != "" && cur.String() == excludeStr {
 					continue
 				}
 				push(net.JoinHostPort(cur.String(), fmt.Sprintf("%d", defaultPort)))

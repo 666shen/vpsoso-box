@@ -119,7 +119,7 @@ export interface InboundForm {
   acmeEmail: string;
   acmeDns: string;
   reuse443: boolean;
-  realityMode: "" | "self" | "neighbor";
+  realityMode: "" | "self" | "neighbor" | "manual";
   acmeDnsKey: string;
   acmeDnsSecret: string;
   acmeDnsSet: boolean;
@@ -386,7 +386,7 @@ export function emptyForm(
     splitRules: [],
     enabled: true,
     reuse443: false,
-    realityMode: "neighbor",
+    realityMode: "manual",
   };
 }
 

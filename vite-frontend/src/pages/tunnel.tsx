@@ -64,6 +64,11 @@ import {
 } from "@/pages/tunnel/diagnosis";
 import { diagnoseTunnelStream } from "@/api/diagnosis-stream";
 import { getTunnelTypeDisplay, validateTunnelForm } from "@/pages/tunnel/form";
+import {
+  clearModalDraft,
+  loadModalDraft,
+  saveModalDraft,
+} from "@/hooks/use-modal-draft";
 import { useLocalStorageState } from "@/hooks/use-local-storage-state";
 import { loadStoredOrder, saveOrder } from "@/utils/order-storage";
 import {
@@ -360,13 +365,21 @@ export default function TunnelPage({
     return Object.keys(newErrors).length === 0;
   };
 
-  // 新增隧道
+  // 新增隧道（自动回显上次未提交草稿）
   const handleAdd = () => {
     setIsEdit(false);
-    setForm(createTypedTunnelFormDefaults());
+    const savedDraft = loadModalDraft<TunnelForm>("tunnel:new");
+
+    setForm(savedDraft ?? createTypedTunnelFormDefaults());
     setErrors({});
     setModalOpen(true);
   };
+
+  useEffect(() => {
+    if (modalOpen && !isEdit && (form.name || form.inNodeId.length > 0)) {
+      saveModalDraft("tunnel:new", form);
+    }
+  }, [modalOpen, isEdit, form]);
 
   // 编辑隧道 - 只能修改部分字段
   const handleEdit = (tunnel: Tunnel) => {
@@ -696,6 +709,7 @@ export default function TunnelPage({
 
       if (response.code === 0) {
         toast.success(isEdit ? "更新成功" : "创建成功");
+        if (!isEdit) clearModalDraft("tunnel:new");
         setModalOpen(false);
         await refreshTunnelList(false);
       } else {

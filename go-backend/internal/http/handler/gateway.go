@@ -184,8 +184,15 @@ func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reus
 	}
 
 	// Check conflict with another route on the same node
+	var adopted *model.GatewayRoute
 	if conflict, _ := h.repo.GetGatewayRouteByNodeDomain(nodeID, domain); conflict != nil && conflict.InboundID != inboundID {
-		return fmt.Sprintf("域名 %s 已被该服务器的另一条 443 路由占用", domain)
+		if conflict.InboundID == 0 {
+			// Adopt the manually created gateway route for this same domain so users
+			// who set up their decoy domain in 443 Gateway first won't get duplicates or conflicts.
+			adopted = conflict
+		} else {
+			return fmt.Sprintf("域名 %s 已被该服务器的另一条入站路由占用", domain)
+		}
 	}
 
 	now := time.Now().UnixMilli()
@@ -201,7 +208,16 @@ func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reus
 		CreatedTime:   now,
 		UpdatedTime:   now,
 	}
-	if existing != nil {
+	if adopted != nil {
+		row.ID = adopted.ID
+		row.CreatedTime = adopted.CreatedTime
+		if adopted.DecoyTemplate != "" {
+			row.DecoyTemplate = adopted.DecoyTemplate
+		}
+		if existing != nil && existing.ID != adopted.ID {
+			_ = h.repo.DeleteGatewayRoute(existing.ID)
+		}
+	} else if existing != nil {
 		row.ID = existing.ID
 		row.CreatedTime = existing.CreatedTime
 		if existing.DecoyTemplate != "" {
@@ -606,6 +622,7 @@ func (h *Handler) gatewayScanNeighbors(w http.ResponseWriter, r *http.Request) {
 		Concurrency int      `json:"concurrency"`
 		TimeoutMs   int      `json:"timeoutMs"`
 		TopN        int      `json:"topN"`
+		MaxHosts    int      `json:"maxHosts"`
 	}
 	if err := decodeJSON(r.Body, &req); err != nil || req.NodeID <= 0 {
 		response.WriteJSON(w, response.ErrDefault("请选择要扫描邻居的服务器"))
@@ -617,6 +634,7 @@ func (h *Handler) gatewayScanNeighbors(w http.ResponseWriter, r *http.Request) {
 		"concurrency": req.Concurrency,
 		"timeoutMs":   req.TimeoutMs,
 		"topN":        req.TopN,
+		"maxHosts":    req.MaxHosts,
 	}, neighborScanTimeout)
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault("邻居域名扫描失败: "+err.Error()))

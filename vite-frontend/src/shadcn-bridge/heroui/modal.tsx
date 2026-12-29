@@ -39,6 +39,7 @@ export function useDisclosure(options: DisclosureOptions = {}) {
 
 interface ModalContextValue {
   classNames?: Record<string, string>;
+  isDismissable: boolean;
   onClose: () => void;
   scrollBehavior?: "inside" | "outside";
   size?: ModalSize;
@@ -127,6 +128,7 @@ export interface ModalProps {
 export function Modal({
   children,
   classNames,
+  isDismissable = false,
   isOpen = false,
   onClose,
   onOpenChange,
@@ -182,6 +184,7 @@ export function Modal({
 
   const contextValue = {
     classNames,
+    isDismissable,
     onClose: () => {
       handleOpenChange(false);
     },
@@ -230,6 +233,16 @@ export function ModalContent({
         className,
       )}
       showCloseButton={false}
+      onEscapeKeyDown={(event) => {
+        if (!context?.isDismissable) {
+          event.preventDefault();
+        }
+      }}
+      onInteractOutside={(event) => {
+        if (!context?.isDismissable) {
+          event.preventDefault();
+        }
+      }}
       onOpenAutoFocus={(event) => {
         // Focusing the first field on open pops the native picker for a
         // select and the keyboard for an input on phones. Focus the dialog
@@ -237,6 +250,11 @@ export function ModalContent({
         event.preventDefault();
         if (!(event.target as HTMLElement).contains(document.activeElement)) {
           (event.target as HTMLElement).focus({ preventScroll: true });
+        }
+      }}
+      onPointerDownOutside={(event) => {
+        if (!context?.isDismissable) {
+          event.preventDefault();
         }
       }}
       {...props}
@@ -265,13 +283,13 @@ function ModalContentChildren({
 
 export function ModalHeader({
   className,
-  closable,
+  closable = true,
   children,
   ...props
 }: React.ComponentProps<"div"> & {
   /**
-   * Puts a × in the top right corner. Dialogs that only show something
-   * close with it; dialogs that edit something close with 取消 instead.
+   * Puts a × in the top right corner (enabled by default so every modal has
+   * an explicit close affordance when backdrop-click dismiss is disabled).
    */
   closable?: boolean;
 }) {

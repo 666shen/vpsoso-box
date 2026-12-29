@@ -1,13 +1,15 @@
 import type {
+  GatewayCertItem,
+  GatewayRouteApiItem,
   InboundApiItem,
   KernelApiItem,
   KernelCapabilitiesApiData,
+  NeighborScanResult,
   NodeApiItem,
 } from "@/api/types";
-import type { GatewayCertItem, NeighborScanResult } from "@/api/types";
 
-import { ChevronDown, ChevronRight } from "lucide-react";
-import { useMemo, useState } from "react";
+import { ChevronDown, ChevronRight, Radar } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
 
 import {
@@ -35,9 +37,15 @@ import { OutboundIPSelect } from "./outbound-ip-select";
 import {
   createInbound,
   listGatewayCerts,
+  listGatewayRoutes,
   scanRealityNeighbors,
   updateInbound,
 } from "@/api";
+import {
+  clearModalDraft,
+  loadModalDraft,
+  saveModalDraft,
+} from "@/hooks/use-modal-draft";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Input, Textarea } from "@/shadcn-bridge/heroui/input";
 import {
@@ -107,24 +115,108 @@ export function InboundFormModal({
 }: Props) {
   const [form, setForm] = useState<InboundForm>(initial);
   const [initialKey, setInitialKey] = useState(initial);
+  const [draftRestored, setDraftRestored] = useState(false);
   const [saving, setSaving] = useState(false);
+  // Own decoy domains & Caddy certs on the selected node for Reality "self" mode
+  const [selfDomains, setSelfDomains] = useState<
+    Array<{ domain: string; daysLeft?: number }>
+  >([]);
   // New inbounds show only the essentials; editing opens the details.
   const advancedOpen = (f: InboundForm) =>
     Boolean(f.id) || f.outboundIpStrategy !== "auto";
   const [showAdvanced, setShowAdvanced] = useState(() => advancedOpen(initial));
   const [showAllPresets, setShowAllPresets] = useState(false);
   const isEdit = Boolean(initial.id);
+  const draftKey = isEdit ? `inbound:edit:${initial.id}` : "inbound:new";
   const selectedNode = nodes.find((node) => String(node.id) === form.nodeId);
   const shareV4 = nodeFamilyIP(selectedNode, false);
   const shareV6 = nodeFamilyIP(selectedNode, true);
+  const prevOpenRef = useRef(false);
 
-  // Reset when the parent opens the modal with a different item.
+  // Reset when the parent opens the modal with a different item, restoring any unsaved draft.
   if (initialKey !== initial) {
+    const savedDraft = loadModalDraft<InboundForm>(
+      initial.id ? `inbound:edit:${initial.id}` : "inbound:new",
+    );
+
     setInitialKey(initial);
-    setForm(initial);
-    setShowAdvanced(advancedOpen(initial));
+    if (savedDraft) {
+      setForm(savedDraft);
+      setDraftRestored(true);
+    } else {
+      setForm(initial);
+      setDraftRestored(false);
+    }
+    setShowAdvanced(advancedOpen(savedDraft ?? initial));
     setShowAllPresets(false);
   }
+
+  // Also restore draft when reopening the same modal after closing via ×.
+  useEffect(() => {
+    if (isOpen && !prevOpenRef.current) {
+      const savedDraft = loadModalDraft<InboundForm>(draftKey);
+
+      if (savedDraft) {
+        setForm(savedDraft);
+        setDraftRestored(true);
+      }
+    }
+    prevOpenRef.current = isOpen;
+  }, [isOpen, draftKey]);
+
+  // Persist form draft on edits while modal is open.
+  useEffect(() => {
+    if (!isOpen) return;
+    if (JSON.stringify(form) !== JSON.stringify(initial)) {
+      saveModalDraft(draftKey, form);
+    }
+  }, [isOpen, form, initial, draftKey]);
+
+  // Load existing 443 Gateway own decoy domains & Caddy certs for selected node
+  useEffect(() => {
+    const nid = Number(form.nodeId) || 0;
+
+    if (!isOpen || form.securityType !== "reality" || !nid) {
+      setSelfDomains([]);
+
+      return;
+    }
+    let alive = true;
+
+    void Promise.all([listGatewayRoutes(nid), listGatewayCerts(nid)])
+      .then(([routesRes, certsRes]) => {
+        if (!alive) return;
+        const map = new Map<string, number | undefined>();
+
+        if (routesRes.code === 0 && Array.isArray(routesRes.data)) {
+          routesRes.data.forEach((r: GatewayRouteApiItem) => {
+            if (r.mode === "reality_self" && r.domain) {
+              map.set(r.domain.toLowerCase(), undefined);
+            }
+          });
+        }
+        if (certsRes.code === 0 && Array.isArray(certsRes.data)) {
+          certsRes.data.forEach((c: GatewayCertItem) => {
+            if (c.domain) {
+              map.set(c.domain.toLowerCase(), c.daysLeft);
+            }
+          });
+        }
+        setSelfDomains(
+          Array.from(map.entries()).map(([domain, daysLeft]) => ({
+            domain,
+            daysLeft,
+          })),
+        );
+      })
+      .catch(() => {
+        if (alive) setSelfDomains([]);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [isOpen, form.nodeId, form.securityType]);
 
   const set = <K extends keyof InboundForm>(key: K, value: InboundForm[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -349,6 +441,8 @@ export function InboundFormModal({
           (await savedDespiteDrop(res, prev.id, prev.updatedTime))
         ) {
           toast.success(DROP_NOTICE, { duration: 6000 });
+          clearModalDraft(draftKey);
+          setDraftRestored(false);
           onOpenChange(false);
           onSaved();
 
@@ -363,6 +457,8 @@ export function InboundFormModal({
       } else {
         toast.success(isEdit ? "已保存并下发" : "已创建并下发");
       }
+      clearModalDraft(draftKey);
+      setDraftRestored(false);
       onOpenChange(false);
       onSaved();
     } finally {
@@ -387,9 +483,24 @@ export function InboundFormModal({
         {(onClose) => (
           <>
             <ModalHeader>
-              <h2 className="text-base font-semibold">
-                {isEdit ? "编辑入站" : "新建入站"}
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-semibold">
+                  {isEdit ? "编辑入站" : "新建入站"}
+                </h2>
+                {draftRestored && (
+                  <button
+                    className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-normal text-warning-700 transition hover:bg-warning/25 dark:text-warning"
+                    type="button"
+                    onClick={() => {
+                      clearModalDraft(draftKey);
+                      setForm(initial);
+                      setDraftRestored(false);
+                    }}
+                  >
+                    已回显上次草稿 · 重置
+                  </button>
+                )}
+              </div>
             </ModalHeader>
             <ModalBody>
               <div className="space-y-4">
@@ -1037,100 +1148,177 @@ export function InboundFormModal({
                           </Switch>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-xs text-default-500">
-                            伪装模式：
+                        <div className="space-y-1.5">
+                          <span className="text-xs font-medium text-default-600">
+                            伪装域名模式（三选一）：
                           </span>
-                          <Button
-                            color={
-                              form.realityMode === "self"
-                                ? "primary"
-                                : "default"
-                            }
-                            size="sm"
-                            variant={
-                              form.realityMode === "self" ? "solid" : "flat"
-                            }
-                            onPress={() =>
-                              setForm((prev) => ({
-                                ...prev,
-                                realityMode: "self",
-                                reuse443: true,
-                                listen: "127.0.0.1",
-                                realityDest: "127.0.0.1:444",
-                              }))
-                            }
-                          >
-                            自有域名（本机 Caddy 伪装站）
-                          </Button>
-                          <Button
-                            color={
-                              form.realityMode !== "self"
-                                ? "primary"
-                                : "default"
-                            }
-                            size="sm"
-                            variant={
-                              form.realityMode !== "self" ? "solid" : "flat"
-                            }
-                            onPress={() =>
-                              setForm((prev) => ({
-                                ...prev,
-                                realityMode: "neighbor",
-                                realityDest:
-                                  prev.realityDest === "127.0.0.1:444"
-                                    ? ""
-                                    : prev.realityDest,
-                              }))
-                            }
-                          >
-                            邻居域名（无需自有域名）
-                          </Button>
+                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                            {(
+                              [
+                                {
+                                  key: "self",
+                                  title: "① 自己建伪装域名",
+                                  desc: "本机 Caddy 伪装站，自动签证书",
+                                },
+                                {
+                                  key: "neighbor",
+                                  title: "② 邻居域名",
+                                  desc: "弹框扫描同网段真实邻居",
+                                },
+                                {
+                                  key: "manual",
+                                  title: "③ 手动填域名",
+                                  desc: "自由填写任意公网 TLS1.3 域名",
+                                },
+                              ] as const
+                            ).map((mode) => {
+                              const currentMode =
+                                form.realityMode === "self"
+                                  ? "self"
+                                  : form.realityMode === "neighbor"
+                                    ? "neighbor"
+                                    : "manual";
+                              const active = currentMode === mode.key;
+
+                              return (
+                                <button
+                                  key={mode.key}
+                                  className={`rounded-lg border px-2.5 py-2 text-left transition ${
+                                    active
+                                      ? "border-primary bg-primary/10 text-primary shadow-xs"
+                                      : "border-divider bg-content1 text-foreground hover:border-default-400"
+                                  }`}
+                                  type="button"
+                                  onClick={() => {
+                                    const defaultSni =
+                                      caps?.defaults.realitySni ||
+                                      "www.microsoft.com";
+
+                                    if (mode.key === "self") {
+                                      const firstOwn =
+                                        selfDomains[0]?.domain || "";
+
+                                      setForm((prev) => {
+                                        const isDefaultOrEmpty =
+                                          !prev.sni.trim() ||
+                                          prev.sni.trim().toLowerCase() ===
+                                            defaultSni.toLowerCase();
+
+                                        return {
+                                          ...prev,
+                                          realityMode: "self",
+                                          reuse443: true,
+                                          listen: "127.0.0.1",
+                                          sni: isDefaultOrEmpty
+                                            ? firstOwn
+                                            : prev.sni,
+                                          realityDest: "127.0.0.1:444",
+                                        };
+                                      });
+                                    } else if (mode.key === "neighbor") {
+                                      setForm((prev) => {
+                                        const wasSelfOrDefault =
+                                          prev.realityMode === "self" ||
+                                          prev.sni.trim().toLowerCase() ===
+                                            defaultSni.toLowerCase();
+
+                                        return {
+                                          ...prev,
+                                          realityMode: "neighbor",
+                                          sni: wasSelfOrDefault ? "" : prev.sni,
+                                          realityDest: wasSelfOrDefault
+                                            ? ""
+                                            : prev.realityDest ===
+                                                "127.0.0.1:444"
+                                              ? prev.sni
+                                                ? `${prev.sni}:443`
+                                                : ""
+                                              : prev.realityDest,
+                                        };
+                                      });
+                                    } else {
+                                      setForm((prev) => ({
+                                        ...prev,
+                                        realityMode: "manual",
+                                        sni:
+                                          prev.realityMode === "self"
+                                            ? defaultSni
+                                            : prev.sni || defaultSni,
+                                        realityDest:
+                                          prev.realityDest === "127.0.0.1:444"
+                                            ? ""
+                                            : prev.realityDest,
+                                      }));
+                                    }
+                                  }}
+                                >
+                                  <div className="text-xs font-semibold">
+                                    {mode.title}
+                                  </div>
+                                  <div className="mt-0.5 text-[10px] opacity-75">
+                                    {mode.desc}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
 
-                        {form.reuse443 && (
-                          <p className="rounded-md bg-primary/10 px-2.5 py-1.5 text-xs text-primary-700 dark:text-primary">
-                            {form.realityMode === "self"
-                              ? "已开启 443 复用（自有域名）：内核监听 127.0.0.1，Nginx 按 SNI 分流，非法探测自动回落至 127.0.0.1:444 本地伪装站（防死循环），对外分享链接自动输出 443 端口。"
-                              : "已开启 443 复用（邻居域名）：内核监听 127.0.0.1，Nginx 按邻居 SNI 分流，非法探测透明回落至邻居服务器 443，对外分享链接自动输出 443 端口。"}
-                          </p>
+                        {form.realityMode === "self" && (
+                          <div className="space-y-1.5 rounded-md border border-primary/25 bg-primary/5 px-2.5 py-2 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <span className="font-medium text-primary-700 dark:text-primary">
+                                已配置的本机自有伪装域名（点击一键填入）：
+                              </span>
+                              {selfDomains.length === 0 && (
+                                <span className="text-[11px] text-default-500">
+                                  暂无已有域名，直接在下方输入解析到本机的域名即可自动联动
+                                  443 网关
+                                </span>
+                              )}
+                            </div>
+                            {selfDomains.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {selfDomains.map((d) => {
+                                  const picked =
+                                    form.sni.trim().toLowerCase() === d.domain;
+
+                                  return (
+                                    <button
+                                      key={d.domain}
+                                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition ${
+                                        picked
+                                          ? "border-primary bg-primary text-primary-foreground"
+                                          : "border-primary/35 bg-content1 text-foreground hover:bg-primary/10"
+                                      }`}
+                                      type="button"
+                                      onClick={() =>
+                                        setForm((prev) => ({
+                                          ...prev,
+                                          sni: d.domain,
+                                          realityDest: "127.0.0.1:444",
+                                        }))
+                                      }
+                                    >
+                                      <span>{d.domain}</span>
+                                      {d.daysLeft !== undefined && (
+                                        <span className="text-[10px] opacity-80">
+                                          剩{d.daysLeft}天
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
                         )}
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <Input
-                            description={
-                              form.realityMode === "self"
-                                ? "填已解析到本机的自有域名，Caddy 将自动签发证书并托管伪装站"
-                                : "客户端使用的 SNI，可点击下方按钮一键扫描同网段 TLS 1.3 邻居"
-                            }
-                            label="伪装域名 (SNI)"
-                            placeholder={
-                              form.realityMode === "self"
-                                ? "decoy.yourdomain.com"
-                                : "www.microsoft.com"
-                            }
-                            value={form.sni}
-                            variant="bordered"
-                            onChange={(e) => set("sni", e.target.value)}
-                          />
-                          <Input
-                            description={
-                              form.realityMode === "self"
-                                ? "自有域名模式下已自动锁定为 127.0.0.1:444"
-                                : "留空则为 伪装域名:443"
-                            }
-                            isDisabled={form.realityMode === "self"}
-                            label="目标地址 (dest)"
-                            placeholder="www.example.com:443"
-                            value={form.realityDest}
-                            variant="bordered"
-                            onChange={(e) => set("realityDest", e.target.value)}
-                          />
-                        </div>
-
-                        {form.realityMode !== "self" && (
-                          <RealityNeighborQuickScan
+                        {form.realityMode === "neighbor" && (
+                          <RealityNeighborModalTrigger
                             nodeId={Number(form.nodeId) || 0}
+                            nodeIp={shareV4}
+                            nodeName={selectedNode?.name || ""}
                             onPick={(dom) =>
                               setForm((prev) => ({
                                 ...prev,
@@ -1140,6 +1328,63 @@ export function InboundFormModal({
                             }
                           />
                         )}
+
+                        {form.reuse443 && (
+                          <p className="rounded-md bg-default-100/70 px-2.5 py-1.5 text-[11px] text-default-600">
+                            {form.realityMode === "self"
+                              ? "已开启 443 复用（自有域名）：内核监听 127.0.0.1，Nginx 按 SNI 分流，非法探测自动回落至 127.0.0.1:444 本地伪装站（防死循环），对外分享链接自动输出 443 端口。"
+                              : "已开启 443 复用：内核监听 127.0.0.1，Nginx 按当前伪装域名 SNI 分流，非法探测透明回落至目标站点 443，对外分享链接自动输出 443 端口。"}
+                          </p>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <Input
+                            description={
+                              form.realityMode === "self"
+                                ? "填已解析到本机的自有域名，Caddy 自动签发证书并托管伪装站"
+                                : form.realityMode === "neighbor"
+                                  ? "点击上方「扫描同网段邻居」弹窗一键选择真实邻居域名"
+                                  : "自由填写任意支持 TLS 1.3 + H2 的公网伪装域名"
+                            }
+                            label="伪装域名 (SNI)"
+                            placeholder={
+                              form.realityMode === "self"
+                                ? "例如：decoy.yourdomain.com"
+                                : form.realityMode === "neighbor"
+                                  ? "请点击上方按钮扫描并选择邻居域名"
+                                  : "例如：www.microsoft.com"
+                            }
+                            value={form.sni}
+                            variant="bordered"
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+
+                              setForm((prev) => ({
+                                ...prev,
+                                sni: nextVal,
+                                realityDest:
+                                  prev.realityMode === "self"
+                                    ? "127.0.0.1:444"
+                                    : nextVal.trim()
+                                      ? `${nextVal.trim()}:443`
+                                      : "",
+                              }));
+                            }}
+                          />
+                          <Input
+                            description={
+                              form.realityMode === "self"
+                                ? "自有伪装域名模式下已自动锁定为 127.0.0.1:444"
+                                : "留空则默认 伪装域名:443"
+                            }
+                            isDisabled={form.realityMode === "self"}
+                            label="目标地址 (dest)"
+                            placeholder="www.example.com:443"
+                            value={form.realityDest}
+                            variant="bordered"
+                            onChange={(e) => set("realityDest", e.target.value)}
+                          />
+                        </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <Input
@@ -1436,37 +1681,77 @@ export function InboundFormModal({
   );
 }
 
-function RealityNeighborQuickScan({
+function ipToSubnet(ip: string, mask: 24 | 22 = 24): string {
+  const parts = ip.trim().split(".");
+
+  if (parts.length !== 4) return "";
+  const octets = parts.map((p) => Number(p));
+
+  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return "";
+  if (mask === 22) {
+    return `${octets[0]}.${octets[1]}.${octets[2] & 252}.0/22`;
+  }
+
+  return `${octets[0]}.${octets[1]}.${octets[2]}.0/24`;
+}
+
+function RealityNeighborModalTrigger({
   nodeId,
+  nodeName,
+  nodeIp,
   onPick,
 }: {
   nodeId: number;
+  nodeName: string;
+  nodeIp: string;
   onPick: (domain: string) => void;
 }) {
+  const [open, setOpen] = useState(false);
+  const [targetInput, setTargetInput] = useState("");
   const [scanning, setScanning] = useState(false);
+  const [scannedSubnet, setScannedSubnet] = useState("");
+  const [scannedCount, setScannedCount] = useState(0);
   const [results, setResults] = useState<NeighborScanResult[]>([]);
 
-  const runScan = async () => {
+  const default24 = useMemo(() => ipToSubnet(nodeIp, 24), [nodeIp]);
+  const default22 = useMemo(() => ipToSubnet(nodeIp, 22), [nodeIp]);
+
+  const runScan = async (overrideTarget?: string) => {
     if (!nodeId) {
       toast.error("请先选择服务器");
 
       return;
     }
+    const raw = (overrideTarget ?? targetInput).trim() || default24;
+    const targets = raw
+      ? raw
+          .split(/[,\s]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+
     setScanning(true);
     try {
-      const res = await scanRealityNeighbors({ nodeId, topN: 10 });
+      const res = await scanRealityNeighbors({
+        nodeId,
+        targets,
+        topN: 25,
+        maxHosts: raw.endsWith("/22") ? 1024 : 254,
+      });
 
       if (res.code === 0 && res.data) {
         const list = res.data.neighbors || [];
 
+        setScannedSubnet(res.data.subnet || raw);
+        setScannedCount(res.data.scanned || 0);
         setResults(list);
         if (list.length === 0) {
           toast(
-            "同网段未扫描到符合 TLS 1.3 的邻居，可手动填写或在「443 网关」页指定网段",
+            "该网段未扫到通过 DNS 归属校验的真实建站邻居，可点「扩大扫 /22」或改用「手动填域名」",
           );
         } else {
           toast.success(
-            `发现 ${list.length} 个优质 TLS 1.3 邻居，点击即可一键填入`,
+            `已验证 ${list.length} 个同机房真实 TLS 1.3 邻居，点击即可选用`,
           );
         }
       } else {
@@ -1477,43 +1762,210 @@ function RealityNeighborQuickScan({
     }
   };
 
+  const openAndScan = () => {
+    if (!nodeId) {
+      toast.error("请先选择服务器");
+
+      return;
+    }
+    const initTarget = targetInput.trim() || default24;
+
+    setTargetInput(initTarget);
+    setOpen(true);
+    if (results.length === 0) {
+      void runScan(initTarget);
+    }
+  };
+
   return (
-    <div className="space-y-2 rounded-md border border-dashed border-divider p-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-default-500">
-          无自有域名？直接扫描目标 VPS 同网段支持 TLS 1.3 + H2 的低延迟邻居：
-        </span>
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-primary/40 bg-primary/5 px-3 py-2">
+        <div className="text-xs text-default-600">
+          <span className="font-medium text-foreground">
+            目标服务器：{nodeName || "未选择"}
+            {nodeIp ? ` (${nodeIp})` : ""}
+          </span>
+          {default24 && (
+            <span className="ml-2 font-mono text-[11px] text-default-500">
+              默认网段 {default24}
+            </span>
+          )}
+        </div>
         <Button
           color="primary"
           isDisabled={!nodeId}
-          isLoading={scanning}
           size="sm"
+          startContent={<Radar className="h-3.5 w-3.5" />}
           variant="flat"
-          onPress={runScan}
+          onPress={openAndScan}
         >
-          一键扫描邻居域名
+          扫描同网段邻居（弹框选择）
         </Button>
       </div>
-      {results.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {results.map((r) => (
-            <button
-              key={`${r.ip}-${r.domain}`}
-              className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-1 font-mono text-xs text-foreground transition hover:bg-primary/15"
-              title={`IP: ${r.ip} | ALPN: ${r.alpn || "http/1.1"} | 签发商: ${r.issuer}`}
-              type="button"
-              onClick={() => {
-                onPick(r.domain);
-                toast.success(`已填入邻居域名: ${r.domain}`);
-              }}
-            >
-              <span>{r.domain}</span>
-              <span className="text-[10px] text-success">{r.latencyMs}ms</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+
+      <Modal
+        isOpen={open}
+        scrollBehavior="inside"
+        size="4xl"
+        onOpenChange={setOpen}
+      >
+        <ModalContent>
+          {(onClose) => (
+            <>
+              <ModalHeader>
+                <div>
+                  <h3 className="text-base font-semibold">
+                    扫描同网段真实 TLS 1.3 邻居 —{" "}
+                    {nodeName || `服务器 #${nodeId}`}
+                  </h3>
+                  <p className="mt-0.5 text-xs font-normal text-default-500">
+                    已开启 DNS 归属校验：自动过滤他人 Reality
+                    节点伪造的苹果/微软/Cloudflare 证书及 DDNS
+                    垃圾域名，只保留同机房真实建站邻居
+                  </p>
+                </div>
+              </ModalHeader>
+              <ModalBody className="space-y-3">
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="min-w-[220px] flex-1">
+                    <Input
+                      label="扫描网段（已自动填充当前服务器 IP 所在网段）"
+                      placeholder={default24 || "例如：216.167.113.0/24"}
+                      size="sm"
+                      value={targetInput}
+                      variant="bordered"
+                      onChange={(e) => setTargetInput(e.target.value)}
+                    />
+                  </div>
+                  {default24 && (
+                    <Button
+                      size="sm"
+                      variant="bordered"
+                      onPress={() => {
+                        setTargetInput(default24);
+                        void runScan(default24);
+                      }}
+                    >
+                      扫 /24
+                    </Button>
+                  )}
+                  {default22 && (
+                    <Button
+                      size="sm"
+                      variant="bordered"
+                      onPress={() => {
+                        setTargetInput(default22);
+                        void runScan(default22);
+                      }}
+                    >
+                      扩大扫 /22
+                    </Button>
+                  )}
+                  <Button
+                    color="primary"
+                    isLoading={scanning}
+                    size="sm"
+                    startContent={<Radar className="h-3.5 w-3.5" />}
+                    onPress={() => void runScan()}
+                  >
+                    {scanning ? "扫描中..." : "开始扫描"}
+                  </Button>
+                </div>
+
+                {scannedSubnet && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-default-500">
+                    <span>
+                      本次网段：
+                      <strong className="font-mono text-foreground">
+                        {scannedSubnet}
+                      </strong>
+                      {" · "}已探测 {scannedCount} 个 IP{" · "}通过真实性校验{" "}
+                      <strong className="text-success">{results.length}</strong>{" "}
+                      个
+                    </span>
+                  </div>
+                )}
+
+                {scanning ? (
+                  <div className="py-10 text-center text-xs text-default-500">
+                    正在由 {nodeName || "目标服务器"} 并发探测 TLS 1.3 + H2 +
+                    DNS 归属校验，约需 3~8 秒...
+                  </div>
+                ) : results.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-divider py-8 text-center text-xs text-default-500">
+                    当前网段暂未发现通过 DNS 归属校验的真实建站邻居（纯 VPS
+                    网段较常见）。
+                    <br />
+                    建议点击上方「扩大扫 /22」，或切回「① 自己建伪装域名」/「③
+                    手动填域名」。
+                  </div>
+                ) : (
+                  <div className="max-h-80 overflow-y-auto rounded-xl border border-divider">
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 border-b border-divider bg-surface-header text-[11px] font-semibold text-default-600">
+                        <tr>
+                          <th className="px-3 py-2">真实邻居域名</th>
+                          <th className="px-3 py-2">邻居 IP</th>
+                          <th className="px-3 py-2">ALPN</th>
+                          <th className="px-3 py-2">延迟</th>
+                          <th className="px-3 py-2">证书签发商</th>
+                          <th className="px-3 py-2 text-right">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-divider">
+                        {results.map((r) => (
+                          <tr
+                            key={`${r.ip}-${r.domain}`}
+                            className="hover:bg-surface-subtle"
+                          >
+                            <td className="px-3 py-2 font-mono font-medium text-foreground">
+                              {r.domain}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-default-500">
+                              {r.ip}
+                            </td>
+                            <td className="px-3 py-2">
+                              <span className="rounded bg-success/15 px-1.5 py-0.5 font-mono text-[10px] text-success-700 dark:text-success">
+                                {r.alpn || "http/1.1"}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 font-mono text-success">
+                              {r.latencyMs}ms
+                            </td>
+                            <td className="max-w-[160px] truncate px-3 py-2 text-default-500">
+                              {r.issuer || "-"}
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              <Button
+                                color="primary"
+                                size="sm"
+                                variant="flat"
+                                onPress={() => {
+                                  onPick(r.domain);
+                                  toast.success(`已选用邻居域名: ${r.domain}`);
+                                  onClose();
+                                }}
+                              >
+                                选用
+                              </Button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </ModalBody>
+              <ModalFooter>
+                <Button variant="light" onPress={onClose}>
+                  关闭
+                </Button>
+              </ModalFooter>
+            </>
+          )}
+        </ModalContent>
+      </Modal>
+    </>
   );
 }
 

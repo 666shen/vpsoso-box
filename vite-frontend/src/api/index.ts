@@ -1573,7 +1573,8 @@ export const scanRealityNeighbors = (payload: {
   targets?: string[];
   port?: number;
   topN?: number;
+  maxHosts?: number;
 }) =>
   Network.post<NeighborScanResponse>("/gateway/scan-neighbors", payload, {
-    timeout: 45_000,
+    timeout: 60_000,
   });

@@ -803,7 +803,7 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 				httpsPort = 444
 			}
 			in.Security.RealityDest = fmt.Sprintf("127.0.0.1:%d", httpsPort)
-		} else if realityMode == "neighbor" && strings.TrimSpace(in.Security.SNI) != "" {
+		} else if (realityMode == "neighbor" || realityMode == "manual") && strings.TrimSpace(in.Security.SNI) != "" {
 			if strings.TrimSpace(in.Security.RealityDest) == "" || strings.HasPrefix(in.Security.RealityDest, "127.0.0.1:") {
 				in.Security.RealityDest = strings.TrimSpace(in.Security.SNI) + ":443"
 			}

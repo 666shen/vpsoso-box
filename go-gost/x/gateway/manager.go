@@ -465,8 +465,12 @@ func (m *Manager) statusLocked(includeLogs bool) *StatusReport {
 	}
 	if caddyBin, err := findCaddyBin(); err == nil {
 		r.CaddyInstalled = true
-		if out, err := exec.Command(caddyBin, "version").CombinedOutput(); err == nil {
-			r.CaddyVersion = strings.TrimSpace(string(out))
+		if out, err := exec.Command(caddyBin, "version").Output(); err == nil {
+			// Extract clean version token (e.g. "v2.9.1") ignoring any stderr JSON warnings
+			fields := strings.Fields(strings.TrimSpace(string(out)))
+			if len(fields) > 0 {
+				r.CaddyVersion = fields[0]
+			}
 		}
 		r.CaddyRunning = exec.Command("systemctl", "is-active", "--quiet", "caddy").Run() == nil
 	}

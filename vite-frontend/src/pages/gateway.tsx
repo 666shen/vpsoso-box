@@ -1,25 +1,24 @@
 import type {
   GatewayRouteApiItem,
   GatewayStatusResponse,
-  NeighborScanResult,
   NodeApiItem,
 } from "@/api/types";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 import {
   CheckCircle2,
   ExternalLink,
+  FileCode2,
   Globe,
   Plus,
-  Radar,
   RefreshCw,
   RotateCw,
   Server,
+  Settings2,
   ShieldCheck,
-  Terminal,
   Trash2,
-  XCircle,
+  Wrench,
 } from "lucide-react";
 
 import {
@@ -32,11 +31,20 @@ import {
   listGatewayRoutes,
   saveGatewayRoute,
   saveGatewaySettings,
-  scanRealityNeighbors,
 } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
+import {
+  EmptyHint,
+  PageHeader,
+  RowActionButton,
+  StatusPill,
+} from "@/components/page-kit";
+import {
+  clearModalDraft,
+  loadModalDraft,
+  saveModalDraft,
+} from "@/hooks/use-modal-draft";
 import { Button } from "@/shadcn-bridge/heroui/button";
-import { Card, CardBody, CardHeader } from "@/shadcn-bridge/heroui/card";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import { Input } from "@/shadcn-bridge/heroui/input";
 import {
@@ -49,120 +57,186 @@ import {
 import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
 import { Switch } from "@/shadcn-bridge/heroui/switch";
 
-const MODE_META: Record<
-  GatewayRouteApiItem["mode"],
+const MODE_LABELS: Record<
+  string,
   { label: string; color: "primary" | "secondary" | "success" }
 > = {
   reality_self: { label: "Reality · 自有伪装站", color: "primary" },
-  reality_neighbor: { label: "Reality · 邻居域名", color: "secondary" },
-  caddy_proxy: { label: "HTTPS 通用反代", color: "success" },
+  reality_neighbor: { label: "Reality · 邻居/外站", color: "secondary" },
+  caddy_proxy: { label: "HTTPS 网站反代", color: "success" },
 };
+
+const DECOY_TEMPLATES = [
+  { key: "ai_hub", label: "OpenWeights AI 开源模型镜像站（推荐）" },
+  { key: "cloud_status", label: "EdgeNet 云监控状态页" },
+  { key: "minimal", label: "极简静态学术镜像页" },
+];
+
+interface RouteDraft {
+  domain: string;
+  mode: "reality_self" | "reality_neighbor" | "caddy_proxy";
+  port: string;
+  decoy: string;
+  cf: boolean;
+  remark: string;
+}
+
+const EMPTY_ROUTE_DRAFT: RouteDraft = {
+  domain: "",
+  mode: "caddy_proxy",
+  port: "8080",
+  decoy: "ai_hub",
+  cf: false,
+  remark: "",
+};
+
+/** Extract clean Caddy version token, ignoring any stderr JSON warn lines from older agents. */
+function cleanCaddyVersion(raw?: string): string {
+  const s = (raw || "").trim();
+
+  if (!s) return "";
+  const match = s.match(/v\d+\.\d+\.\d+(?:[-+.\w]*)?/);
+
+  if (match) return match[0];
+  if (s.startsWith("{")) return "v2";
+
+  return s.split(/\s+/)[0] || s;
+}
+
+function cleanNginxVersion(raw?: string): string {
+  const s = (raw || "").trim();
+
+  if (!s) return "";
+  const match = s.match(/nginx\/[\d.]+/i);
+
+  return match ? match[0] : s;
+}
+
+function nodePrimaryIp(n?: NodeApiItem): string {
+  if (!n) return "";
+
+  return String(n.serverIpV4 || n.serverIp || "").trim();
+}
 
 export default function GatewayPage() {
   const [nodes, setNodes] = useState<NodeApiItem[]>([]);
-  const [selectedNodeId, setSelectedNodeId] = useState<number>(0);
-  const [status, setStatus] = useState<GatewayStatusResponse | null>(null);
-  const [routes, setRoutes] = useState<GatewayRouteApiItem[]>([]);
+  const [nodeId, setNodeId] = useState<number>(0);
   const [loading, setLoading] = useState(false);
   const [installing, setInstalling] = useState(false);
-  const [acting, setActing] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [statusData, setStatusData] = useState<GatewayStatusResponse | null>(
+    null,
+  );
+  const [routes, setRoutes] = useState<GatewayRouteApiItem[]>([]);
 
-  // Settings form
+  // Settings modal state
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [acmeEmail, setAcmeEmail] = useState("");
   const [httpPort, setHttpPort] = useState("81");
   const [httpsPort, setHttpsPort] = useState("444");
   const [blackholePort, setBlackholePort] = useState("59999");
 
-  // Logs & Config modal
-  const [inspectOpen, setInspectOpen] = useState(false);
-  const [inspectTab, setInspectTab] = useState<"logs" | "nginx" | "caddy">(
-    "logs",
+  // Route modal state + draft persistence
+  const [routeModalOpen, setRouteModalOpen] = useState(false);
+  const [editingRoute, setEditingRoute] = useState<GatewayRouteApiItem | null>(
+    null,
   );
+  const [routeDraft, setRouteDraft] = useState<RouteDraft>(EMPTY_ROUTE_DRAFT);
+  const [routeDraftRestored, setRouteDraftRestored] = useState(false);
 
-  // Route modal
-  const [routeOpen, setRouteOpen] = useState(false);
-  const [editRouteId, setEditRouteId] = useState<number>(0);
-  const [routeDomain, setRouteDomain] = useState("");
-  const [routeMode, setRouteMode] = useState<
-    "reality_self" | "reality_neighbor" | "caddy_proxy"
-  >("caddy_proxy");
-  const [routePort, setRoutePort] = useState("8080");
-  const [routeCF, setRouteCF] = useState(false);
-  const [routeDecoyTpl, setRouteDecoyTpl] = useState("ai_hub");
-  const [routeRemark, setRouteRemark] = useState("");
-  const [savingRoute, setSavingRoute] = useState(false);
+  // Config & logs viewer modal
+  const [logsModalOpen, setLogsModalOpen] = useState(false);
+  const [logsText, setLogsText] = useState("");
+  const [nginxConfText, setNginxConfText] = useState("");
+  const [caddyfileText, setCaddyfileText] = useState("");
 
-  // Neighbor scanner
-  const [scanTargets, setScanTargets] = useState("");
-  const [scanning, setScanning] = useState(false);
-  const [scanSubnet, setScanSubnet] = useState("");
-  const [neighbors, setNeighbors] = useState<NeighborScanResult[]>([]);
+  const routeDraftKey = editingRoute
+    ? `gateway-route:edit:${editingRoute.id}`
+    : `gateway-route:new:${nodeId}`;
 
   const loadNodes = useCallback(async () => {
     const res = await getNodeList();
 
     if (res.code === 0 && Array.isArray(res.data)) {
-      const list = res.data.filter((n) => Number(n.isRemote ?? 0) !== 1);
+      const locals = res.data.filter((n) => Number(n.isRemote ?? 0) !== 1);
 
-      setNodes(list);
-      if (list.length > 0 && selectedNodeId === 0) {
-        const onlineFirst = list.find((n) => n.status === 1) ?? list[0];
+      setNodes(locals);
+      setNodeId((prev) => {
+        if (prev && locals.some((n) => n.id === prev)) return prev;
+        const firstOnline = locals.find((n) => n.status === 1) ?? locals[0];
 
-        setSelectedNodeId(onlineFirst.id);
-      }
+        return firstOnline?.id ?? 0;
+      });
     }
-  }, [selectedNodeId]);
+  }, []);
 
-  const loadNodeGateway = useCallback(
-    async (nodeId: number, includeLogs = false) => {
-      if (!nodeId) return;
-      setLoading(true);
-      try {
-        const [stRes, rtRes] = await Promise.all([
-          getGatewayStatus(nodeId, includeLogs),
-          listGatewayRoutes(nodeId),
-        ]);
+  const loadGateway = useCallback(async (id: number, withLogs = false) => {
+    if (!id) return;
+    setLoading(true);
+    try {
+      const [res, routesRes] = await Promise.all([
+        getGatewayStatus(id, withLogs),
+        listGatewayRoutes(id),
+      ]);
 
-        if (stRes.code === 0 && stRes.data) {
-          setStatus(stRes.data);
-          setAcmeEmail(stRes.data.settings.acmeEmail || "");
-          setHttpPort(String(stRes.data.settings.httpPort || 81));
-          setHttpsPort(String(stRes.data.settings.httpsPort || 444));
-          setBlackholePort(String(stRes.data.settings.blackholePort || 59999));
+      if (res.code === 0 && res.data) {
+        setStatusData(res.data);
+        setAcmeEmail(res.data.settings.acmeEmail || "");
+        setHttpPort(String(res.data.settings.httpPort || 81));
+        setHttpsPort(String(res.data.settings.httpsPort || 444));
+        setBlackholePort(String(res.data.settings.blackholePort || 59999));
+        if (withLogs && res.data.agent) {
+          setLogsText(res.data.agent.logs || "暂无日志");
+          setNginxConfText(res.data.agent.nginxConfig || "尚未生成");
+          setCaddyfileText(res.data.agent.caddyConfig || "尚未生成");
         }
-        if (rtRes.code === 0 && Array.isArray(rtRes.data)) {
-          setRoutes(rtRes.data);
-        }
-      } finally {
-        setLoading(false);
+      } else {
+        toast.error(res.msg || "获取 443 网关状态失败");
       }
-    },
-    [],
-  );
+      if (routesRes.code === 0 && Array.isArray(routesRes.data)) {
+        setRoutes(routesRes.data);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     void loadNodes();
   }, [loadNodes]);
 
   useEffect(() => {
-    if (selectedNodeId > 0) {
-      void loadNodeGateway(selectedNodeId, false);
+    if (nodeId > 0) void loadGateway(nodeId, false);
+  }, [nodeId, loadGateway]);
+
+  // Persist route modal draft whenever user edits while open
+  useEffect(() => {
+    if (!routeModalOpen || !nodeId) return;
+    if (
+      routeDraft.domain ||
+      routeDraft.remark ||
+      routeDraft.port !== EMPTY_ROUTE_DRAFT.port ||
+      routeDraft.mode !== EMPTY_ROUTE_DRAFT.mode
+    ) {
+      saveModalDraft(routeDraftKey, routeDraft);
     }
-  }, [selectedNodeId, loadNodeGateway]);
+  }, [routeModalOpen, routeDraft, routeDraftKey, nodeId]);
+
+  const currentNode = useMemo(
+    () => nodes.find((n) => n.id === nodeId),
+    [nodes, nodeId],
+  );
+  const st = statusData?.agent;
 
   const handleInstall = async () => {
-    if (!selectedNodeId) return;
+    if (!nodeId) return;
     setInstalling(true);
     try {
-      const res = await installGateway(selectedNodeId);
+      const res = await installGateway(nodeId);
 
       if (res.code === 0) {
-        toast.success(
-          res.msg && res.msg !== "OK"
-            ? res.msg
-            : "原生 443 网关（Nginx + Caddy）安装并启动成功！",
-        );
-        await loadNodeGateway(selectedNodeId, false);
+        toast.success("原生 Nginx + Caddy 443 网关安装完成！");
+        await loadGateway(nodeId);
       } else {
         toast.error(res.msg || "安装失败");
       }
@@ -171,49 +245,12 @@ export default function GatewayPage() {
     }
   };
 
-  const handleControl = async (
-    service: "nginx" | "caddy" | "all",
-    action: "start" | "stop" | "restart" | "reload",
-  ) => {
-    if (!selectedNodeId) return;
-    setActing(true);
-    try {
-      const res = await controlGateway(selectedNodeId, service, action);
-
-      if (res.code === 0) {
-        toast.success(`操作 ${service} ${action} 成功`);
-        await loadNodeGateway(selectedNodeId, false);
-      } else {
-        toast.error(res.msg || "操作失败");
-      }
-    } finally {
-      setActing(false);
-    }
-  };
-
-  const handleApply = async () => {
-    if (!selectedNodeId) return;
-    setActing(true);
-    try {
-      const res = await applyGateway(selectedNodeId);
-
-      if (res.code === 0) {
-        toast.success("443 网关配置已校验并热重载");
-        await loadNodeGateway(selectedNodeId, false);
-      } else {
-        toast.error(res.msg || "同步失败");
-      }
-    } finally {
-      setActing(false);
-    }
-  };
-
   const handleSaveSettings = async () => {
-    if (!selectedNodeId) return;
-    setActing(true);
+    if (!nodeId) return;
+    setApplying(true);
     try {
       const res = await saveGatewaySettings({
-        nodeId: selectedNodeId,
+        nodeId,
         acmeEmail: acmeEmail.trim(),
         httpPort: Number(httpPort) || 81,
         httpsPort: Number(httpsPort) || 444,
@@ -221,756 +258,730 @@ export default function GatewayPage() {
       });
 
       if (res.code === 0) {
-        toast.success("网关参数已保存并生效");
-        await loadNodeGateway(selectedNodeId, false);
+        toast.success(
+          res.msg && res.msg !== "操作成功" ? res.msg : "网关参数已保存并重载",
+        );
+        setSettingsOpen(false);
+        await loadGateway(nodeId);
       } else {
         toast.error(res.msg || "保存失败");
       }
     } finally {
-      setActing(false);
+      setApplying(false);
     }
   };
 
-  const openAddRoute = () => {
-    setEditRouteId(0);
-    setRouteDomain("");
-    setRouteMode("caddy_proxy");
-    setRoutePort("8080");
-    setRouteCF(false);
-    setRouteDecoyTpl("ai_hub");
-    setRouteRemark("");
-    setRouteOpen(true);
+  const handleApply = async () => {
+    if (!nodeId) return;
+    setApplying(true);
+    try {
+      const res = await applyGateway(nodeId);
+
+      if (res.code === 0) {
+        toast.success("443 网关配置已原子校验并热重载成功！");
+        await loadGateway(nodeId);
+      } else {
+        toast.error(res.msg || "下发失败");
+      }
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const handleControl = async (
+    service: "nginx" | "caddy" | "all",
+    action: "start" | "stop" | "restart" | "reload",
+  ) => {
+    if (!nodeId) return;
+    const res = await controlGateway(nodeId, service, action);
+
+    if (res.code === 0) {
+      toast.success("服务操作成功");
+      await loadGateway(nodeId);
+    } else {
+      toast.error(res.msg || "操作失败");
+    }
+  };
+
+  const openNewRoute = () => {
+    setEditingRoute(null);
+    const saved = loadModalDraft<RouteDraft>(`gateway-route:new:${nodeId}`);
+
+    if (saved) {
+      setRouteDraft(saved);
+      setRouteDraftRestored(true);
+    } else {
+      setRouteDraft(EMPTY_ROUTE_DRAFT);
+      setRouteDraftRestored(false);
+    }
+    setRouteModalOpen(true);
   };
 
   const openEditRoute = (r: GatewayRouteApiItem) => {
-    setEditRouteId(r.id);
-    setRouteDomain(r.domain);
-    setRouteMode(r.mode);
-    setRoutePort(String(r.backendPort));
-    setRouteCF(r.useCfHeaders);
-    setRouteDecoyTpl(r.decoyTemplate || "ai_hub");
-    setRouteRemark(r.remark);
-    setRouteOpen(true);
+    setEditingRoute(r);
+    const saved = loadModalDraft<RouteDraft>(`gateway-route:edit:${r.id}`);
+
+    if (saved) {
+      setRouteDraft(saved);
+      setRouteDraftRestored(true);
+    } else {
+      setRouteDraft({
+        domain: r.domain,
+        mode: r.mode,
+        port: String(r.backendPort),
+        decoy: r.decoyTemplate || "ai_hub",
+        cf: r.useCfHeaders,
+        remark: r.remark || "",
+      });
+      setRouteDraftRestored(false);
+    }
+    setRouteModalOpen(true);
   };
 
   const handleSaveRoute = async () => {
-    if (!selectedNodeId || !routeDomain.trim()) {
-      toast.error("请填写域名");
+    if (!nodeId) return;
+    if (!routeDraft.domain.trim()) {
+      toast.error("请输入域名");
 
       return;
     }
-    setSavingRoute(true);
-    try {
-      const res = await saveGatewayRoute({
-        id: editRouteId || undefined,
-        nodeId: selectedNodeId,
-        domain: routeDomain.trim(),
-        mode: routeMode,
-        backendPort: Number(routePort) || 8080,
-        useCfHeaders: routeCF,
-        decoyTemplate: routeDecoyTpl,
-        remark: routeRemark.trim(),
-      });
+    const res = await saveGatewayRoute({
+      id: editingRoute?.id,
+      nodeId,
+      domain: routeDraft.domain.trim(),
+      mode: routeDraft.mode,
+      backendPort: Number(routeDraft.port) || 8080,
+      decoyTemplate: routeDraft.decoy,
+      useCfHeaders: routeDraft.cf,
+      remark: routeDraft.remark.trim(),
+      enabled: true,
+    });
 
-      if (res.code === 0) {
-        toast.success(
-          res.msg && res.msg !== "OK" ? res.msg : "443 路由已保存并热重载",
-        );
-        setRouteOpen(false);
-        await loadNodeGateway(selectedNodeId, false);
-      } else {
-        toast.error(res.msg || "保存失败");
-      }
-    } finally {
-      setSavingRoute(false);
+    if (res.code === 0) {
+      toast.success(
+        res.msg && res.msg !== "操作成功"
+          ? res.msg
+          : "路由已保存并自动应用到 443 网关",
+      );
+      clearModalDraft(routeDraftKey);
+      setRouteDraftRestored(false);
+      setRouteModalOpen(false);
+      await loadGateway(nodeId);
+    } else {
+      toast.error(res.msg || "保存路由失败");
     }
   };
 
-  const handleDeleteRoute = async (id: number) => {
-    const res = await deleteGatewayRoute(id);
+  const handleDeleteRoute = async (r: GatewayRouteApiItem) => {
+    if (!window.confirm(`确定删除 443 路由「${r.domain}」吗？`)) return;
+    const res = await deleteGatewayRoute(r.id);
 
     if (res.code === 0) {
-      toast.success("路由已删除");
-      await loadNodeGateway(selectedNodeId, false);
+      toast.success("已删除路由并重载 443 网关");
+      await loadGateway(nodeId);
     } else {
       toast.error(res.msg || "删除失败");
     }
   };
 
-  const handleScanNeighbors = async () => {
-    if (!selectedNodeId) return;
-    setScanning(true);
-    try {
-      const targets = scanTargets
-        .split(/[,，\s]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const res = await scanRealityNeighbors({
-        nodeId: selectedNodeId,
-        targets: targets.length > 0 ? targets : undefined,
-        topN: 15,
-      });
-
-      if (res.code === 0 && res.data) {
-        setScanSubnet(res.data.subnet);
-        setNeighbors(res.data.neighbors || []);
-        toast.success(
-          `扫描完成 (${res.data.subnet})：探测 ${res.data.scanned} 个目标，发现 ${res.data.neighbors?.length ?? 0} 个优质 TLS 1.3 邻居`,
-        );
-      } else {
-        toast.error(res.msg || "扫描失败");
-      }
-    } finally {
-      setScanning(false);
-    }
+  const openLogs = async () => {
+    setLogsModalOpen(true);
+    await loadGateway(nodeId, true);
   };
 
-  const agent = status?.agent;
-
   return (
-    <AnimatedPage>
-      <div className="mx-auto max-w-6xl space-y-5 p-4 md:p-6">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-primary" />
-              <h1 className="text-xl font-bold tracking-tight">
-                原生 443 复用网关
-              </h1>
-              <Chip color="primary" size="sm" variant="flat">
-                Nginx SNI + Caddy 无 Docker
-              </Chip>
-            </div>
-            <p className="mt-1 text-xs text-default-500">
-              单 443 端口同时承载自有域名 Reality 伪装站、邻居域名
-              Reality、HTTPS 网站反代，并与 sing-box UDP:443 零冲突复用。
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+    <AnimatedPage className="space-y-3.5 px-3.5 py-3 lg:px-5 lg:py-3.5">
+      <PageHeader
+        description="原生 Nginx (TCP 80/443 SNI) + 原生 Caddy (HTTPS :444 / ACME :81)，零 Docker 依赖，与 sing-box UDP:443 零冲突复用"
+        extra={
+          <div className="flex items-center gap-2">
             <a
-              className="inline-flex items-center gap-1 rounded-lg border border-divider px-2.5 py-1.5 text-xs text-default-600 hover:border-primary/50 hover:text-primary"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-content1 px-2.5 text-xs text-default-600 transition hover:border-primary/45 hover:text-primary"
               href="https://vpsoso.com/blog/kxsw/reality_safe"
               rel="noopener noreferrer"
               target="_blank"
             >
-              <span>443 复用安全指南</span>
+              443 复用避坑指南
               <ExternalLink className="h-3 w-3" />
             </a>
-            <Select
-              aria-label="选择服务器"
-              className="w-48"
-              selectedKeys={selectedNodeId ? [String(selectedNodeId)] : []}
-              size="sm"
-              variant="bordered"
-              onSelectionChange={(keys) => {
-                const v = Number(Array.from(keys)[0]);
-
-                if (v) setSelectedNodeId(v);
-              }}
-            >
-              {nodes.map((n) => (
-                <SelectItem key={String(n.id)} textValue={n.name}>
-                  <span className="flex items-center gap-1.5">
-                    <span
-                      className={`h-2 w-2 rounded-full ${n.status === 1 ? "bg-success" : "bg-default-300"}`}
-                    />
-                    {n.name}
-                  </span>
-                </SelectItem>
-              ))}
-            </Select>
             <Button
+              isDisabled={!nodeId}
               isLoading={loading}
               size="sm"
-              variant="flat"
-              onPress={() => loadNodeGateway(selectedNodeId, false)}
+              startContent={<RefreshCw className="h-3.5 w-3.5" />}
+              variant="bordered"
+              onPress={() => void loadGateway(nodeId)}
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              刷新
             </Button>
           </div>
+        }
+        title="443 网关"
+      />
+
+      {/* 醒目顶部服务器切换条 — 一眼明确当前正在配置哪台服务器 */}
+      <div className="rounded-xl border border-border bg-content1 px-3.5 py-2.5 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-default-600">
+            <Server className="h-3.5 w-3.5 text-primary" />
+            当前配置服务器：
+          </span>
+          {nodes.length === 0 ? (
+            <span className="text-xs text-default-400">
+              暂无服务器，请先在「服务器」页添加并上线 Agent
+            </span>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {nodes.map((n) => {
+                const selected = n.id === nodeId;
+                const online = n.status === 1;
+                const ip = nodePrimaryIp(n);
+
+                return (
+                  <button
+                    key={n.id}
+                    className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition ${
+                      selected
+                        ? "border-primary bg-primary/10 font-semibold text-primary shadow-xs"
+                        : "border-divider bg-surface-subtle/50 text-default-700 hover:border-default-400 hover:bg-content1"
+                    }`}
+                    type="button"
+                    onClick={() => setNodeId(n.id)}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        online ? "bg-success" : "bg-danger/70"
+                      }`}
+                    />
+                    <span>{n.name}</span>
+                    {ip && (
+                      <span className="font-mono text-[11px] opacity-75">
+                        {ip}
+                      </span>
+                    )}
+                    {!online && (
+                      <span className="text-[10px] text-danger">离线</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
+      </div>
 
-        {nodes.length === 0 ? (
-          <Card>
-            <CardBody className="py-10 text-center space-y-3">
-              <Server className="mx-auto h-8 w-8 text-default-400" />
-              <p className="text-sm text-default-600">
-                还没有接入任何服务器，请先在「服务器」页面添加 VPS 并安装
-                Agent。
-              </p>
-              <p className="text-xs text-default-400">
-                正在挑选三网优化线路或住宅家宽 VPS？可前往{" "}
-                <a
-                  className="text-primary hover:underline"
-                  href="https://vpsoso.com/"
-                  rel="noopener noreferrer"
-                  target="_blank"
-                >
-                  VPS 实时监控网 (vpsoso.com)
-                </a>{" "}
-                /{" "}
-                <a
-                  className="text-primary hover:underline"
-                  href="https://isp.vpsoso.com/"
-                  rel="noopener noreferrer"
-                  target="_blank"
-                >
-                  全球家宽双 ISP (isp.vpsoso.com)
-                </a>
-              </p>
-            </CardBody>
-          </Card>
-        ) : (
-          <>
-            {/* Status & Control Row */}
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-              <Card>
-                <CardBody className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-default-500">
-                      原生 Nginx (TCP 80 / 443 SNI)
+      {/* 紧凑单行网关引擎状态与操作栏 */}
+      {currentNode && (
+        <div className="rounded-xl border border-border bg-content1 p-3.5 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+          <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+            <div className="grid flex-1 grid-cols-1 gap-2.5 md:grid-cols-2">
+              {/* Nginx Status */}
+              <div className="flex items-start justify-between gap-2 rounded-lg border border-divider/80 bg-surface-subtle/40 px-3 py-2.5">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-primary" />
+                    <span className="text-xs font-semibold text-foreground">
+                      原生 Nginx (80 / 443 SNI)
                     </span>
-                    {agent?.nginxRunning ? (
-                      <Chip color="success" size="sm" variant="flat">
-                        运行中
-                      </Chip>
-                    ) : agent?.nginxInstalled ? (
-                      <Chip color="warning" size="sm" variant="flat">
-                        已停止
-                      </Chip>
-                    ) : (
-                      <Chip color="default" size="sm" variant="flat">
-                        未安装
-                      </Chip>
+                    <StatusPill
+                      label={
+                        st?.nginxRunning
+                          ? "运行中"
+                          : st?.nginxInstalled
+                            ? "未运行"
+                            : "未安装"
+                      }
+                      status={
+                        st?.nginxRunning
+                          ? "ok"
+                          : st?.nginxInstalled
+                            ? "warn"
+                            : "off"
+                      }
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-default-500">
+                    <span className="font-mono">
+                      {cleanNginxVersion(st?.nginxVersion) || "未检测"}
+                    </span>
+                    {st?.hasStreamPreread && (
+                      <span className="inline-flex items-center gap-1 text-success">
+                        <CheckCircle2 className="h-3 w-3" />
+                        stream_ssl_preread
+                      </span>
                     )}
                   </div>
-                  <p className="truncate text-xs text-default-500">
-                    {agent?.nginxVersion || "未检测到 Nginx"}
-                  </p>
-                  <div className="flex items-center gap-1.5 text-xs">
-                    {agent?.hasStreamPreread ? (
-                      <>
-                        <CheckCircle2 className="h-3.5 w-3.5 text-success" />
-                        <span className="text-success">
-                          支持 stream_ssl_preread
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <XCircle className="h-3.5 w-3.5 text-default-400" />
-                        <span className="text-default-400">
-                          待安装 stream 模块
-                        </span>
-                      </>
-                    )}
-                  </div>
-                </CardBody>
-              </Card>
+                </div>
+              </div>
 
-              <Card>
-                <CardBody className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-default-500">
-                      原生 Caddy (HTTPS :{httpsPort} / ACME :{httpPort})
+              {/* Caddy Status */}
+              <div className="flex items-start justify-between gap-2 rounded-lg border border-divider/80 bg-surface-subtle/40 px-3 py-2.5">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Globe className="h-4 w-4 shrink-0 text-success" />
+                    <span className="text-xs font-semibold text-foreground">
+                      原生 Caddy (:{httpsPort} / ACME :{httpPort})
                     </span>
-                    {agent?.caddyRunning ? (
-                      <Chip color="success" size="sm" variant="flat">
-                        运行中
-                      </Chip>
-                    ) : agent?.caddyInstalled ? (
-                      <Chip color="warning" size="sm" variant="flat">
-                        已停止
-                      </Chip>
-                    ) : (
-                      <Chip color="default" size="sm" variant="flat">
-                        未安装
-                      </Chip>
-                    )}
+                    <StatusPill
+                      label={
+                        st?.caddyRunning
+                          ? "运行中"
+                          : st?.caddyInstalled
+                            ? "未运行"
+                            : "未安装"
+                      }
+                      status={
+                        st?.caddyRunning
+                          ? "ok"
+                          : st?.caddyInstalled
+                            ? "warn"
+                            : "off"
+                      }
+                    />
                   </div>
-                  <p className="truncate text-xs text-default-500">
-                    {agent?.caddyVersion || "未检测到 Caddy 单二进制"}
-                  </p>
-                  <div className="flex items-center gap-1.5 text-xs">
-                    {agent?.decoyReady ? (
-                      <>
-                        <CheckCircle2 className="h-3.5 w-3.5 text-success" />
-                        <span className="text-success">
-                          本地 Reality 伪装站已就绪
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <XCircle className="h-3.5 w-3.5 text-default-400" />
-                        <span className="text-default-400">未初始化伪装站</span>
-                      </>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-default-500">
+                    <span className="font-mono">
+                      {cleanCaddyVersion(st?.caddyVersion) || "未检测"}
+                    </span>
+                    {st?.decoyReady && (
+                      <span className="inline-flex items-center gap-1 text-success">
+                        <CheckCircle2 className="h-3 w-3" />
+                        伪装站就绪
+                      </span>
                     )}
-                  </div>
-                  {agent?.certs && agent.certs.length > 0 && (
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {agent.certs.map((c) => (
+                    {st?.certs &&
+                      st.certs.slice(0, 3).map((c) => (
                         <Chip
                           key={c.domain}
-                          color="success"
+                          color={c.daysLeft < 15 ? "warning" : "success"}
                           size="sm"
-                          title={`可用于 sing-box Hysteria2/TUIC: ${c.certFile}`}
                           variant="flat"
                         >
-                          证书 {c.domain} (剩{c.daysLeft}天)
+                          {c.domain} · 剩{c.daysLeft}天
                         </Chip>
                       ))}
-                    </div>
-                  )}
-                </CardBody>
-              </Card>
-
-              <Card>
-                <CardBody className="flex flex-col justify-between gap-3">
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      color="primary"
-                      isDisabled={!status?.nodeOnline}
-                      isLoading={installing}
-                      size="sm"
-                      onPress={handleInstall}
-                    >
-                      一键安装 / 修复原生网关
-                    </Button>
-                    <Button
-                      isDisabled={!status?.nodeOnline}
-                      isLoading={acting}
-                      size="sm"
-                      variant="flat"
-                      onPress={handleApply}
-                    >
-                      <RotateCw className="mr-1 h-3.5 w-3.5" />
-                      同步配置
-                    </Button>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      isDisabled={!status?.nodeOnline}
-                      isLoading={acting}
-                      size="sm"
-                      variant="bordered"
-                      onPress={() => handleControl("all", "restart")}
-                    >
-                      重启网关
-                    </Button>
-                    <Button
-                      isDisabled={!status?.nodeOnline}
-                      size="sm"
-                      variant="bordered"
-                      onPress={async () => {
-                        await loadNodeGateway(selectedNodeId, true);
-                        setInspectOpen(true);
-                      }}
-                    >
-                      <Terminal className="mr-1 h-3.5 w-3.5" />
-                      查看配置与日志
-                    </Button>
-                  </div>
-                </CardBody>
-              </Card>
-            </div>
-
-            {/* Routes Table */}
-            <Card>
-              <CardHeader className="flex flex-wrap items-center justify-between gap-2 pb-2">
-                <div>
-                  <h2 className="text-sm font-semibold">
-                    443 SNI 分流与反代路由表 ({routes.length})
-                  </h2>
-                  <p className="text-xs text-default-500">
-                    在「节点」页开启 443 复用的 Reality
-                    节点会自动出现在这里；你也可以手动新增任意网站/面板的 HTTPS
-                    反代。
-                  </p>
                 </div>
-                <Button color="primary" size="sm" onPress={openAddRoute}>
-                  <Plus className="mr-1 h-3.5 w-3.5" />
-                  新增反代 / 443 路由
-                </Button>
-              </CardHeader>
-              <CardBody>
-                {routes.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-default-400">
-                    暂无 443
-                    路由规则。点击右上角「新增反代」，或前往「节点」页创建开启
-                    443 复用的 VLESS Reality 节点。
-                  </p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead>
-                        <tr className="border-b border-divider text-default-500">
-                          <th className="py-2 pr-3 font-medium">域名 (SNI)</th>
-                          <th className="py-2 pr-3 font-medium">分流模式</th>
-                          <th className="py-2 pr-3 font-medium">本地后端</th>
-                          <th className="py-2 pr-3 font-medium">备注 / 来源</th>
-                          <th className="py-2 text-right font-medium">操作</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-divider/60">
-                        {routes.map((r) => {
-                          const meta = MODE_META[r.mode];
-
-                          return (
-                            <tr key={r.id} className="hover:bg-default-100/50">
-                              <td className="py-2.5 pr-3 font-mono font-medium">
-                                <span className="inline-flex items-center gap-1.5">
-                                  <Globe className="h-3.5 w-3.5 text-default-400" />
-                                  {r.domain}
-                                </span>
-                              </td>
-                              <td className="py-2.5 pr-3">
-                                <Chip
-                                  color={meta.color}
-                                  size="sm"
-                                  variant="flat"
-                                >
-                                  {meta.label}
-                                </Chip>
-                              </td>
-                              <td className="py-2.5 pr-3 font-mono text-default-600">
-                                127.0.0.1:{r.backendPort}
-                                {r.mode === "reality_self" && (
-                                  <span className="ml-1.5 text-default-400">
-                                    (回落 :{httpsPort})
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-2.5 pr-3 text-default-500">
-                                {r.remark ||
-                                  (r.inboundId > 0
-                                    ? `联动节点 #${r.inboundId}`
-                                    : "-")}
-                              </td>
-                              <td className="py-2.5 text-right">
-                                <div className="inline-flex items-center gap-1.5">
-                                  <Button
-                                    size="sm"
-                                    variant="light"
-                                    onPress={() => openEditRoute(r)}
-                                  >
-                                    编辑
-                                  </Button>
-                                  <Button
-                                    color="danger"
-                                    size="sm"
-                                    variant="light"
-                                    onPress={() => handleDeleteRoute(r.id)}
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </Button>
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </CardBody>
-            </Card>
-
-            {/* Neighbor Scanner & Settings Grid */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              <Card className="lg:col-span-2">
-                <CardHeader className="flex flex-wrap items-center justify-between gap-2 pb-2">
-                  <div className="flex items-center gap-2">
-                    <Radar className="h-4 w-4 text-primary" />
-                    <h2 className="text-sm font-semibold">
-                      同网段 TLS 1.3 邻居域名扫描器（无域名 Reality 专用）
-                    </h2>
-                  </div>
-                </CardHeader>
-                <CardBody className="space-y-3">
-                  <div className="flex flex-wrap gap-2">
-                    <Input
-                      className="flex-1 min-w-[200px]"
-                      placeholder="留空自动扫描目标 VPS 所在 /24 网段，或输入 CIDR / 域名"
-                      size="sm"
-                      value={scanTargets}
-                      variant="bordered"
-                      onChange={(e) => setScanTargets(e.target.value)}
-                    />
-                    <Button
-                      color="primary"
-                      isDisabled={!status?.nodeOnline}
-                      isLoading={scanning}
-                      size="sm"
-                      onPress={handleScanNeighbors}
-                    >
-                      <Radar className="mr-1 h-3.5 w-3.5" />
-                      一键扫描邻居
-                    </Button>
-                  </div>
-                  {scanSubnet && (
-                    <p className="text-xs text-default-500">
-                      扫描目标：<span className="font-mono">{scanSubnet}</span>
-                    </p>
-                  )}
-                  {neighbors.length > 0 && (
-                    <div className="max-h-60 overflow-y-auto rounded-lg border border-divider">
-                      <table className="w-full text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-divider bg-default-100/60 text-default-500">
-                            <th className="px-3 py-1.5">推荐域名</th>
-                            <th className="px-2 py-1.5">ALPN</th>
-                            <th className="px-2 py-1.5">延迟</th>
-                            <th className="px-2 py-1.5">签发商</th>
-                            <th className="px-2 py-1.5 text-right">复制</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-divider/60">
-                          {neighbors.map((n) => (
-                            <tr key={`${n.ip}-${n.domain}`}>
-                              <td className="px-3 py-1.5 font-mono font-medium">
-                                {n.domain}
-                              </td>
-                              <td className="px-2 py-1.5">
-                                <Chip
-                                  color={
-                                    n.alpn === "h2" ? "success" : "default"
-                                  }
-                                  size="sm"
-                                  variant="flat"
-                                >
-                                  {n.alpn || "http/1.1"}
-                                </Chip>
-                              </td>
-                              <td className="px-2 py-1.5 font-mono">
-                                {n.latencyMs}ms
-                              </td>
-                              <td className="px-2 py-1.5 max-w-[140px] truncate text-default-500">
-                                {n.issuer}
-                              </td>
-                              <td className="px-2 py-1.5 text-right">
-                                <Button
-                                  size="sm"
-                                  variant="light"
-                                  onPress={() => {
-                                    void navigator.clipboard.writeText(
-                                      n.domain,
-                                    );
-                                    toast.success(`已复制 ${n.domain}`);
-                                  }}
-                                >
-                                  复制
-                                </Button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </CardBody>
-              </Card>
-
-              <Card>
-                <CardHeader className="pb-2">
-                  <h2 className="text-sm font-semibold">网关基础参数</h2>
-                </CardHeader>
-                <CardBody className="space-y-3">
-                  <Input
-                    description="留空则由 Caddy 自动申请证书"
-                    label="ACME 证书邮箱（可选）"
-                    placeholder="admin@yourdomain.com"
-                    size="sm"
-                    value={acmeEmail}
-                    variant="bordered"
-                    onChange={(e) => setAcmeEmail(e.target.value)}
-                  />
-                  <div className="grid grid-cols-3 gap-2">
-                    <Input
-                      label="ACME HTTP"
-                      size="sm"
-                      value={httpPort}
-                      variant="bordered"
-                      onChange={(e) => setHttpPort(e.target.value)}
-                    />
-                    <Input
-                      label="Caddy HTTPS"
-                      size="sm"
-                      value={httpsPort}
-                      variant="bordered"
-                      onChange={(e) => setHttpsPort(e.target.value)}
-                    />
-                    <Input
-                      label="黑洞端口"
-                      size="sm"
-                      value={blackholePort}
-                      variant="bordered"
-                      onChange={(e) => setBlackholePort(e.target.value)}
-                    />
-                  </div>
-                  <Button
-                    className="w-full"
-                    color="primary"
-                    isDisabled={!status?.nodeOnline}
-                    isLoading={acting}
-                    size="sm"
-                    variant="flat"
-                    onPress={handleSaveSettings}
-                  >
-                    保存参数并重载
-                  </Button>
-                </CardBody>
-              </Card>
+              </div>
             </div>
-          </>
-        )}
 
-        {/* Add/Edit Route Modal */}
-        <Modal isOpen={routeOpen} onOpenChange={setRouteOpen}>
-          <ModalContent>
-            <ModalHeader>
-              {editRouteId ? "编辑 443 网关路由" : "新增 443 网关路由"}
-            </ModalHeader>
-            <ModalBody className="space-y-3">
-              <Select
-                label="路由模式"
-                selectedKeys={[routeMode]}
-                variant="bordered"
-                onSelectionChange={(keys) => {
-                  const v = String(Array.from(keys)[0] || "caddy_proxy") as
-                    | "reality_self"
-                    | "reality_neighbor"
-                    | "caddy_proxy";
-
-                  setRouteMode(v);
-                }}
-              >
-                <SelectItem key="caddy_proxy" textValue="HTTPS 通用反代">
-                  HTTPS 通用反代（面板 / 博客 / 探针等，自动签证书）
-                </SelectItem>
-                <SelectItem key="reality_self" textValue="Reality 自有伪装站">
-                  Reality · 自有域名伪装站（Nginx → 节点，回落 Caddy :444）
-                </SelectItem>
-                <SelectItem key="reality_neighbor" textValue="Reality 邻居域名">
-                  Reality · 邻居域名（仅 Nginx SNI 分流，不建 Caddy 块）
-                </SelectItem>
-              </Select>
-              <Input
-                label="域名 (SNI)"
-                placeholder="app.yourdomain.com"
-                value={routeDomain}
-                variant="bordered"
-                onChange={(e) => setRouteDomain(e.target.value)}
-              />
-              <Input
-                label="本机后端端口"
-                placeholder="8080"
-                value={routePort}
-                variant="bordered"
-                onChange={(e) => setRoutePort(e.target.value)}
-              />
-              {routeMode === "reality_self" && (
-                <Select
-                  label="伪装站静态模板"
-                  selectedKeys={[routeDecoyTpl]}
-                  variant="bordered"
-                  onSelectionChange={(keys) =>
-                    setRouteDecoyTpl(String(Array.from(keys)[0] || "ai_hub"))
-                  }
-                >
-                  <SelectItem key="ai_hub" textValue="AI 模型镜像站">
-                    AI 模型镜像站（带 HuggingFace 302 防刷流重定向）
-                  </SelectItem>
-                  <SelectItem key="cloud_status" textValue="云服务状态页">
-                    云服务状态页（EdgeNet Status）
-                  </SelectItem>
-                  <SelectItem key="minimal" textValue="极简科研归档页">
-                    极简科研归档页（零外部链接）
-                  </SelectItem>
-                </Select>
-              )}
-              {routeMode === "caddy_proxy" && (
-                <Switch
-                  isSelected={routeCF}
-                  size="sm"
-                  onValueChange={setRouteCF}
-                >
-                  <span className="text-xs">
-                    开启 Cloudflare 代理透传头 (X-Real-IP / 隐藏 Server)
-                  </span>
-                </Switch>
-              )}
-              <Input
-                label="备注（可选）"
-                placeholder="例如：管理面板 / 哪吒探针"
-                value={routeRemark}
-                variant="bordered"
-                onChange={(e) => setRouteRemark(e.target.value)}
-              />
-            </ModalBody>
-            <ModalFooter>
-              <Button variant="light" onPress={() => setRouteOpen(false)}>
-                取消
-              </Button>
+            {/* Compact action toolbar */}
+            <div className="flex flex-wrap items-center gap-1.5 xl:justify-end">
               <Button
                 color="primary"
-                isLoading={savingRoute}
-                onPress={handleSaveRoute}
+                isDisabled={!nodeId || currentNode.status !== 1}
+                isLoading={installing}
+                size="sm"
+                startContent={<Wrench className="h-3.5 w-3.5" />}
+                onPress={handleInstall}
               >
-                保存并热重载
+                {st?.nginxInstalled && st?.caddyInstalled
+                  ? "修复网关"
+                  : "一键安装网关"}
               </Button>
-            </ModalFooter>
-          </ModalContent>
-        </Modal>
+              <Button
+                isDisabled={!nodeId || currentNode.status !== 1}
+                isLoading={applying}
+                size="sm"
+                startContent={<RotateCw className="h-3.5 w-3.5" />}
+                variant="flat"
+                onPress={handleApply}
+              >
+                同步配置
+              </Button>
+              <Button
+                isDisabled={!nodeId || currentNode.status !== 1}
+                size="sm"
+                variant="bordered"
+                onPress={() => void handleControl("all", "restart")}
+              >
+                重启
+              </Button>
+              <Button
+                isDisabled={!nodeId}
+                size="sm"
+                startContent={<Settings2 className="h-3.5 w-3.5" />}
+                variant="bordered"
+                onPress={() => setSettingsOpen(true)}
+              >
+                基础参数
+              </Button>
+              <Button
+                isDisabled={!nodeId}
+                size="sm"
+                startContent={<FileCode2 className="h-3.5 w-3.5" />}
+                variant="bordered"
+                onPress={openLogs}
+              >
+                配置与日志
+              </Button>
+            </div>
+          </div>
 
-        {/* Inspect Config & Logs Modal */}
-        <Modal isOpen={inspectOpen} size="2xl" onOpenChange={setInspectOpen}>
-          <ModalContent>
-            <ModalHeader className="flex items-center justify-between">
-              <span>原生 443 网关配置与日志</span>
-            </ModalHeader>
-            <ModalBody className="space-y-3">
-              <div className="flex gap-2">
-                <Button
-                  color={inspectTab === "logs" ? "primary" : "default"}
-                  size="sm"
-                  variant={inspectTab === "logs" ? "solid" : "flat"}
-                  onPress={() => setInspectTab("logs")}
-                >
-                  运行日志
-                </Button>
-                <Button
-                  color={inspectTab === "nginx" ? "primary" : "default"}
-                  size="sm"
-                  variant={inspectTab === "nginx" ? "solid" : "flat"}
-                  onPress={() => setInspectTab("nginx")}
-                >
-                  nginx.conf
-                </Button>
-                <Button
-                  color={inspectTab === "caddy" ? "primary" : "default"}
-                  size="sm"
-                  variant={inspectTab === "caddy" ? "solid" : "flat"}
-                  onPress={() => setInspectTab("caddy")}
-                >
-                  Caddyfile
-                </Button>
-              </div>
-              <pre className="max-h-[420px] overflow-auto rounded-lg bg-default-100 p-3 font-mono text-xs whitespace-pre-wrap">
-                {inspectTab === "logs"
-                  ? agent?.logs || "暂无日志输出"
-                  : inspectTab === "nginx"
-                    ? agent?.nginxConfig || "尚未生成 nginx.conf"
-                    : agent?.caddyConfig || "尚未生成 Caddyfile"}
-              </pre>
-            </ModalBody>
-            <ModalFooter>
-              <Button variant="flat" onPress={() => setInspectOpen(false)}>
-                关闭
-              </Button>
-            </ModalFooter>
-          </ModalContent>
-        </Modal>
+          {st?.lastError && (
+            <div className="mt-2.5 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+              最近错误：{st.lastError}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 443 SNI 分流与反代路由表（紧凑左对齐表头 + 右对齐按钮） */}
+      <div className="overflow-hidden rounded-xl border border-border bg-content1 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-foreground">
+                443 SNI 分流与反代路由表
+              </h2>
+              <span className="rounded-full bg-default-100 px-2 py-0.5 font-mono text-[11px] text-default-600">
+                {routes.length}
+              </span>
+              {currentNode && (
+                <span className="text-xs text-default-400">
+                  · {currentNode.name}
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-[11px] text-default-500">
+              在「节点」页开启 443 复用的 Reality
+              节点会自动联动到这里；也可手动新增任意网站 / 面板的 HTTPS 反代。
+            </p>
+          </div>
+          <Button
+            color="primary"
+            isDisabled={!nodeId}
+            size="sm"
+            startContent={<Plus className="h-3.5 w-3.5" />}
+            onPress={openNewRoute}
+          >
+            新增反代 / 443 路由
+          </Button>
+        </div>
+
+        {routes.length === 0 ? (
+          <div className="p-4">
+            <EmptyHint text="当前服务器暂无 443 路由。可在「节点」页创建开启 443 复用的 Reality 节点，或点击右上角手动新增反代域名。" />
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[660px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-border bg-surface-header text-[11px] font-semibold text-default-600">
+                  <th className="px-4 py-2">域名 (SNI)</th>
+                  <th className="px-4 py-2">分流模式</th>
+                  <th className="px-4 py-2">本地后端</th>
+                  <th className="px-4 py-2">备注 / 来源</th>
+                  <th className="px-4 py-2 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-divider">
+                {routes.map((r) => {
+                  const meta = MODE_LABELS[r.mode] ?? MODE_LABELS.caddy_proxy;
+
+                  return (
+                    <tr
+                      key={r.id}
+                      className="transition-colors hover:bg-surface-subtle"
+                    >
+                      <td className="px-4 py-2.5 font-mono font-medium text-foreground">
+                        <div className="flex items-center gap-1.5">
+                          <Globe className="h-3.5 w-3.5 shrink-0 text-default-400" />
+                          <span>{r.domain}</span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <Chip color={meta.color} size="sm" variant="flat">
+                          {meta.label}
+                        </Chip>
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-default-600">
+                        127.0.0.1:{r.backendPort}
+                        {r.mode === "reality_self" && (
+                          <span className="ml-1.5 text-[11px] text-default-400">
+                            (回落 :{httpsPort})
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-default-500">
+                        {r.remark ||
+                          (r.inboundId ? "节点自动联动" : "手动配置")}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <RowActionButton onPress={() => openEditRoute(r)}>
+                            编辑
+                          </RowActionButton>
+                          <RowActionButton
+                            onPress={() => void handleDeleteRoute(r)}
+                          >
+                            <span className="inline-flex items-center gap-1 text-danger">
+                              <Trash2 className="h-3 w-3" />
+                              删除
+                            </span>
+                          </RowActionButton>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
+
+      {/* Add / Edit Route Modal (non-dismissable outside + draft persistence) */}
+      <Modal
+        isOpen={routeModalOpen}
+        size="lg"
+        onOpenChange={(open) => setRouteModalOpen(open)}
+      >
+        <ModalContent>
+          {(onClose) => (
+            <>
+              <ModalHeader>
+                <div className="flex items-center gap-2">
+                  <span>
+                    {editingRoute
+                      ? "编辑 443 路由"
+                      : "新增 443 路由 / 网站反代"}
+                  </span>
+                  {routeDraftRestored && (
+                    <button
+                      className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-normal text-warning-700 hover:bg-warning/25 dark:text-warning"
+                      type="button"
+                      onClick={() => {
+                        clearModalDraft(routeDraftKey);
+                        setRouteDraft(EMPTY_ROUTE_DRAFT);
+                        setRouteDraftRestored(false);
+                      }}
+                    >
+                      已回显上次草稿 · 清空
+                    </button>
+                  )}
+                </div>
+              </ModalHeader>
+              <ModalBody className="space-y-3">
+                <Input
+                  label="域名 (SNI / HTTPS 访问域名)"
+                  placeholder="例如：decoy.vpsoso.com 或 panel.example.com"
+                  size="sm"
+                  value={routeDraft.domain}
+                  variant="bordered"
+                  onChange={(e) =>
+                    setRouteDraft((prev) => ({
+                      ...prev,
+                      domain: e.target.value,
+                    }))
+                  }
+                />
+                <Select
+                  label="分流模式"
+                  selectedKeys={[routeDraft.mode]}
+                  size="sm"
+                  variant="bordered"
+                  onSelectionChange={(keys) => {
+                    const k = String(Array.from(keys)[0] || "caddy_proxy");
+
+                    setRouteDraft((prev) => ({
+                      ...prev,
+                      mode: k as RouteDraft["mode"],
+                    }));
+                  }}
+                >
+                  <SelectItem key="caddy_proxy">
+                    HTTPS 网站反代（Caddy 自动申请证书并反代本地端口）
+                  </SelectItem>
+                  <SelectItem key="reality_self">
+                    Reality · 自有伪装站（Nginx 443 分流至 Xray/sing-box，回落
+                    Caddy 伪装站）
+                  </SelectItem>
+                  <SelectItem key="reality_neighbor">
+                    Reality · 邻居/外站域名（Nginx 443 按 SNI 直接透明分发）
+                  </SelectItem>
+                </Select>
+                <Input
+                  description={
+                    routeDraft.mode === "caddy_proxy"
+                      ? "本地网站或面板监听端口（例如 Vpsoso Box 前端 6366 / 博客 3000）"
+                      : "本地 Xray / sing-box 入站监听的 127.0.0.1 端口"
+                  }
+                  label="本地后端端口"
+                  size="sm"
+                  value={routeDraft.port}
+                  variant="bordered"
+                  onChange={(e) =>
+                    setRouteDraft((prev) => ({ ...prev, port: e.target.value }))
+                  }
+                />
+                {routeDraft.mode === "reality_self" && (
+                  <Select
+                    label="内置伪装站模板（被探测时展示）"
+                    selectedKeys={[routeDraft.decoy]}
+                    size="sm"
+                    variant="bordered"
+                    onSelectionChange={(keys) =>
+                      setRouteDraft((prev) => ({
+                        ...prev,
+                        decoy: String(Array.from(keys)[0] || "ai_hub"),
+                      }))
+                    }
+                  >
+                    {DECOY_TEMPLATES.map((t) => (
+                      <SelectItem key={t.key}>{t.label}</SelectItem>
+                    ))}
+                  </Select>
+                )}
+                {routeDraft.mode === "caddy_proxy" && (
+                  <Switch
+                    isSelected={routeDraft.cf}
+                    size="sm"
+                    onValueChange={(v) =>
+                      setRouteDraft((prev) => ({ ...prev, cf: v }))
+                    }
+                  >
+                    <span className="text-xs">
+                      套用 Cloudflare 反代头（透传 Host / X-Real-IP 并隐藏
+                      Server 头）
+                    </span>
+                  </Switch>
+                )}
+                <Input
+                  label="备注（可选）"
+                  size="sm"
+                  value={routeDraft.remark}
+                  variant="bordered"
+                  onChange={(e) =>
+                    setRouteDraft((prev) => ({
+                      ...prev,
+                      remark: e.target.value,
+                    }))
+                  }
+                />
+              </ModalBody>
+              <ModalFooter>
+                <Button variant="light" onPress={onClose}>
+                  取消
+                </Button>
+                <Button color="primary" onPress={handleSaveRoute}>
+                  保存并应用
+                </Button>
+              </ModalFooter>
+            </>
+          )}
+        </ModalContent>
+      </Modal>
+
+      {/* Gateway Base Settings Modal */}
+      <Modal
+        isOpen={settingsOpen}
+        size="md"
+        onOpenChange={(open) => setSettingsOpen(open)}
+      >
+        <ModalContent>
+          {(onClose) => (
+            <>
+              <ModalHeader>
+                网关基础参数 — {currentNode?.name || ""}
+              </ModalHeader>
+              <ModalBody className="space-y-3">
+                <Input
+                  description="留空则由 Caddy 自动向 Let's Encrypt 申请证书"
+                  label="ACME 证书邮箱（可选）"
+                  placeholder="ops@vpsoso.com"
+                  size="sm"
+                  value={acmeEmail}
+                  variant="bordered"
+                  onChange={(e) => setAcmeEmail(e.target.value)}
+                />
+                <div className="grid grid-cols-3 gap-2">
+                  <Input
+                    label="ACME HTTP"
+                    size="sm"
+                    value={httpPort}
+                    variant="bordered"
+                    onChange={(e) => setHttpPort(e.target.value)}
+                  />
+                  <Input
+                    label="Caddy HTTPS"
+                    size="sm"
+                    value={httpsPort}
+                    variant="bordered"
+                    onChange={(e) => setHttpsPort(e.target.value)}
+                  />
+                  <Input
+                    label="黑洞端口"
+                    size="sm"
+                    value={blackholePort}
+                    variant="bordered"
+                    onChange={(e) => setBlackholePort(e.target.value)}
+                  />
+                </div>
+              </ModalBody>
+              <ModalFooter>
+                <Button variant="light" onPress={onClose}>
+                  取消
+                </Button>
+                <Button
+                  color="primary"
+                  isLoading={applying}
+                  onPress={handleSaveSettings}
+                >
+                  保存参数并重载
+                </Button>
+              </ModalFooter>
+            </>
+          )}
+        </ModalContent>
+      </Modal>
+
+      {/* Config & Logs Modal */}
+      <Modal
+        isOpen={logsModalOpen}
+        scrollBehavior="inside"
+        size="4xl"
+        onOpenChange={(open) => setLogsModalOpen(open)}
+      >
+        <ModalContent>
+          {(onClose) => (
+            <>
+              <ModalHeader>
+                443 网关实时配置与日志 — {currentNode?.name || ""}
+              </ModalHeader>
+              <ModalBody className="space-y-3">
+                <div>
+                  <div className="mb-1 text-xs font-semibold">
+                    /etc/nginx/nginx.conf
+                  </div>
+                  <pre className="max-h-52 overflow-auto rounded-lg bg-default-100 p-2.5 font-mono text-[11px]">
+                    {nginxConfText}
+                  </pre>
+                </div>
+                <div>
+                  <div className="mb-1 text-xs font-semibold">
+                    /etc/caddy/Caddyfile
+                  </div>
+                  <pre className="max-h-44 overflow-auto rounded-lg bg-default-100 p-2.5 font-mono text-[11px]">
+                    {caddyfileText}
+                  </pre>
+                </div>
+                <div>
+                  <div className="mb-1 text-xs font-semibold">
+                    Systemd 实时日志 (Nginx / Caddy)
+                  </div>
+                  <pre className="max-h-48 overflow-auto rounded-lg bg-default-100 p-2.5 font-mono text-[11px]">
+                    {logsText}
+                  </pre>
+                </div>
+              </ModalBody>
+              <ModalFooter>
+                <Button onPress={onClose}>关闭</Button>
+              </ModalFooter>
+            </>
+          )}
+        </ModalContent>
+      </Modal>
     </AnimatedPage>
   );
 }

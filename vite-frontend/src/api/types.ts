@@ -759,7 +759,7 @@ export interface InboundApiItem {
   /** VPSOSO Box: Reuse TCP:443 via native Nginx SNI Gateway. */
   reuse443?: boolean;
   /** VPSOSO Box: Reality camouflage mode ("self" | "neighbor" | ""). */
-  realityMode?: "" | "self" | "neighbor";
+  realityMode?: "" | "self" | "neighbor" | "manual";
 }
 
 export interface InboundMutationPayload {
@@ -793,7 +793,7 @@ export interface InboundMutationPayload {
   rateDownMbps?: number;
   enabled?: boolean;
   reuse443?: boolean;
-  realityMode?: "" | "self" | "neighbor";
+  realityMode?: "" | "self" | "neighbor" | "manual";
 }
 
 export interface GatewaySettingsApiItem {
