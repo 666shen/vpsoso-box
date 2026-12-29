@@ -24,9 +24,9 @@ func (NodeGateway) TableName() string { return "node_gateway" }
 //   - "caddy_proxy":      Generic HTTPS reverse proxy (Nginx -> Caddy :444 -> loopback backend)
 type GatewayRoute struct {
 	ID            int64  `gorm:"primaryKey;autoIncrement"`
-	NodeID        int64  `gorm:"column:node_id;not null;index"`
+	NodeID        int64  `gorm:"column:node_id;not null;index;index:idx_gateway_route_node_domain"`
 	InboundID     int64  `gorm:"column:inbound_id;not null;default:0;index"`
-	Domain        string `gorm:"type:varchar(255);not null"`
+	Domain        string `gorm:"type:varchar(255);not null;index:idx_gateway_route_node_domain"`
 	Mode          string `gorm:"type:varchar(30);not null"`
 	BackendPort   int    `gorm:"column:backend_port;not null"`
 	UseCFHeaders  int    `gorm:"column:use_cf_headers;not null;default:0"`

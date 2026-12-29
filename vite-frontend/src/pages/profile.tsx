@@ -4,11 +4,13 @@ import { useNavigate } from "react-router-dom";
 import {
   ChevronRight,
   Fingerprint,
+  GitBranch,
   Github,
   KeyRound,
   LogOut,
   Settings,
   Share2,
+  SlidersHorizontal,
   type LucideIcon,
 } from "lucide-react";
 
@@ -236,6 +238,20 @@ export default function ProfilePage() {
 
   // On phones the sidebar is gone; these are its admin pages.
   const shortcuts: RowItem[] = [
+    {
+      key: "/gateway",
+      label: "服务器配置",
+      description: "内核管理、443 复用网关与 TCP 调优",
+      icon: SlidersHorizontal,
+      onPress: go("/gateway"),
+    },
+    {
+      key: "/chain",
+      label: "链式代理",
+      description: "入站→路由规则→出站链式编排",
+      icon: GitBranch,
+      onPress: go("/chain"),
+    },
     {
       key: "/panel-sharing",
       label: "面板共享",

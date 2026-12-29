@@ -63,8 +63,10 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResponse, error) {
 	if req.Port <= 0 {
 		req.Port = 443
 	}
-	if req.Concurrency <= 0 || req.Concurrency > 150 {
+	if req.Concurrency <= 0 {
 		req.Concurrency = 80
+	} else if req.Concurrency > 150 {
+		req.Concurrency = 150
 	}
 	if req.TimeoutMs <= 0 || req.TimeoutMs > 10000 {
 		req.TimeoutMs = 1500
@@ -72,8 +74,10 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResponse, error) {
 	if req.TopN <= 0 || req.TopN > 60 {
 		req.TopN = 25
 	}
-	if req.MaxHosts <= 0 || req.MaxHosts > 2048 {
-		req.MaxHosts = 254
+	if req.MaxHosts <= 0 {
+		req.MaxHosts = inferMaxHostsFromTargets(req.Targets)
+	} else if req.MaxHosts > 2048 {
+		req.MaxHosts = 2048
 	}
 
 	localIP, _ := detectLocalPublicIP()
@@ -103,7 +107,18 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResponse, error) {
 	}
 
 	// Stage 1: Harvest candidate certificate domains from all IPs in the CIDR(s).
-	domainToIP := harvestCertDomains(ctx, addrs, timeout, req.Concurrency)
+	// Cap Stage 1 to 55% of the remaining context deadline so Stages 2-4 never starve on /21 scans.
+	stage1Ctx := ctx
+	var stage1Cancel context.CancelFunc
+	if deadline, ok := ctx.Deadline(); ok {
+		if rem := time.Until(deadline); rem > 10*time.Second {
+			stage1Ctx, stage1Cancel = context.WithTimeout(ctx, rem*55/100)
+		}
+	}
+	domainToIP := harvestCertDomains(stage1Ctx, addrs, timeout, req.Concurrency)
+	if stage1Cancel != nil {
+		stage1Cancel()
+	}
 	if len(domainToIP) == 0 {
 		return &ScanResponse{Subnet: subnetLabel, Scanned: len(addrs), Neighbors: []NeighborResult{}}, nil
 	}
@@ -131,7 +146,7 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResponse, error) {
 	}
 
 	// Stage 4: Probe HTTP reachability & website business type — strictly drop timeouts & >= 400 errors.
-	healthy := filterAndAnnotateWebsites(ctx, qualified, 25)
+	healthy := filterAndAnnotateWebsites(ctx, qualified, req.Port, 25)
 	sort.Slice(healthy, func(i, j int) bool {
 		if healthy[i].Score != healthy[j].Score {
 			return healthy[i].Score > healthy[j].Score
@@ -160,12 +175,14 @@ func harvestCertDomains(ctx context.Context, addrs []string, timeout time.Durati
 		mu         sync.Mutex
 		domainToIP = make(map[string]string)
 	)
+loop:
 	for _, addr := range addrs {
-		if ctx.Err() != nil {
-			break
+		select {
+		case <-ctx.Done():
+			break loop
+		case sem <- struct{}{}:
 		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func(targetAddr string) {
 			defer wg.Done()
 			defer func() { <-sem }()
@@ -381,12 +398,14 @@ func scanDirectTargets(ctx context.Context, subnetLabel string, addrs []string, 
 		byDom   = make(map[string]NeighborResult)
 		matched int
 	)
+loop:
 	for _, addr := range addrs {
-		if ctx.Err() != nil {
-			break
+		select {
+		case <-ctx.Done():
+			break loop
+		case sem <- struct{}{}:
 		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func(targetAddr string) {
 			defer wg.Done()
 			defer func() { <-sem }()
@@ -438,14 +457,7 @@ func scanDirectTargets(ctx context.Context, subnetLabel string, addrs []string, 
 	}
 }
 
-func filterAndAnnotateWebsites(ctx context.Context, list []NeighborResult, concurrency int) []NeighborResult {
-	client := &http.Client{
-		Timeout: 2500 * time.Millisecond,
-		Transport: &http.Transport{
-			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
-			DisableKeepAlives: true,
-		},
-	}
+func filterAndAnnotateWebsites(ctx context.Context, list []NeighborResult, port, concurrency int) []NeighborResult {
 	sem := make(chan struct{}, concurrency)
 	var (
 		wg  sync.WaitGroup
@@ -453,14 +465,30 @@ func filterAndAnnotateWebsites(ctx context.Context, list []NeighborResult, concu
 		out = make([]NeighborResult, 0, len(list))
 	)
 	for i := range list {
-		if ctx.Err() != nil {
-			break
+		select {
+		case <-ctx.Done():
+			wg.Wait()
+			return out
+		case sem <- struct{}{}:
 		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func(item NeighborResult) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			// Pin DialContext to the verified neighbor IP and port so Stage 4 never
+			// re-resolves DNS to an unrelated IP or ignores custom ports.
+			pinnedAddr := net.JoinHostPort(item.IP, fmt.Sprintf("%d", port))
+			dialer := &net.Dialer{Timeout: 2500 * time.Millisecond}
+			client := &http.Client{
+				Timeout: 2500 * time.Millisecond,
+				Transport: &http.Transport{
+					DialContext: func(dctx context.Context, network, _ string) (net.Conn, error) {
+						return dialer.DialContext(dctx, "tcp4", pinnedAddr)
+					},
+					TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, ServerName: item.Domain},
+					DisableKeepAlives: true,
+				},
+			}
 			siteType, ok := inspectWebsiteType(ctx, client, item.Domain)
 			if !ok {
 				return
@@ -595,21 +623,52 @@ func pickCleanDomains(dnsNames []string, cn string) (string, []string) {
 	return clean[0], clean
 }
 
+func inferMaxHostsFromTargets(targets []string) int {
+	maxWanted := 254
+	for _, raw := range targets {
+		raw = strings.TrimSpace(raw)
+		if _, ipNet, err := net.ParseCIDR(raw); err == nil {
+			ones, bits := ipNet.Mask.Size()
+			if bits == 32 && ones >= 20 && ones <= 30 {
+				hosts := (1 << uint(32-ones)) - 2
+				if hosts > maxWanted {
+					maxWanted = hosts
+				}
+			}
+		}
+	}
+	if maxWanted > 2048 {
+		return 2048
+	}
+	return maxWanted
+}
+
 func detectLocalPublicIP() (net.IP, error) {
 	conn, err := net.DialTimeout("udp4", "1.1.1.1:53", 500*time.Millisecond)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		defer conn.Close()
+		if localAddr, ok := conn.LocalAddr().(*net.UDPAddr); ok && localAddr.IP != nil {
+			if ip4 := localAddr.IP.To4(); ip4 != nil && !ip4.IsPrivate() && !ip4.IsLoopback() {
+				return ip4, nil
+			}
+		}
 	}
-	defer conn.Close()
-	localAddr, ok := conn.LocalAddr().(*net.UDPAddr)
-	if !ok || localAddr.IP == nil {
-		return nil, fmt.Errorf("no outbound ipv4")
+	// Fallback for NAT cloud VPSes (AWS/GCP/Oracle/Aliyun) where local interface is RFC1918.
+	client := &http.Client{Timeout: 3 * time.Second}
+	for _, u := range []string{"https://api.ipify.org", "https://ifconfig.me/ip"} {
+		resp, err := client.Get(u)
+		if err != nil {
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
+		resp.Body.Close()
+		if ip := net.ParseIP(strings.TrimSpace(string(body))); ip != nil {
+			if ip4 := ip.To4(); ip4 != nil && !ip4.IsPrivate() {
+				return ip4, nil
+			}
+		}
 	}
-	ip4 := localAddr.IP.To4()
-	if ip4 == nil {
-		return nil, fmt.Errorf("not ipv4")
-	}
-	return ip4, nil
+	return nil, fmt.Errorf("no public ipv4 detected")
 }
 
 func expandTargets(targets []string, defaultPort, maxHosts int, excludeIP net.IP) ([]string, []*net.IPNet) {

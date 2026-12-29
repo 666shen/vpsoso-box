@@ -1456,7 +1456,8 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 	tmpPath := binaryPath + ".new"
 	backupPath := binaryPath + ".old"
 
-	resp, err := http.Get(downloadURL)
+	dlClient := &http.Client{Timeout: 4 * time.Minute}
+	resp, err := dlClient.Get(downloadURL)
 	if err != nil {
 		return fmt.Errorf("下载升级包失败: %v", err)
 	}
@@ -1514,26 +1515,38 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 
 	w.sendUpgradeProgress("downloading", 100, fmt.Sprintf("下载完成 (%d bytes)", downloaded))
 
-	// Checksum 校验
+	// Checksum 校验（严格失败封闭：校验文件拉取或解析失败时拒绝安装）
 	if checksumURL != "" {
 		w.sendUpgradeProgress("verifying", 0, "校验文件完整性...")
-		checksumResp, err := http.Get(checksumURL)
-		if err == nil {
-			defer checksumResp.Body.Close()
-			if checksumResp.StatusCode == http.StatusOK {
-				checksumBody, err := io.ReadAll(checksumResp.Body)
-				if err == nil {
-					// 格式: "<hash>  <filename>" 或 "<hash>"
-					expectedHash := strings.TrimSpace(strings.Split(string(checksumBody), " ")[0])
-					actualHash := hex.EncodeToString(hasher.Sum(nil))
-					if !strings.EqualFold(expectedHash, actualHash) {
-						os.Remove(tmpPath)
-						return fmt.Errorf("校验失败: 期望 %s, 实际 %s", expectedHash, actualHash)
-					}
-					fmt.Printf("✅ Checksum 校验通过: %s\n", actualHash)
-				}
-			}
+		csClient := &http.Client{Timeout: 30 * time.Second}
+		checksumResp, err := csClient.Get(checksumURL)
+		if err != nil {
+			os.Remove(tmpPath)
+			return fmt.Errorf("获取 SHA256 校验文件失败: %v", err)
 		}
+		defer checksumResp.Body.Close()
+		if checksumResp.StatusCode != http.StatusOK {
+			os.Remove(tmpPath)
+			return fmt.Errorf("获取 SHA256 校验文件返回 HTTP %d", checksumResp.StatusCode)
+		}
+		checksumBody, err := io.ReadAll(io.LimitReader(checksumResp.Body, 4096))
+		if err != nil {
+			os.Remove(tmpPath)
+			return fmt.Errorf("读取 SHA256 校验文件失败: %v", err)
+		}
+		// 格式: "<hash>  <filename>" 或 "<hash>"
+		fields := strings.Fields(string(checksumBody))
+		if len(fields) == 0 || len(fields[0]) != 64 {
+			os.Remove(tmpPath)
+			return fmt.Errorf("SHA256 校验文件格式无效")
+		}
+		expectedHash := fields[0]
+		actualHash := hex.EncodeToString(hasher.Sum(nil))
+		if !strings.EqualFold(expectedHash, actualHash) {
+			os.Remove(tmpPath)
+			return fmt.Errorf("校验失败: 期望 %s, 实际 %s", expectedHash, actualHash)
+		}
+		fmt.Printf("✅ Checksum 校验通过: %s\n", actualHash)
 		w.sendUpgradeProgress("verifying", 100, "校验通过")
 	}
 
@@ -1635,8 +1648,11 @@ func buildAgentRestartScript(tmpPath, binaryPath string) string {
 // Both native service managers use the name of the installed executable.
 func agentServiceCommand(binaryPath, action string) string {
 	name := identity.AgentName
-	if filepath.Base(binaryPath) == "flux_agent" {
+	switch filepath.Base(binaryPath) {
+	case "flux_agent":
 		name = "flux_agent"
+	case "flyx-agent":
+		name = "flyx-agent"
 	}
 	return "(if command -v rc-service >/dev/null 2>&1 && [ -f /etc/alpine-release ]; then rc-service " + name + " " + action + "; else systemctl " + action + " " + name + "; fi)"
 }
@@ -1922,14 +1938,18 @@ func getConnectionInfo() ConnectionInfo {
 
 	var connInfo ConnectionInfo
 
-	connStats, err := psnet.Connections("tcp")
-	if err == nil {
-		connInfo.TCPConns = int64(len(connStats))
-	}
-
-	udpStats, err := psnet.Connections("udp")
-	if err == nil {
-		connInfo.UDPConns = int64(len(udpStats))
+	// Fast O(1) path on Linux: read /proc/net/sockstat + /proc/net/sockstat6 (~200 bytes)
+	// instead of parsing every socket in /proc/net/tcp* (multi-MB on busy proxy nodes).
+	if tcp, udp, ok := readProcSockstatCounts(); ok {
+		connInfo.TCPConns = tcp
+		connInfo.UDPConns = udp
+	} else {
+		if connStats, err := psnet.Connections("tcp"); err == nil {
+			connInfo.TCPConns = int64(len(connStats))
+		}
+		if udpStats, err := psnet.Connections("udp"); err == nil {
+			connInfo.UDPConns = int64(len(udpStats))
+		}
 	}
 
 	connInfoCachedMu.Lock()
@@ -1938,6 +1958,39 @@ func getConnectionInfo() ConnectionInfo {
 	connInfoCachedMu.Unlock()
 
 	return connInfo
+}
+
+func readProcSockstatCounts() (tcp int64, udp int64, ok bool) {
+	parseFile := func(path string) bool {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return false
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 3 {
+				continue
+			}
+			switch fields[0] {
+			case "TCP:", "TCP6:":
+				if fields[1] == "inuse" {
+					if n, err := strconv.ParseInt(fields[2], 10, 64); err == nil {
+						tcp += n
+					}
+				}
+			case "UDP:", "UDP6:":
+				if fields[1] == "inuse" {
+					if n, err := strconv.ParseInt(fields[2], 10, 64); err == nil {
+						udp += n
+					}
+				}
+			}
+		}
+		return true
+	}
+	v4 := parseFile("/proc/net/sockstat")
+	v6 := parseFile("/proc/net/sockstat6")
+	return tcp, udp, v4 || v6
 }
 
 // StartWebSocketReporterWithConfig 使用配置字段启动WebSocket报告器

@@ -86,8 +86,9 @@ export default function H5Layout({ children }: { children: React.ReactNode }) {
         {tabItems.map((item) => {
           const isActive =
             location.pathname === item.path ||
+            (item.path === "/node" && location.pathname === "/gateway") ||
             (item.path === "/relay" &&
-              ["/tunnel", "/forward"].includes(location.pathname)) ||
+              ["/tunnel", "/forward", "/chain"].includes(location.pathname)) ||
             (item.path === "/profile" &&
               ["/config", "/panel-sharing"].includes(location.pathname));
 

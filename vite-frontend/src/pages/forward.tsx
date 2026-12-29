@@ -33,6 +33,7 @@ import {
 } from "@/components/page-kit";
 import { formatTraffic } from "@/utils/traffic";
 import { BatchActionResultModal } from "@/components/batch-action-result-modal";
+import { ConfirmModal } from "@/components/confirm-modal";
 import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import { Switch } from "@/shadcn-bridge/heroui/switch";
@@ -335,6 +336,11 @@ export default function ForwardPage({
   const [probingAll, setProbingAll] = useState(false);
   // isFilterModalOpen removed
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [forceDeletePrompt, setForceDeletePrompt] = useState<{
+    forward: Forward;
+    reason: string;
+  } | null>(null);
+  const [forceDeleteLoading, setForceDeleteLoading] = useState(false);
   const [resetFlowModalOpen, setResetFlowModalOpen] = useState(false);
   const [addressModalOpen, setAddressModalOpen] = useState(false);
   const [diagnosisModalOpen, setDiagnosisModalOpen] = useState(false);
@@ -1260,39 +1266,12 @@ export default function ForwardPage({
           return next;
         });
       } else {
-        // 删除失败，询问是否强制删除
-        const confirmed = window.confirm(
-          `常规删除失败：${res.msg || "删除失败"}\n\n是否需要强制删除？\n\n⚠️ 注意：强制删除不会去验证节点端是否已经删除对应的规则服务。`,
-        );
-
-        if (confirmed) {
-          const forceRes = await forceDeleteForward(forwardToDelete.id);
-
-          if (forceRes.code === 0) {
-            toast.success("强制删除成功");
-            setDeleteModalOpen(false);
-            setForwardToDelete(null);
-            setForwards((prev) =>
-              prev.filter((forward) => forward.id !== forwardToDelete.id),
-            );
-            setForwardOrder((prev) => {
-              const next = prev.filter((id) => id !== forwardToDelete.id);
-
-              saveOrder(FORWARD_ORDER_KEY, next);
-
-              return next;
-            });
-            setSelectedIds((prev) => {
-              const next = new Set(prev);
-
-              next.delete(forwardToDelete.id);
-
-              return next;
-            });
-          } else {
-            toast.error(forceRes.msg || "强制删除失败");
-          }
-        }
+        // 删除失败，弹出品牌确认框询问是否强制删除
+        setDeleteModalOpen(false);
+        setForceDeletePrompt({
+          forward: forwardToDelete,
+          reason: res.msg || "删除失败",
+        });
       }
     } catch {
       toast.error("删除失败");
@@ -3665,6 +3644,49 @@ export default function ForwardPage({
           }
 
           setBatchResultModal(EMPTY_BATCH_RESULT_MODAL_STATE);
+        }}
+      />
+      <ConfirmModal
+        confirmColor="danger"
+        confirmLabel="强制删除"
+        description={`常规删除失败：${forceDeletePrompt?.reason ?? ""}\n\n是否需要强制删除？\n⚠️ 注意：强制删除不会验证节点端是否已删除对应的规则服务。`}
+        isOpen={Boolean(forceDeletePrompt)}
+        loading={forceDeleteLoading}
+        title="强制删除转发规则"
+        onClose={() => setForceDeletePrompt(null)}
+        onConfirm={async () => {
+          if (!forceDeletePrompt) return;
+          const target = forceDeletePrompt.forward;
+
+          setForceDeleteLoading(true);
+          try {
+            const forceRes = await forceDeleteForward(target.id);
+
+            if (forceRes.code === 0) {
+              toast.success("强制删除成功");
+              setForceDeletePrompt(null);
+              setForwardToDelete(null);
+              setForwards((prev) => prev.filter((f) => f.id !== target.id));
+              setForwardOrder((prev) => {
+                const next = prev.filter((id) => id !== target.id);
+
+                saveOrder(FORWARD_ORDER_KEY, next);
+
+                return next;
+              });
+              setSelectedIds((prev) => {
+                const next = new Set(prev);
+
+                next.delete(target.id);
+
+                return next;
+              });
+            } else {
+              toast.error(forceRes.msg || "强制删除失败");
+            }
+          } finally {
+            setForceDeleteLoading(false);
+          }
         }}
       />
     </ForwardPageShell>

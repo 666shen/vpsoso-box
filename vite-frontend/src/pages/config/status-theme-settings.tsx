@@ -14,6 +14,7 @@ import {
 } from "./status-theme-config";
 
 import { getStatusThemeConfig, saveStatusThemeConfig } from "@/api";
+import { ConfirmModal } from "@/components/confirm-modal";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Input, Textarea } from "@/shadcn-bridge/heroui/input";
 import {
@@ -128,10 +129,16 @@ export function StatusThemeSettings({
     void submit(next, next);
   };
 
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+
   // Also drops keys the theme no longer declares: the only way to remove a
   // publicly readable value an older version left.
   const reset = () => {
-    if (!window.confirm(`把「${theme.name}」的设置全部恢复为默认值？`)) return;
+    setResetConfirmOpen(true);
+  };
+
+  const confirmReset = () => {
+    setResetConfirmOpen(false);
     void submit({}, {});
   };
 
@@ -200,54 +207,65 @@ export function StatusThemeSettings({
   };
 
   return (
-    <Modal isOpen scrollBehavior="inside" size="lg" onClose={onClose}>
-      <ModalContent>
-        <ModalHeader>{theme.name} 设置</ModalHeader>
-        <ModalBody>
-          {!saved ? (
-            <div className="flex justify-center py-8">
-              <Spinner size="sm" />
-            </div>
-          ) : (
-            <div className="flex flex-col gap-5">
-              {sections.map((s) => (
-                <section key={s.label} className="flex flex-col gap-3">
-                  {sections.length > 1 && (
-                    <p className="border-b border-divider pb-1 text-xs font-semibold text-default-500">
-                      {s.label}
-                    </p>
-                  )}
-                  {s.fields.map(input)}
-                </section>
-              ))}
-            </div>
-          )}
-        </ModalBody>
-        <ModalFooter className="justify-between">
-          <Button
-            isDisabled={!saved || saving}
-            size="sm"
-            variant="light"
-            onPress={reset}
-          >
-            恢复默认
-          </Button>
-          <div className="flex gap-2">
-            <Button size="sm" variant="bordered" onPress={onClose}>
-              取消
-            </Button>
+    <>
+      <Modal isOpen scrollBehavior="inside" size="lg" onClose={onClose}>
+        <ModalContent>
+          <ModalHeader>{theme.name} 设置</ModalHeader>
+          <ModalBody>
+            {!saved ? (
+              <div className="flex justify-center py-8">
+                <Spinner size="sm" />
+              </div>
+            ) : (
+              <div className="flex flex-col gap-5">
+                {sections.map((s) => (
+                  <section key={s.label} className="flex flex-col gap-3">
+                    {sections.length > 1 && (
+                      <p className="border-b border-divider pb-1 text-xs font-semibold text-default-500">
+                        {s.label}
+                      </p>
+                    )}
+                    {s.fields.map(input)}
+                  </section>
+                ))}
+              </div>
+            )}
+          </ModalBody>
+          <ModalFooter className="justify-between">
             <Button
-              color="primary"
-              isDisabled={!saved}
-              isLoading={saving}
+              isDisabled={!saved || saving}
               size="sm"
-              onPress={save}
+              variant="light"
+              onPress={reset}
             >
-              保存
+              恢复默认
             </Button>
-          </div>
-        </ModalFooter>
-      </ModalContent>
-    </Modal>
+            <div className="flex gap-2">
+              <Button size="sm" variant="bordered" onPress={onClose}>
+                取消
+              </Button>
+              <Button
+                color="primary"
+                isDisabled={!saved}
+                isLoading={saving}
+                size="sm"
+                onPress={save}
+              >
+                保存
+              </Button>
+            </div>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+      <ConfirmModal
+        confirmColor="warning"
+        confirmLabel="恢复默认"
+        description={`把「${theme.name}」的设置全部恢复为默认值？`}
+        isOpen={resetConfirmOpen}
+        title="恢复默认主题设置"
+        onClose={() => setResetConfirmOpen(false)}
+        onConfirm={confirmReset}
+      />
+    </>
   );
 }

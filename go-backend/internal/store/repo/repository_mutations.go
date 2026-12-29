@@ -249,6 +249,21 @@ func (r *Repository) DeleteNodeCascade(nodeID int64) error {
 		if err := tx.Where("node_id = ?", nodeID).Delete(&model.NodeGateway{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("node_id = ?", nodeID).Delete(&model.NodeSSHConfig{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id = ?", nodeID).Delete(&model.NftRuleBinding{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id = ?", nodeID).Delete(&model.NftCounterState{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id = ?", nodeID).Delete(&model.SubscriptionCounter{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id = ?", nodeID).Delete(&model.NodeTrafficBaseline{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("node_id = ?", nodeID).Delete(&model.NodeTraffic{}).Error; err != nil {
 			return err
 		}
@@ -689,6 +704,20 @@ func (r *Repository) GetUsedPortsOnNodeAsMap(nodeID int64) (map[int]bool, error)
 	}
 	for _, p := range chainPorts {
 		used[p] = true
+	}
+	var inboundPorts []int
+	if err := r.db.Model(&model.NodeInbound{}).Where("node_id = ? AND port > 0", nodeID).Pluck("port", &inboundPorts).Error; err != nil {
+		return nil, err
+	}
+	for _, p := range inboundPorts {
+		used[p] = true
+	}
+	if gw, err := r.GetNodeGateway(nodeID); err == nil && gw != nil && (gw.Status == "running" || gw.Status == "stopped") {
+		for _, p := range []int{80, 443, gw.HTTPPort, gw.HTTPSPort, gw.BlackholePort} {
+			if p > 0 {
+				used[p] = true
+			}
+		}
 	}
 	return used, nil
 }

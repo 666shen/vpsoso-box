@@ -1599,11 +1599,7 @@ export default function SubscriptionPage() {
                       const s = detail;
 
                       onClose();
-                      if (isChainSub(s)) {
-                        navigate("/chain", { state: { editId: s.id } });
-                      } else {
-                        setDraft(draftFrom(s, groups, ruleGroups));
-                      }
+                      setDraft(draftFrom(s, groups, ruleGroups));
                     }}
                   >
                     编辑

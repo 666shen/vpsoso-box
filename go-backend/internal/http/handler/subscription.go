@@ -658,7 +658,7 @@ func (h *Handler) subscriptionSave(w http.ResponseWriter, r *http.Request) {
 		s.Enabled = boolToInt(*req.Enabled)
 	}
 	s.UpdatedTime = now.UnixMilli()
-	s.AppliedActive = boolToInt(isShare(s) && subActive(s, now))
+	desiredActive := boolToInt(isShare(s) && subActive(s, now))
 	if err := h.repo.SaveSubscription(s); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
@@ -667,7 +667,16 @@ func (h *Handler) subscriptionSave(w http.ResponseWriter, r *http.Request) {
 	if isShare(s) {
 		push = append(push, c.inboundIDs(s)...)
 	}
-	h.respondAfterSubPush(w, push, h.withUserName(h.subscriptionView(s, c, now), nil))
+	msg := "操作成功"
+	if err := h.applyKernelsForInbounds(push); err != nil {
+		msg = "已保存，但下发到服务器失败: " + err.Error()
+	} else if s.AppliedActive != desiredActive {
+		// Only mark AppliedActive after kernels accept the change, so a transient
+		// push failure while revoking/enabling a subscription is retried by syncSubscriptions.
+		s.AppliedActive = desiredActive
+		_ = h.repo.UpdateSubscriptionApplied(s.ID, desiredActive)
+	}
+	response.WriteJSON(w, response.R{Code: 0, Msg: msg, Data: h.withUserName(h.subscriptionView(s, c, now), nil), TS: time.Now().UnixMilli()})
 }
 
 func (h *Handler) respondAfterSubPush(w http.ResponseWriter, inboundIDs []int64, data interface{}) {
@@ -764,7 +773,9 @@ func (h *Handler) subscriptionResetTraffic(w http.ResponseWriter, r *http.Reques
 		h.notifier.clearAlerts(fmt.Sprintf("subflow:%d:", id))
 	}
 	h.syncSubscriptions(now)
-	s, _ = h.repo.GetSubscription(id)
+	if refreshed, gerr := h.repo.GetSubscription(id); gerr == nil && refreshed != nil {
+		s = refreshed
+	}
 	c, err := h.loadSubContext()
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))

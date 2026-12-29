@@ -27,29 +27,42 @@ var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 
 type logRing struct {
 	mu    sync.Mutex
-	lines []string
+	buf   [logRingSize]string
+	head  int
+	count int
 }
 
 func (r *logRing) add(line string) {
-	line = ansiEscape.ReplaceAllString(line, "")
+	if strings.ContainsRune(line, '\x1b') {
+		line = ansiEscape.ReplaceAllString(line, "")
+	}
 	if len(line) > maxLogLineLen {
 		line = line[:maxLogLineLen] + "…"
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.lines = append(r.lines, line)
-	if over := len(r.lines) - logRingSize; over > 0 {
-		r.lines = append([]string(nil), r.lines[over:]...)
+	r.buf[r.head] = line
+	r.head = (r.head + 1) % logRingSize
+	if r.count < logRingSize {
+		r.count++
 	}
+	r.mu.Unlock()
 }
 
 func (r *logRing) tail(n int) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if n <= 0 || n > len(r.lines) {
-		n = len(r.lines)
+	if n <= 0 || n > r.count {
+		n = r.count
 	}
-	return append([]string(nil), r.lines[len(r.lines)-n:]...)
+	if n == 0 {
+		return nil
+	}
+	out := make([]string, n)
+	start := (r.head - n + logRingSize) % logRingSize
+	for i := 0; i < n; i++ {
+		out[i] = r.buf[(start+i)%logRingSize]
+	}
+	return out
 }
 
 // process supervises one kernel binary, restarting it with exponential

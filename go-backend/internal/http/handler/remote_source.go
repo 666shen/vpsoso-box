@@ -388,7 +388,9 @@ func (h *Handler) remoteSourceSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !fetch {
-		src, _ = h.repo.GetRemoteSource(src.ID)
+		if refreshed, gerr := h.repo.GetRemoteSource(src.ID); gerr == nil && refreshed != nil {
+			src = refreshed
+		}
 		response.WriteJSON(w, response.OK(remoteSourceViewOf(src)))
 		return
 	}

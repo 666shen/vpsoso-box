@@ -22,11 +22,23 @@ type Config struct {
 	GeoIPCountryDB string
 }
 
+func defaultDBPath() string {
+	const vpsosoPath = "/app/data/vpsoso-box.db"
+	const legacyPath = "/app/data/gost.db"
+	if _, err := os.Stat(vpsosoPath); err == nil {
+		return vpsosoPath
+	}
+	if _, err := os.Stat(legacyPath); err == nil {
+		return legacyPath
+	}
+	return vpsosoPath
+}
+
 func FromEnv() Config {
 	cfg := Config{
 		Addr:        getEnv("SERVER_ADDR", ":6365"),
 		DBType:      getEnv("DB_TYPE", "sqlite"),
-		DBPath:      getEnv("DB_PATH", "/app/data/gost.db"),
+		DBPath:      getEnv("DB_PATH", defaultDBPath()),
 		DatabaseURL: getEnv("DATABASE_URL", ""),
 		JWTSecret:   getEnv("JWT_SECRET", ""),
 		LogDir:      getEnv("LOG_DIR", "/app/logs"),

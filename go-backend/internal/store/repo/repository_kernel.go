@@ -125,6 +125,28 @@ func deleteNodeKernelsTx(tx *gorm.DB, nodeID int64) error {
 	return tx.Where("node_id = ?", nodeID).Delete(&model.NodeKernel{}).Error
 }
 
+func (r *Repository) CountInboundsByKernel(nodeID int64) (map[int64]int, error) {
+	if r == nil || r.db == nil {
+		return nil, errors.New("repository not initialized")
+	}
+	var rows []struct {
+		KernelID int64 `gorm:"column:kernel_id"`
+		Cnt      int   `gorm:"column:cnt"`
+	}
+	q := r.db.Model(&model.NodeInbound{}).Select("kernel_id, COUNT(*) AS cnt").Where("kernel_id > 0")
+	if nodeID > 0 {
+		q = q.Where("node_id = ?", nodeID)
+	}
+	if err := q.Group("kernel_id").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[int64]int, len(rows))
+	for _, row := range rows {
+		out[row.KernelID] = row.Cnt
+	}
+	return out, nil
+}
+
 func (r *Repository) ListNodeInbounds() ([]model.NodeInbound, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
@@ -189,6 +211,7 @@ func (r *Repository) SaveNodeInbound(in *model.NodeInbound) error {
 		"rate_up_mbps":          in.RateUpMbps,
 		"rate_down_mbps":        in.RateDownMbps,
 		"outbound_ip_strategy":  in.OutboundIPStrategy,
+		"imported_name":         in.ImportedName,
 		"reuse_443":             in.Reuse443,
 		"reality_mode":          in.RealityMode,
 		"updated_time":          in.UpdatedTime,

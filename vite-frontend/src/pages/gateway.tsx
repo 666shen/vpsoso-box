@@ -38,6 +38,7 @@ import {
   saveGatewaySettings,
 } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
+import { ConfirmModal } from "@/components/confirm-modal";
 import {
   EmptyHint,
   PageHeader,
@@ -45,6 +46,7 @@ import {
   RowActionButton,
   StatusPill,
 } from "@/components/page-kit";
+import { useLatestRequest } from "@/hooks/use-latest-request";
 import {
   clearModalDraft,
   loadModalDraft,
@@ -105,6 +107,17 @@ const EMPTY_ROUTE_DRAFT: RouteDraft = {
   cf: false,
   remark: "",
 };
+
+function routeDraftFromItem(r: GatewayRouteApiItem): RouteDraft {
+  return {
+    domain: r.domain,
+    mode: r.mode,
+    port: String(r.backendPort),
+    decoy: r.decoyTemplate || "ai_hub",
+    cf: r.useCfHeaders,
+    remark: r.remark || "",
+  };
+}
 
 /** Extract clean Caddy version token, ignoring any stderr JSON warn lines from older agents. */
 function cleanCaddyVersion(raw?: string): string {
@@ -182,8 +195,12 @@ export default function GatewayPage() {
   const [editingRoute, setEditingRoute] = useState<GatewayRouteApiItem | null>(
     null,
   );
+  const [deletingRoute, setDeletingRoute] =
+    useState<GatewayRouteApiItem | null>(null);
+  const [deletingRouteBusy, setDeletingRouteBusy] = useState(false);
   const [routeDraft, setRouteDraft] = useState<RouteDraft>(EMPTY_ROUTE_DRAFT);
   const [routeDraftRestored, setRouteDraftRestored] = useState(false);
+  const isLatestGateway = useLatestRequest(nodeId);
 
   // Config & logs viewer modal
   const [logsModalOpen, setLogsModalOpen] = useState(false);
@@ -211,40 +228,61 @@ export default function GatewayPage() {
     }
   }, []);
 
-  const loadGateway = useCallback(async (id: number, withLogs = false) => {
-    if (!id) return;
-    setLoading(true);
-    try {
-      const [res, routesRes] = await Promise.all([
-        getGatewayStatus(id, withLogs),
-        listGatewayRoutes(id),
-      ]);
+  const loadGateway = useCallback(
+    async (id: number, withLogs = false) => {
+      if (!id) return;
+      const isCurrent = isLatestGateway();
 
-      if (res.code === 0 && res.data) {
-        setStatusData(res.data);
-        setAcmeEmail(res.data.settings.acmeEmail || "");
-        setHttpPort(String(res.data.settings.httpPort || 81));
-        setHttpsPort(String(res.data.settings.httpsPort || 444));
-        setBlackholePort(String(res.data.settings.blackholePort || 59999));
-        if (withLogs && res.data.agent) {
-          setLogsText(res.data.agent.logs || "暂无日志");
-          setNginxConfText(res.data.agent.nginxConfig || "尚未生成");
-          setCaddyfileText(res.data.agent.caddyConfig || "尚未生成");
+      setLoading(true);
+      try {
+        const [res, routesRes] = await Promise.all([
+          getGatewayStatus(id, withLogs),
+          listGatewayRoutes(id),
+        ]);
+
+        if (!isCurrent()) return;
+
+        if (res.code === 0 && res.data) {
+          setStatusData(res.data);
+          setAcmeEmail(res.data.settings.acmeEmail || "");
+          setHttpPort(String(res.data.settings.httpPort || 81));
+          setHttpsPort(String(res.data.settings.httpsPort || 444));
+          setBlackholePort(String(res.data.settings.blackholePort || 59999));
+          if (withLogs && res.data.agent) {
+            setLogsText(res.data.agent.logs || "暂无日志");
+            setNginxConfText(res.data.agent.nginxConfig || "尚未生成");
+            setCaddyfileText(res.data.agent.caddyConfig || "尚未生成");
+          }
+        } else {
+          toast.error(res.msg || "获取 443 网关状态失败");
         }
-      } else {
-        toast.error(res.msg || "获取 443 网关状态失败");
+        if (routesRes.code === 0 && Array.isArray(routesRes.data)) {
+          setRoutes(routesRes.data);
+        }
+      } finally {
+        if (isCurrent()) setLoading(false);
       }
-      if (routesRes.code === 0 && Array.isArray(routesRes.data)) {
-        setRoutes(routesRes.data);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [isLatestGateway],
+  );
 
   useEffect(() => {
     void loadNodes();
   }, [loadNodes]);
+
+  // Immediately reset server-specific gateway state when switching servers so
+  // previous server's status/routes/settings can never bleed into the new one.
+  useEffect(() => {
+    setStatusData(null);
+    setRoutes([]);
+    setAcmeEmail("");
+    setHttpPort("81");
+    setHttpsPort("444");
+    setBlackholePort("59999");
+    setLogsText("");
+    setNginxConfText("");
+    setCaddyfileText("");
+  }, [nodeId]);
 
   useEffect(() => {
     if (nodeId > 0 && subTab === "gateway") {
@@ -252,18 +290,17 @@ export default function GatewayPage() {
     }
   }, [nodeId, subTab, loadGateway]);
 
-  // Persist route modal draft whenever user edits while open
+  // Persist route modal draft ONLY when actually modified from its baseline
   useEffect(() => {
     if (!routeModalOpen || !nodeId) return;
-    if (
-      routeDraft.domain ||
-      routeDraft.remark ||
-      routeDraft.port !== EMPTY_ROUTE_DRAFT.port ||
-      routeDraft.mode !== EMPTY_ROUTE_DRAFT.mode
-    ) {
+    const baseline = editingRoute
+      ? routeDraftFromItem(editingRoute)
+      : EMPTY_ROUTE_DRAFT;
+
+    if (JSON.stringify(routeDraft) !== JSON.stringify(baseline)) {
       saveModalDraft(routeDraftKey, routeDraft);
     }
-  }, [routeModalOpen, routeDraft, routeDraftKey, nodeId]);
+  }, [routeModalOpen, routeDraft, routeDraftKey, nodeId, editingRoute]);
 
   const currentNode = useMemo(
     () => nodes.find((n) => n.id === nodeId) ?? null,
@@ -368,14 +405,7 @@ export default function GatewayPage() {
       setRouteDraft(saved);
       setRouteDraftRestored(true);
     } else {
-      setRouteDraft({
-        domain: r.domain,
-        mode: r.mode,
-        port: String(r.backendPort),
-        decoy: r.decoyTemplate || "ai_hub",
-        cf: r.useCfHeaders,
-        remark: r.remark || "",
-      });
+      setRouteDraft(routeDraftFromItem(r));
       setRouteDraftRestored(false);
     }
     setRouteModalOpen(true);
@@ -417,15 +447,26 @@ export default function GatewayPage() {
     }
   };
 
-  const handleDeleteRoute = async (r: GatewayRouteApiItem) => {
-    if (!window.confirm(`确定删除 443 路由「${r.domain}」吗？`)) return;
-    const res = await deleteGatewayRoute(r.id);
+  const handleDeleteRoute = (r: GatewayRouteApiItem) => {
+    setDeletingRoute(r);
+  };
 
-    if (res.code === 0) {
-      toast.success("已删除路由并重载 443 网关");
-      await loadGateway(nodeId);
-    } else {
-      toast.error(res.msg || "删除失败");
+  const confirmDeleteRoute = async () => {
+    if (!deletingRoute) return;
+    setDeletingRouteBusy(true);
+    try {
+      const res = await deleteGatewayRoute(deletingRoute.id);
+
+      if (res.code === 0) {
+        clearModalDraft(`gateway-route:edit:${deletingRoute.id}`);
+        toast.success("已删除路由并重载 443 网关");
+        setDeletingRoute(null);
+        await loadGateway(nodeId);
+      } else {
+        toast.error(res.msg || "删除失败");
+      }
+    } finally {
+      setDeletingRouteBusy(false);
     }
   };
 
@@ -888,11 +929,15 @@ export default function GatewayPage() {
                       type="button"
                       onClick={() => {
                         clearModalDraft(routeDraftKey);
-                        setRouteDraft(EMPTY_ROUTE_DRAFT);
+                        setRouteDraft(
+                          editingRoute
+                            ? routeDraftFromItem(editingRoute)
+                            : EMPTY_ROUTE_DRAFT,
+                        );
                         setRouteDraftRestored(false);
                       }}
                     >
-                      已回显上次草稿 · 清空
+                      已回显上次草稿 · 恢复
                     </button>
                   )}
                 </div>
@@ -1140,6 +1185,17 @@ export default function GatewayPage() {
           )}
         </ModalContent>
       </Modal>
+
+      <ConfirmModal
+        confirmColor="danger"
+        confirmLabel="确认删除"
+        description={`确定删除 443 路由「${deletingRoute?.domain ?? ""}」吗？删除后将自动重载 Nginx 与 Caddy。`}
+        isOpen={Boolean(deletingRoute)}
+        loading={deletingRouteBusy}
+        title="删除 443 网关路由"
+        onClose={() => setDeletingRoute(null)}
+        onConfirm={() => void confirmDeleteRoute()}
+      />
     </AnimatedPage>
   );
 }

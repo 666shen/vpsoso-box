@@ -292,6 +292,9 @@ func (r *Repository) exportNodes() ([]model.NodeBackup, error) {
 		if n.RemoteConfig.Valid {
 			b.RemoteConfig = n.RemoteConfig.String
 		}
+		if n.ExtraIPs.Valid {
+			b.ExtraIPs = n.ExtraIPs.String
+		}
 		out = append(out, b)
 	}
 	return out, nil
@@ -757,12 +760,13 @@ func importNodes(tx *gorm.DB, nodes []model.NodeBackup, now int64) (int, error) 
 			RemoteURL:      sql.NullString{String: n.RemoteURL, Valid: true},
 			RemoteToken:    sql.NullString{String: n.RemoteToken, Valid: true},
 			RemoteConfig:   sql.NullString{String: n.RemoteConfig, Valid: true},
+			ExtraIPs:       sql.NullString{String: n.ExtraIPs, Valid: n.ExtraIPs != ""},
 			LatencyTargets: n.LatencyTargets,
 		}
 		columns := []string{
 			"name", "remark", "expiry_time", "renewal_cycle", "secret", "server_ip", "server_ip_v4", "server_ip_v6", "port", "interface_name", "version",
 			"http", "tls", "socks", "updated_time", "status", "tcp_listen_addr", "udp_listen_addr",
-			"inx", "is_remote", "remote_url", "remote_token", "remote_config",
+			"inx", "is_remote", "remote_url", "remote_token", "remote_config", "extra_ips", "latency_targets",
 		}
 		if n.NotifyEvents != nil {
 			item.NotifyEvents = *n.NotifyEvents

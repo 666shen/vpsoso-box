@@ -30,8 +30,10 @@ type Checker struct {
 	inFlight  map[int64]struct{}
 
 	// In-memory latest result per monitor (for real-time API reads)
-	latestResults map[int64]*model.ServiceMonitorResult
-	lastDBWrite   map[int64]int64 // last DB write timestamp per monitorID
+	latestResults   map[int64]*model.ServiceMonitorResult
+	lastDBWrite     map[int64]int64 // last DB write timestamp per monitorID
+	persistedLoaded bool
+	persistedLast   map[int64]int64
 
 	mu       sync.RWMutex
 	cancel   context.CancelFunc
@@ -129,19 +131,31 @@ func (c *Checker) runChecks(ctx context.Context) {
 		return
 	}
 
-	// Use persisted result timestamps to avoid restart bursts.
-	latest, err := c.repo.GetLatestServiceMonitorResults()
-	if err != nil {
-		log.Printf("service monitor scheduler failed op=get_latest_results err=%v", err)
-		latest = nil
-	}
-	persistedLast := make(map[int64]int64, len(latest))
-	for _, r := range latest {
-		if r.MonitorID <= 0 || r.Timestamp <= 0 {
-			continue
+	// Load persisted timestamps ONCE at startup to avoid restart bursts without
+	// scanning the entire service_monitor_result table every second.
+	c.mu.Lock()
+	needHydrate := !c.persistedLoaded
+	c.mu.Unlock()
+	if needHydrate {
+		latest, err := c.repo.GetLatestServiceMonitorResults()
+		if err != nil {
+			log.Printf("service monitor scheduler failed op=get_latest_results err=%v", err)
+		} else {
+			loaded := make(map[int64]int64, len(latest))
+			for _, r := range latest {
+				if r.MonitorID > 0 && r.Timestamp > 0 {
+					loaded[r.MonitorID] = r.Timestamp
+				}
+			}
+			c.mu.Lock()
+			c.persistedLast = loaded
+			c.persistedLoaded = true
+			c.mu.Unlock()
 		}
-		persistedLast[r.MonitorID] = r.Timestamp
 	}
+	c.mu.RLock()
+	persistedLast := c.persistedLast
+	c.mu.RUnlock()
 
 	now := time.Now().UnixMilli()
 	due := make([]model.ServiceMonitor, 0, len(monitors))

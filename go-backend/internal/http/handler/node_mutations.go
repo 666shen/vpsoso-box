@@ -723,7 +723,8 @@ func (s *nodeBatchDeleteResult) add(r nodeDeleteResult) {
 }
 
 // deleteNode uninstalls the agent first, when asked, while the server record
-// and its SSH configuration still exist.
+// and its SSH configuration still exist, and cleans up cross-node relays,
+// chain referrers, and whitelisted targets referencing this server's inbounds.
 func (h *Handler) deleteNode(id int64, uninstall bool) (nodeDeleteResult, error) {
 	var result nodeDeleteResult
 	if uninstall {
@@ -735,7 +736,31 @@ func (h *Handler) deleteNode(id int64, uninstall bool) (nodeDeleteResult, error)
 			result = h.uninstallNodeAgent(node)
 		}
 	}
-	return result, h.deleteNodeByID(id)
+	var affectedTargets []int64
+	var referrerKernelIDs []int64
+	seenRefKernel := make(map[int64]bool)
+	if inbounds, err := h.repo.ListNodeInboundsByNode(id); err == nil {
+		for _, row := range inbounds {
+			for _, ref := range h.chainReferrers(row.ID) {
+				if !isExternalInbound(&ref) && ref.NodeID != id && !seenRefKernel[ref.KernelID] {
+					seenRefKernel[ref.KernelID] = true
+					referrerKernelIDs = append(referrerKernelIDs, ref.KernelID)
+				}
+			}
+			affectedTargets = append(affectedTargets, outboundTargets(row)...)
+			h.removeInboundRelays(row.ID)
+		}
+	}
+	err := h.deleteNodeByID(id)
+	if err == nil {
+		for _, rkid := range referrerKernelIDs {
+			_ = h.applyKernel(rkid, false)
+		}
+		for _, tid := range affectedTargets {
+			h.applyWhitelistedTarget(tid)
+		}
+	}
+	return result, err
 }
 
 func (h *Handler) uninstallNodeAgent(node *model.Node) nodeDeleteResult {

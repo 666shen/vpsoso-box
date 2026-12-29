@@ -2,11 +2,23 @@ package gateway
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"regexp"
 	"sort"
 	"strings"
 )
+
+// hostSupportsIPv6 probes whether the kernel has IPv6 enabled so IPv4-only
+// VPSes (ipv6.disable=1) do not fail Nginx startup on "listen [::]:443;".
+func hostSupportsIPv6() bool {
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
 
 var domainPattern = regexp.MustCompile(`^(\*\.)?[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$`)
 
@@ -43,6 +55,17 @@ func ValidateRoute(r Route) error {
 	if r.BackendPort < 1 || r.BackendPort > 65535 {
 		return fmt.Errorf("域名 %s 的后端端口无效: %d", d, r.BackendPort)
 	}
+	if r.BackendPort == 443 || r.BackendPort == 80 {
+		return fmt.Errorf("域名 %s 的后端端口不能为 80 或 443（会形成自环转发）", d)
+	}
+	return nil
+}
+
+func validateGatewayPorts(req ApplyRequest) error {
+	if req.HTTPPort == 80 || req.HTTPPort == 443 || req.HTTPSPort == 80 || req.HTTPSPort == 443 ||
+		req.HTTPPort == req.HTTPSPort || req.BlackholePort == req.HTTPPort || req.BlackholePort == req.HTTPSPort {
+		return fmt.Errorf("443 网关内部端口配置冲突 (http=%d https=%d blackhole=%d)", req.HTTPPort, req.HTTPSPort, req.BlackholePort)
+	}
 	return nil
 }
 
@@ -66,6 +89,9 @@ func detectStreamModuleLine() string {
 // plus an HTTP:80 ACME-challenge pass-through + HTTPS redirect server.
 func RenderNginxConfig(req ApplyRequest) (string, error) {
 	req = normalizeRequest(req)
+	if err := validateGatewayPorts(req); err != nil {
+		return "", err
+	}
 
 	seen := make(map[string]bool, len(req.Routes))
 	routes := make([]Route, 0, len(req.Routes))
@@ -101,10 +127,10 @@ func RenderNginxConfig(req ApplyRequest) (string, error) {
 	b.WriteString("        hostnames;\n")
 
 	for _, r := range routes {
+		// Keep "*.example.com" as subdomain-only wildcard in Nginx map hostnames
+		// (".example.com" matches apex too and causes nginx -t conflicts when both
+		// apex "example.com" and "*.example.com" are configured).
 		nginxKey := r.Domain
-		if strings.HasPrefix(nginxKey, "*.") {
-			nginxKey = "." + strings.TrimPrefix(nginxKey, "*.")
-		}
 		switch r.Mode {
 		case ModeRealitySelf:
 			if r.BackendPort <= 0 || r.BackendPort == req.HTTPSPort {
@@ -137,9 +163,12 @@ func RenderNginxConfig(req ApplyRequest) (string, error) {
 	b.WriteString(fmt.Sprintf("    upstream %-16s { server 127.0.0.1:%d; }\n", "caddy_https", req.HTTPSPort))
 	b.WriteString(fmt.Sprintf("    upstream %-16s { server 127.0.0.1:%d; }\n\n", "block_ban", req.BlackholePort))
 
+	hasIPv6 := hostSupportsIPv6()
 	b.WriteString("    server {\n")
 	b.WriteString("        listen 443;\n")
-	b.WriteString("        listen [::]:443;\n")
+	if hasIPv6 {
+		b.WriteString("        listen [::]:443;\n")
+	}
 	b.WriteString("        proxy_pass $backend_name;\n")
 	b.WriteString("        ssl_preread on;\n")
 	b.WriteString("        proxy_connect_timeout 5s;\n")
@@ -153,7 +182,9 @@ func RenderNginxConfig(req ApplyRequest) (string, error) {
 	b.WriteString("    sendfile on;\n\n")
 	b.WriteString("    server {\n")
 	b.WriteString("        listen 80;\n")
-	b.WriteString("        listen [::]:80;\n")
+	if hasIPv6 {
+		b.WriteString("        listen [::]:80;\n")
+	}
 	b.WriteString("        server_name _;\n\n")
 	b.WriteString("        location /.well-known/acme-challenge/ {\n")
 	b.WriteString(fmt.Sprintf("            proxy_pass http://127.0.0.1:%d;\n", req.HTTPPort))
@@ -215,10 +246,13 @@ func RenderCaddyfile(req ApplyRequest) (string, error) {
 		case ModeCaddyProxy:
 			b.WriteString(fmt.Sprintf("%s:%d {\n", r.Domain, req.HTTPSPort))
 			if r.UseCFHeaders {
+				// Preserve incoming Cloudflare real client IP headers instead of
+				// clobbering X-Forwarded-For with {remote_host} (which is 127.0.0.1
+				// behind Nginx L4 stream).
 				b.WriteString(fmt.Sprintf("    reverse_proxy 127.0.0.1:%d {\n", r.BackendPort))
 				b.WriteString("        header_up Host {host}\n")
-				b.WriteString("        header_up X-Real-IP {remote_host}\n")
-				b.WriteString("        header_up X-Forwarded-For {remote_host}\n")
+				b.WriteString("        header_up X-Real-IP {http.request.header.CF-Connecting-IP}\n")
+				b.WriteString("        header_up X-Forwarded-For {http.request.header.X-Forwarded-For}\n")
 				b.WriteString("    }\n")
 				b.WriteString("    header -Server\n")
 			} else {

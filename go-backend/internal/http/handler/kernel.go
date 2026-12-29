@@ -81,10 +81,11 @@ type inboundView struct {
 	KernelType   string `json:"kernelType"`
 	KernelStatus string `json:"kernelStatus"`
 	External     bool   `json:"external"`
-	// ImportedSummary / ImportedParams describe imported nodes, whose
-	// parameters live in the stored proxy rather than the kernel fields.
+	// ImportedSummary / ImportedParams / ImportedProxy describe imported nodes,
+	// whose parameters live in the stored proxy rather than the kernel fields.
 	ImportedSummary  string             `json:"importedSummary,omitempty"`
 	ImportedParams   [][2]string        `json:"importedParams,omitempty"`
+	ImportedProxy    kernel.Proxy       `json:"importedProxy,omitempty"`
 	NodeID           int64              `json:"nodeId"`
 	NodeName         string             `json:"nodeName"`
 	NodeServerIP     string             `json:"nodeServerIp"`
@@ -266,13 +267,9 @@ func (h *Handler) kernelViews(nodeID int64) ([]kernelView, error) {
 	if err != nil {
 		return nil, err
 	}
-	inbounds, err := h.repo.ListNodeInbounds()
+	counts, err := h.repo.CountInboundsByKernel(nodeID)
 	if err != nil {
 		return nil, err
-	}
-	counts := make(map[int64]int)
-	for _, in := range inbounds {
-		counts[in.KernelID]++
 	}
 	nodes := make(map[int64]*model.Node)
 	views := make([]kernelView, 0, len(kernels))
@@ -474,9 +471,33 @@ func (h *Handler) kernelControl(w http.ResponseWriter, r *http.Request) {
 			response.WriteJSON(w, response.ErrDefault("服务器卸载失败: "+err.Error()+"（可强制删除面板记录）"))
 			return
 		}
-		if rows, lerr := h.repo.ListNodeInboundsByKernel(k.ID); lerr == nil {
+		rows, lerr := h.repo.ListNodeInboundsByKernel(k.ID)
+		if lerr == nil && !req.Force {
 			for _, row := range rows {
+				if msg := h.chainInUseMessage(&row); msg != "" {
+					unlock()
+					response.WriteJSON(w, response.ErrDefault(msg))
+					return
+				}
+			}
+		}
+		var affectedTargets []int64
+		var referrerKernelIDs []int64
+		seenRefKernel := make(map[int64]bool)
+		gwChanged := false
+		if lerr == nil {
+			for _, row := range rows {
+				for _, ref := range h.chainReferrers(row.ID) {
+					if !isExternalInbound(&ref) && ref.KernelID != k.ID && !seenRefKernel[ref.KernelID] {
+						seenRefKernel[ref.KernelID] = true
+						referrerKernelIDs = append(referrerKernelIDs, ref.KernelID)
+					}
+				}
+				affectedTargets = append(affectedTargets, outboundTargets(row)...)
 				h.removeInboundRelays(row.ID)
+				if h.releaseInboundGatewayRouteNoApply(row.NodeID, row.ID) {
+					gwChanged = true
+				}
 			}
 		}
 		err = h.repo.DeleteNodeKernel(k.ID)
@@ -484,6 +505,15 @@ func (h *Handler) kernelControl(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			response.WriteJSON(w, response.Err(-2, err.Error()))
 			return
+		}
+		if gwChanged {
+			_, _ = h.applyNodeGateway(k.NodeID)
+		}
+		for _, rkid := range referrerKernelIDs {
+			_ = h.applyKernel(rkid, false)
+		}
+		for _, tid := range affectedTargets {
+			h.applyWhitelistedTarget(tid)
 		}
 	default:
 		response.WriteJSON(w, response.ErrDefault("未知操作"))
@@ -632,6 +662,7 @@ func (h *Handler) inboundList(w http.ResponseWriter, r *http.Request) {
 		if p := importedProxy(&row); p != nil {
 			v.ImportedSummary = kernel.DescribeProxy(p)
 			v.ImportedParams = kernel.ProxyParams(p)
+			v.ImportedProxy = p
 			v.Extra = ""
 		}
 		v.Probe = h.inboundProbeView(&row)
@@ -787,6 +818,8 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 	}
 	// VPSOSO Box: 443 端口复用与 Reality 双模式（自有域名伪装站 / 邻居域名）自动编排
 	prevReuse443 := update && row.Reuse443 == 1
+	prevPort := row.Port
+	prevListen := row.Listen
 	reuse443 := row.Reuse443 == 1
 	if req.Reuse443 != nil {
 		reuse443 = *req.Reuse443
@@ -906,7 +939,10 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 		warnings = append(warnings, gwWarn)
 	}
 	if update && prevAcceptProxy != row.AcceptProxyProtocol {
-		warnings = h.syncRelayProxyProtocol(row)
+		warnings = append(warnings, h.syncRelayProxyProtocol(row)...)
+	}
+	if update && (prevPort != row.Port || prevListen != row.Listen || prevReuse443 != (row.Reuse443 == 1)) {
+		warnings = append(warnings, h.retargetRelays(&row)...)
 	}
 	if err := h.applyKernel(k.ID, false); err != nil {
 		warnings = append([]string{"下发到服务器失败: " + err.Error()}, warnings...)
@@ -931,7 +967,7 @@ func boolToInt(b bool) int {
 
 func (h *Handler) pickFreeInboundPort(nodeID, excludeInboundID int64) (int, error) {
 	for i := 0; i < 64; i++ {
-		port := 20000 + rand.Intn(40000)
+		port := 20000 + rand.Intn(39000) // keep below default gateway BlackholePort 59999
 		msg, err := h.inboundPortConflict(nodeID, kernel.Inbound{Port: port}, excludeInboundID)
 		if err != nil {
 			return 0, err
@@ -996,6 +1032,34 @@ func (h *Handler) inboundPortConflict(nodeID int64, in kernel.Inbound, excludeIn
 		}
 		if lo, hi := parsePortRangeMinMax(spec); lo > 0 && sp.overlaps(portSpan{lo: lo, hi: hi}) {
 			return fmt.Sprintf("%s 与服务器的转发端口段 %s 重叠", sp, spec), nil
+		}
+	}
+	// Check active 443 Gateway reserved ports on this node so non-reuse inbounds
+	// cannot collide with Nginx (80/443), Caddy (HTTPPort/HTTPSPort), or BlackholePort.
+	if gw, gerr := h.repo.GetNodeGateway(nodeID); gerr == nil && gw != nil && (gw.Status == "running" || gw.Status == "stopped") {
+		isUDP443 := in.Protocol == kernel.ProtocolHysteria2 || in.Protocol == kernel.ProtocolTUIC
+		reserved := []struct {
+			port  int
+			label string
+		}{
+			{80, "443 网关 Nginx HTTP"},
+			{443, "443 网关 Nginx HTTPS"},
+			{gw.HTTPPort, "443 网关 Caddy ACME"},
+			{gw.HTTPSPort, "443 网关 Caddy HTTPS"},
+			{gw.BlackholePort, "443 网关黑洞"},
+		}
+		for _, r := range reserved {
+			if r.port <= 0 {
+				continue
+			}
+			if r.port == 443 && isUDP443 {
+				continue // UDP:443 (Hy2/TUIC) coexists cleanly with Nginx TCP:443
+			}
+			for _, sp := range spans {
+				if sp.overlaps(portSpan{lo: r.port, hi: r.port}) {
+					return fmt.Sprintf("%s 已被%s占用", sp, r.label), nil
+				}
+			}
 		}
 	}
 	others, err := h.repo.ListNodeInboundsByNode(nodeID)
@@ -1081,7 +1145,13 @@ func (h *Handler) inboundBatchDelete(w http.ResponseWriter, r *http.Request) {
 			failures = appendBatchFailureReason(failures, id, "", "节点服务不存在")
 			continue
 		}
-		if msg := h.chainInUseMessage(row); msg != "" && !batchDeletesReferrers(ids, h.chainReferrers(id)) {
+		refs := h.chainReferrers(id)
+		if len(refs) > 0 && !batchDeletesReferrers(ids, refs) {
+			names := make([]string, 0, len(refs))
+			for _, r := range refs {
+				names = append(names, "「"+r.Name+"」")
+			}
+			msg := fmt.Sprintf("「%s」正被 %s 用作出站代理或分流出口，请先解除", row.Name, strings.Join(names, "、"))
 			f++
 			failures = appendBatchFailureReason(failures, id, row.Name, msg)
 			continue
@@ -1854,9 +1924,17 @@ func (h *Handler) pollNodeKernels(nodeID int64, evenIfNone bool) {
 			}(k.ID)
 			continue
 		}
-		newStatus := kernelStateStatus(s, k.Enabled == 1)
-		if newStatus == kernelStatusError && k.Status != kernelStatusError {
-			msg := fmt.Sprintf("服务器：%s\n内核：%s", h.nodeLabel(nodeID), k.KernelType)
+		// Re-check under lockKernelApply so a concurrent applyKernel / stop /
+		// remove cannot be overwritten by our pre-RPC snapshot.
+		unlock := lockKernelApply(k.ID)
+		fresh, ferr := h.repo.GetNodeKernel(k.ID)
+		if ferr != nil || fresh == nil || fresh.ConfigHash != k.ConfigHash || fresh.Enabled != k.Enabled {
+			unlock()
+			continue
+		}
+		newStatus := kernelStateStatus(s, fresh.Enabled == 1)
+		if newStatus == kernelStatusError && fresh.Status != kernelStatusError {
+			msg := fmt.Sprintf("服务器：%s\n内核：%s", h.nodeLabel(nodeID), fresh.KernelType)
 			if s.Error != "" {
 				msg += "\n错误：" + truncate(s.Error, 300)
 			}
@@ -1871,7 +1949,8 @@ func (h *Handler) pollNodeKernels(nodeID int64, evenIfNone bool) {
 		if s.Version != "" {
 			fields["installed_version"] = truncate(s.Version, 100)
 		}
-		_ = h.repo.UpdateNodeKernelFields(k.ID, fields)
+		_ = h.repo.UpdateNodeKernelFields(fresh.ID, fields)
+		unlock()
 	}
 
 	if !status.NftAvailable {

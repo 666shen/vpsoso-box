@@ -37,14 +37,15 @@ PINNED_VERSION=""
 get_architecture() {
     ARCH=$(uname -m)
     case $ARCH in
-        x86_64)
+        x86_64|amd64)
             echo "amd64"
             ;;
         aarch64|arm64)
             echo "arm64"
             ;;
         *)
-            echo "amd64"  # 默认使用 amd64
+            echo "❌ 不支持的系统架构: $ARCH（仅支持 x86_64/amd64 与 aarch64/arm64）" >&2
+            return 1
             ;;
     esac
 }
@@ -232,7 +233,8 @@ resolve_version() {
 
 # 构建下载地址
 build_download_url() {
-    local ARCH=$(get_architecture)
+    local ARCH
+    ARCH=$(get_architecture) || return 1
     echo "https://github.com/${REPO}/releases/download/${RESOLVED_VERSION}/gost-${ARCH}"
 }
 
@@ -243,8 +245,40 @@ ensure_download_url_initialized() {
     return 0
   fi
 
+  local raw_url
   RESOLVED_VERSION=$(resolve_version) || return 1
-  DOWNLOAD_URL=$(maybe_proxy_url "$(build_download_url)")
+  raw_url=$(build_download_url) || return 1
+  DOWNLOAD_URL=$(maybe_proxy_url "$raw_url")
+}
+
+# 下载并校验 Agent 二进制（HTTP 状态检查 + 重试 + ELF 魔数与体积校验）
+download_agent_binary() {
+  local url="$1" dest="$2"
+  rm -f "$dest"
+  if ! curl -fSL --connect-timeout 10 --max-time 180 --retry 3 --retry-delay 2 "$url" -o "$dest"; then
+    rm -f "$dest"
+    echo "❌ 下载失败，请检查网络或下载链接。" >&2
+    return 1
+  fi
+  if [[ ! -f "$dest" || ! -s "$dest" ]]; then
+    rm -f "$dest"
+    echo "❌ 下载的文件为空。" >&2
+    return 1
+  fi
+  local size magic
+  size=$(wc -c < "$dest" 2>/dev/null | tr -d '[:space:]')
+  if [[ -z "$size" || "$size" -lt 1048576 ]]; then
+    rm -f "$dest"
+    echo "❌ 下载的文件体积异常 (${size:-0} bytes)，可能拉取到了错误页面，已中止替换。" >&2
+    return 1
+  fi
+  magic=$(head -c 4 "$dest" | od -An -tx1 2>/dev/null | tr -d ' \t\r\n')
+  if [[ "$magic" != "7f454c46" ]]; then
+    rm -f "$dest"
+    echo "❌ 下载的文件不是有效的 Linux ELF 可执行文件，已中止替换。" >&2
+    return 1
+  fi
+  return 0
 }
 
 
@@ -603,6 +637,10 @@ install_agent() {
 
   local tmp_binary="$INSTALL_DIR/$AGENT_NAME.new"
 
+  # 先下载并校验新二进制，下载失败不会中断旧服务
+  echo "⬇️ 下载 vpsoso-box agent 中..."
+  download_agent_binary "$DOWNLOAD_URL" "$tmp_binary" || exit 1
+
   # 如果旧版 flyx-agent 仍在运行，停止并禁用以免冲突
   if [[ "$AGENT_NAME" == "vpsoso-box-agent" ]]; then
     if [[ "$SERVICE_MANAGER" == "systemd" && -f /etc/systemd/system/flyx-agent.service ]]; then
@@ -623,18 +661,9 @@ install_agent() {
     echo "🚫 禁用自启"
   fi
 
-  # 下载 vpsoso-box agent
-  echo "⬇️ 下载 vpsoso-box agent 中..."
-  rm -f "$tmp_binary"
-  curl -L "$DOWNLOAD_URL" -o "$tmp_binary"
-  if [[ ! -f "$tmp_binary" || ! -s "$tmp_binary" ]]; then
-    rm -f "$tmp_binary"
-    echo "❌ 下载失败，请检查网络或下载链接。"
-    exit 1
-  fi
   mv "$tmp_binary" "$INSTALL_DIR/$AGENT_NAME"
   chmod +x "$INSTALL_DIR/$AGENT_NAME"
-  echo "✅ 下载完成"
+  echo "✅ 下载并校验完成"
 
   # 打印版本
   echo "🔎 vpsoso-box agent 版本：$($INSTALL_DIR/$AGENT_NAME -V)"
@@ -695,14 +724,11 @@ update_agent() {
   check_and_install_tcpkill
   ensure_service_manager || return 1
   
-  # 先下载新版本
+  # 先下载并校验新版本
   echo "⬇️ 下载最新版本..."
-  rm -f "$INSTALL_DIR/$AGENT_NAME.new"
-  curl -L "$DOWNLOAD_URL" -o "$INSTALL_DIR/$AGENT_NAME.new"
-  if [[ ! -f "$INSTALL_DIR/$AGENT_NAME.new" || ! -s "$INSTALL_DIR/$AGENT_NAME.new" ]]; then
-    echo "❌ 下载失败。"
-    return 1
-  fi
+  local tmp_binary="$INSTALL_DIR/$AGENT_NAME.new"
+  local bak_binary="$INSTALL_DIR/$AGENT_NAME.bak"
+  download_agent_binary "$DOWNLOAD_URL" "$tmp_binary" || return 1
 
   # 停止服务
   if agent_service_exists; then
@@ -710,17 +736,29 @@ update_agent() {
     stop_agent_service
   fi
 
-  # 替换文件
-  mv "$INSTALL_DIR/$AGENT_NAME.new" "$INSTALL_DIR/$AGENT_NAME"
+  # 备份旧二进制并替换文件
+  if [[ -f "$INSTALL_DIR/$AGENT_NAME" ]]; then
+    cp -f "$INSTALL_DIR/$AGENT_NAME" "$bak_binary"
+  fi
+  mv "$tmp_binary" "$INSTALL_DIR/$AGENT_NAME"
   chmod +x "$INSTALL_DIR/$AGENT_NAME"
-  
-  # 打印版本
-  echo "🔎 新版本：$($INSTALL_DIR/$AGENT_NAME -V)"
 
-  # 重启服务
+  # 打印版本
+  echo "🔎 新版本：$($INSTALL_DIR/$AGENT_NAME -V 2>&1 || echo '未知')"
+
+  # 重启服务，失败则自动回滚旧版本
   echo "🔄 重启服务..."
-  start_agent_service
-  
+  if ! start_agent_service || ! agent_service_is_active; then
+    echo "⚠️ 新版本启动失败，正在自动回滚旧版本..." >&2
+    if [[ -f "$bak_binary" ]]; then
+      mv -f "$bak_binary" "$INSTALL_DIR/$AGENT_NAME"
+      chmod +x "$INSTALL_DIR/$AGENT_NAME"
+      start_agent_service || true
+    fi
+    return 1
+  fi
+  rm -f "$bak_binary"
+
   echo "✅ 更新完成，服务已重新启动。"
 }
 

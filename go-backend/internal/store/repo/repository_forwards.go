@@ -53,13 +53,20 @@ func (r *Repository) ListForwards() ([]map[string]interface{}, error) {
 		return nil, err
 	}
 
+	forwardIDs := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		forwardIDs = append(forwardIDs, row.ID)
+	}
+	ingressByForward, err := resolveForwardIngressBatch(r.db, forwardIDs)
+	if err != nil {
+		return nil, err
+	}
+
 	items := make([]map[string]interface{}, 0, len(rows))
 	for _, row := range rows {
 		proxyProtocolReceive, proxyProtocolSend := normalizeForwardProxyProtocol(row.ProxyProtocol, row.ProxyProtocolReceive, row.ProxyProtocolSend)
-		inIP, inPort, err := resolveForwardIngress(r.db, row.ID, row.TunnelID)
-		if err != nil {
-			return nil, err
-		}
+		ing := ingressByForward[row.ID]
+		inIP, inPort := ing.inIP, ing.inPort
 		item := map[string]interface{}{
 			"id": row.ID, "userId": row.UserID, "userName": row.UserName,
 			"name": row.Name, "tunnelId": row.TunnelID, "tunnelName": row.TunnelName,
@@ -90,30 +97,23 @@ func (r *Repository) ListForwards() ([]map[string]interface{}, error) {
 
 // ─── Helper Functions ────────────────────────────────────────────────
 
-func resolveForwardIngress(db *gorm.DB, forwardID int64, tunnelID int64) (string, sql.NullInt64, error) {
-	var tunnelInIP sql.NullString
-	db.Model(&model.Tunnel{}).Select("in_ip").Where("id = ?", tunnelID).Limit(1).Scan(&tunnelInIP)
+type forwardIngressInfo struct {
+	inIP   string
+	inPort sql.NullInt64
+}
 
-	type fpRow struct {
-		Port     sql.NullInt64
-		ServerIP sql.NullString
-		InIP     sql.NullString
-	}
-	var fpRows []fpRow
-	err := db.Model(&model.ForwardPort{}).
-		Select("forward_port.port, node.server_ip, forward_port.in_ip").
-		Joins("LEFT JOIN node ON node.id = forward_port.node_id").
-		Where("forward_port.forward_id = ?", forwardID).
-		Order("forward_port.id ASC").
-		Find(&fpRows).Error
-	if err != nil {
-		return "", sql.NullInt64{}, err
-	}
+type forwardPortIngressRow struct {
+	ForwardID int64
+	Port      sql.NullInt64
+	ServerIP  sql.NullString
+	InIP      sql.NullString
+}
 
-	ports := make([]int64, 0)
-	entries := make([]string, 0)
-	seenPorts := make(map[int64]struct{})
-	seenPairs := make(map[string]struct{})
+func buildForwardIngress(fpRows []forwardPortIngressRow) forwardIngressInfo {
+	ports := make([]int64, 0, len(fpRows))
+	entries := make([]string, 0, len(fpRows))
+	seenPorts := make(map[int64]struct{}, len(fpRows))
+	seenPairs := make(map[string]struct{}, len(fpRows))
 
 	for _, row := range fpRows {
 		if !row.Port.Valid {
@@ -141,12 +141,53 @@ func resolveForwardIngress(db *gorm.DB, forwardID int64, tunnelID int64) (string
 	}
 
 	if len(ports) == 0 {
-		return "", sql.NullInt64{}, nil
+		return forwardIngressInfo{}
 	}
 
-	inPort := sql.NullInt64{Int64: ports[0], Valid: true}
+	return forwardIngressInfo{
+		inIP:   strings.Join(entries, ","),
+		inPort: sql.NullInt64{Int64: ports[0], Valid: true},
+	}
+}
 
-	return strings.Join(entries, ","), inPort, nil
+func resolveForwardIngressBatch(db *gorm.DB, forwardIDs []int64) (map[int64]forwardIngressInfo, error) {
+	out := make(map[int64]forwardIngressInfo, len(forwardIDs))
+	if len(forwardIDs) == 0 {
+		return out, nil
+	}
+	var fpRows []forwardPortIngressRow
+	err := db.Model(&model.ForwardPort{}).
+		Select("forward_port.forward_id, forward_port.port, node.server_ip, forward_port.in_ip").
+		Joins("LEFT JOIN node ON node.id = forward_port.node_id").
+		Where("forward_port.forward_id IN ?", forwardIDs).
+		Order("forward_port.id ASC").
+		Find(&fpRows).Error
+	if err != nil {
+		return nil, err
+	}
+	grouped := make(map[int64][]forwardPortIngressRow, len(forwardIDs))
+	for _, r := range fpRows {
+		grouped[r.ForwardID] = append(grouped[r.ForwardID], r)
+	}
+	for id, rows := range grouped {
+		out[id] = buildForwardIngress(rows)
+	}
+	return out, nil
+}
+
+func resolveForwardIngress(db *gorm.DB, forwardID int64, _ int64) (string, sql.NullInt64, error) {
+	var fpRows []forwardPortIngressRow
+	err := db.Model(&model.ForwardPort{}).
+		Select("forward_port.forward_id, forward_port.port, node.server_ip, forward_port.in_ip").
+		Joins("LEFT JOIN node ON node.id = forward_port.node_id").
+		Where("forward_port.forward_id = ?", forwardID).
+		Order("forward_port.id ASC").
+		Find(&fpRows).Error
+	if err != nil {
+		return "", sql.NullInt64{}, err
+	}
+	info := buildForwardIngress(fpRows)
+	return info.inIP, info.inPort, nil
 }
 
 func formatForwardIngressAddress(host string, port int64) string {

@@ -50,7 +50,7 @@ banner() {
 ensure_docker() {
     if ! command -v docker >/dev/null 2>&1; then
         echo -e "${YELLOW}检测到未安装 Docker，正在自动安装...${NC}"
-        curl -fsSL https://get.docker.com | bash
+        curl -fsSL --connect-timeout 15 --max-time 300 --retry 3 https://get.docker.com | bash
         systemctl enable --now docker >/dev/null 2>&1 || true
     fi
 }
@@ -83,7 +83,8 @@ EOF
         fi
     fi
 
-    cat <<'EOF' >"${COMPOSE_FILE}"
+    if [ ! -f "${COMPOSE_FILE}" ] || ! grep -q "vpsoso-box-backend" "${COMPOSE_FILE}" 2>/dev/null; then
+        cat <<'EOF' >"${COMPOSE_FILE}"
 services:
   backend:
     image: ghcr.io/666shen/vpsoso-box-backend:${FLYX_VERSION:-latest}
@@ -91,28 +92,42 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
     environment:
       - SERVER_ADDR=:6365
       - DB_PATH=/app/data/vpsoso-box.db
       - PANEL_DEPLOY_DIR=/opt/vpsoso-box
       - PANEL_BACKEND_CONTAINER=vpsoso-box-backend
       - FLYX_VERSION=${FLYX_VERSION:-latest}
+      - TZ=Asia/Shanghai
     volumes:
       - ./data:/app/data
       - /var/run/docker.sock:/var/run/docker.sock
       - ./:/opt/vpsoso-box
     ports:
       - "${BACKEND_PORT:-6365}:6365"
+    stop_grace_period: 30s
+    stop_signal: SIGTERM
 
   frontend:
     image: ghcr.io/666shen/vpsoso-box-frontend:${FLYX_VERSION:-latest}
     container_name: vpsoso-box-frontend
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
     depends_on:
       - backend
     ports:
       - "${FRONTEND_PORT:-6366}:80"
 EOF
+    fi
 
     echo -e "${YELLOW}正在拉取并启动 Vpsoso Box 主控面板 (${target_ver})...${NC}"
     cd "${INSTALL_DIR}" && docker compose pull && docker compose up -d --force-recreate
@@ -129,9 +144,10 @@ uninstall_panel() {
     read -p "确认卸载 Vpsoso Box 主控面板? (y/n): " confirm
     if [[ "$confirm" == "y" ]]; then
         if [ -d "${INSTALL_DIR}" ]; then
-            cd "${INSTALL_DIR}" && docker compose down 2>/dev/null || true
+            (cd "${INSTALL_DIR}" && docker compose down 2>/dev/null || true)
             read -p "是否同时删除所有数据库和配置数据 (${INSTALL_DIR}/data)? (y/n): " del_data
             if [[ "$del_data" == "y" ]]; then
+                cd / || true
                 rm -rf "${INSTALL_DIR}"
                 rm -f "${SHORTCUT_BIN}"
             fi

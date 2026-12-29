@@ -52,7 +52,7 @@ func handleGatewayCommand(cmdType string, data interface{}) (interface{}, error)
 	case "RealityScanNeighbors":
 		var req scanner.ScanRequest
 		_ = json.Unmarshal(raw, &req)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 85*time.Second)
 		defer cancel()
 		return scanner.Scan(ctx, req)
 

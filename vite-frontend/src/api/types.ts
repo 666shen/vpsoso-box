@@ -714,6 +714,7 @@ export interface InboundApiItem {
   /** Imported nodes: protocol summary and flattened parameters. */
   importedSummary?: string;
   importedParams?: [string, string][];
+  importedProxy?: Record<string, unknown>;
   nodeId: number;
   nodeName: string;
   nodeServerIp: string;

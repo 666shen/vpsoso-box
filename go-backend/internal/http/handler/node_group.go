@@ -78,11 +78,13 @@ func parseGroupPipeline(raw string) groupPipeline {
 	return p
 }
 
-// subContext is what building subscriptions needs: the inbounds and the
-// node groups by id.
+// subContext is what building subscriptions needs: the inbounds, the
+// node groups by id, and a per-request cache of processed group endpoints
+// so listing N subscriptions sharing G groups computes each group once.
 type subContext struct {
-	rows   []model.NodeInbound
-	groups map[int64]*model.NodeGroup
+	rows       []model.NodeInbound
+	groups     map[int64]*model.NodeGroup
+	groupCache map[int64][]kernel.Endpoint
 }
 
 func (h *Handler) loadSubContext() (*subContext, error) {
@@ -106,7 +108,7 @@ func (h *Handler) subContextFor(rows []model.NodeInbound) (*subContext, error) {
 	for i := range list {
 		groups[list[i].ID] = &list[i]
 	}
-	return &subContext{rows: rows, groups: groups}, nil
+	return &subContext{rows: rows, groups: groups, groupCache: make(map[int64][]kernel.Endpoint, len(groups))}, nil
 }
 
 // groupInboundIDs resolves a group's sources against the inbounds.
@@ -171,9 +173,32 @@ func (c *subContext) inboundIDs(s *model.Subscription) []int64 {
 }
 
 // groupNodes are a group's processed nodes; for a share subscription they
-// carry its credentials where the protocol allows.
+// carry its credentials where the protocol allows. Results for a group ID are
+// cached per subContext so subscriptionList does not re-query and re-run
+// regex/JS pipelines S*G times.
 func (h *Handler) groupNodes(c *subContext, g *model.NodeGroup, s *model.Subscription) []kernel.Endpoint {
-	return kernel.ProcessNodes(h.groupSource(c, g, s), parseGroupPipeline(g.Options).options())
+	var base []kernel.Endpoint
+	if c != nil && g != nil && g.ID > 0 && c.groupCache != nil {
+		if cached, ok := c.groupCache[g.ID]; ok {
+			base = cached
+		} else {
+			base = kernel.ProcessNodes(h.groupSource(c, g, nil), parseGroupPipeline(g.Options).options())
+			c.groupCache[g.ID] = base
+		}
+	} else {
+		base = kernel.ProcessNodes(h.groupSource(c, g, nil), parseGroupPipeline(g.Options).options())
+	}
+	out := make([]kernel.Endpoint, len(base))
+	copy(out, base)
+	if s != nil && isShare(s) {
+		ku := kernelUser(s)
+		for i := range out {
+			if out[i].Proxy == nil {
+				out[i].Inbound = out[i].Inbound.ForUser(ku)
+			}
+		}
+	}
+	return out
 }
 
 // groupSource are a group's nodes before its processing.

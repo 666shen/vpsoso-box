@@ -471,3 +471,187 @@ func TestKernelCapsXrayOutboundVersionCompat(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncInboundGatewayRouteDoesNotClobberCaddyProxy(t *testing.T) {
+	h, r := setupLatencyHandler(t, "")
+	now := time.Now().UnixMilli()
+	node := model.Node{Name: "gw-protect", Secret: "sec-gw-protect", ServerIP: "198.51.100.77", Status: 1}
+	if err := r.DB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	proxyRoute := model.GatewayRoute{
+		NodeID:      node.ID,
+		InboundID:   0,
+		Domain:      "blog.vpsoso.com",
+		Mode:        model.GatewayModeCaddyProxy,
+		BackendPort: 3000,
+		Remark:      "manual-blog-proxy",
+		Enabled:     1,
+		CreatedTime: now,
+		UpdatedTime: now,
+	}
+	if err := r.SaveGatewayRoute(&proxyRoute); err != nil {
+		t.Fatal(err)
+	}
+
+	warn := h.syncInboundGatewayRoute(node.ID, 99, true, true, "self", "blog.vpsoso.com", 18443, "reality-conflict")
+	if warn == "" {
+		t.Fatalf("expected conflict warning when Reality inbound tries to claim a caddy_proxy domain")
+	}
+
+	after, err := r.GetGatewayRouteByNodeDomain(node.ID, "blog.vpsoso.com")
+	if err != nil || after == nil {
+		t.Fatalf("expected existing caddy_proxy route preserved, got %+v err=%v", after, err)
+	}
+	if after.Mode != model.GatewayModeCaddyProxy || after.InboundID != 0 || after.BackendPort != 3000 {
+		t.Fatalf("caddy_proxy route was clobbered: %+v", after)
+	}
+}
+
+func TestGatewaySettingsSaveCascadesHTTPSPort(t *testing.T) {
+	h, r := setupLatencyHandler(t, "")
+	now := time.Now().UnixMilli()
+	node := model.Node{Name: "gw-cascade", Secret: "sec-gw-cascade", ServerIP: "198.51.100.88", Status: 1}
+	if err := r.DB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	nk := model.NodeKernel{
+		NodeID: node.ID, KernelType: kernel.TypeXray, Version: "latest",
+		Status: "running", Enabled: 1, CreatedTime: now, UpdatedTime: now,
+	}
+	if err := r.DB().Create(&nk).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	standalone := model.GatewayRoute{
+		NodeID:        node.ID,
+		InboundID:     0,
+		Domain:        "decoy1.vpsoso.com",
+		Mode:          model.GatewayModeRealitySelf,
+		BackendPort:   444,
+		DecoyTemplate: "ai_hub",
+		Enabled:       1,
+		CreatedTime:   now,
+		UpdatedTime:   now,
+	}
+	if err := r.SaveGatewayRoute(&standalone); err != nil {
+		t.Fatal(err)
+	}
+
+	in := kernel.Inbound{
+		Protocol:  kernel.ProtocolVLESS,
+		Listen:    "127.0.0.1",
+		Port:      18443,
+		Settings:  kernel.Settings{Flow: kernel.FlowVision},
+		Transport: kernel.Transport{Type: kernel.TransportTCP},
+		Security: kernel.Security{
+			Type:        kernel.SecurityReality,
+			SNI:         "decoy2.vpsoso.com",
+			RealityDest: "127.0.0.1:444",
+		},
+	}
+	if err := kernel.Normalize(kernel.TypeXray, &in); err != nil {
+		t.Fatal(err)
+	}
+	row := model.NodeInbound{
+		KernelID:    nk.ID,
+		NodeID:      node.ID,
+		Name:        "reality-cascade",
+		Enabled:     1,
+		Reuse443:    1,
+		RealityMode: "self",
+		CreatedTime: now,
+		UpdatedTime: now,
+	}
+	if err := applyInboundToModel(in, &row); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CreateNodeInbound(&row); err != nil {
+		t.Fatal(err)
+	}
+
+	res := postJSONHandler(t, h.gatewaySettingsSave, map[string]interface{}{
+		"nodeId":        node.ID,
+		"httpPort":      81,
+		"httpsPort":     8444,
+		"blackholePort": 445,
+	})
+	if code, _ := res["code"].(float64); code != 0 {
+		t.Fatalf("gatewaySettingsSave failed: %v", res)
+	}
+
+	updatedRoute, _ := r.GetGatewayRouteByNodeDomain(node.ID, "decoy1.vpsoso.com")
+	if updatedRoute == nil || updatedRoute.BackendPort != 8444 {
+		t.Fatalf("expected standalone reality_self route backendPort updated to 8444, got %+v", updatedRoute)
+	}
+	updatedIn, _ := r.GetNodeInbound(row.ID)
+	if updatedIn == nil {
+		t.Fatalf("expected inbound %d to exist", row.ID)
+	}
+	var sec kernel.Security
+	if err := json.Unmarshal([]byte(updatedIn.Security), &sec); err != nil {
+		t.Fatal(err)
+	}
+	if sec.RealityDest != "127.0.0.1:8444" {
+		t.Fatalf("expected inbound RealityDest cascaded to 127.0.0.1:8444, got %q", sec.RealityDest)
+	}
+}
+
+func TestInboundListReturnsImportedProxy(t *testing.T) {
+	h, r := openGatewayTestHandler(t)
+	now := time.Now().UnixMilli()
+	proxyJSON, err := json.Marshal(kernel.Proxy{
+		"name":     "ceshi-att",
+		"type":     "ss",
+		"server":   "47.178.15.55",
+		"port":     15167,
+		"cipher":   "aes-256-gcm",
+		"password": "secret-ss-password",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := model.NodeInbound{
+		NodeID:       0,
+		KernelID:     0,
+		Name:         "ceshi-att",
+		Protocol:     "ss",
+		Port:         15167,
+		Listen:       "47.178.15.55",
+		Enabled:      1,
+		ImportedName: "ceshi-att",
+		Extra:        string(proxyJSON),
+		CreatedTime:  now,
+		UpdatedTime:  now,
+	}
+	if err := r.CreateNodeInbound(&row); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/inbound/list", bytes.NewReader([]byte(`{}`)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.inboundList(rec, req)
+
+	var body struct {
+		Code int `json:"code"`
+		Data []struct {
+			ID            int64                  `json:"id"`
+			Extra         string                 `json:"extra"`
+			ImportedProxy map[string]interface{} `json:"importedProxy"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode inboundList: %v", err)
+	}
+	if body.Code != 0 || len(body.Data) != 1 {
+		t.Fatalf("unexpected inboundList response: %+v", body)
+	}
+	if body.Data[0].Extra != "" {
+		t.Errorf("expected Extra stripped for legacy contract, got %q", body.Data[0].Extra)
+	}
+	if body.Data[0].ImportedProxy == nil || body.Data[0].ImportedProxy["cipher"] != "aes-256-gcm" || body.Data[0].ImportedProxy["password"] != "secret-ss-password" {
+		t.Fatalf("expected ImportedProxy populated with real cipher & password, got %+v", body.Data[0].ImportedProxy)
+	}
+}

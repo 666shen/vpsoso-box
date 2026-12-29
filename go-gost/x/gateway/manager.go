@@ -323,9 +323,13 @@ func (m *Manager) Apply(req ApplyRequest) (*StatusReport, error) {
 	rollback := func() {
 		if hadNginx {
 			_ = os.WriteFile(m.nginxConfPath, oldNginx, 0o644)
+		} else {
+			_ = os.Remove(m.nginxConfPath)
 		}
 		if hadCaddy {
 			_ = os.WriteFile(m.caddyfilePath, oldCaddy, 0o644)
+		} else {
+			_ = os.Remove(m.caddyfilePath)
 		}
 	}
 
@@ -379,12 +383,41 @@ func (m *Manager) Apply(req ApplyRequest) (*StatusReport, error) {
 		}
 	}
 
-	// Reload or start services when running under systemd
+	// Reload or start services and propagate errors (rolling back on failure)
 	if m.reloadServices != nil {
 		m.reloadServices()
 	} else if _, err := os.Stat("/run/systemd/system"); err == nil {
-		_ = reloadOrStartService("nginx")
-		_ = reloadOrStartService("caddy")
+		if err := reloadOrStartService("nginx"); err != nil {
+			rollback()
+			_ = reloadOrStartService("nginx")
+			msg := fmt.Sprintf("重载/启动 Nginx 失败，已自动回滚: %v", err)
+			m.lastErr = msg
+			return nil, fmt.Errorf("%s", msg)
+		}
+		if err := reloadOrStartService("caddy"); err != nil {
+			rollback()
+			_ = reloadOrStartService("nginx")
+			_ = reloadOrStartService("caddy")
+			msg := fmt.Sprintf("重载/启动 Caddy 失败，已自动回滚: %v", err)
+			m.lastErr = msg
+			return nil, fmt.Errorf("%s", msg)
+		}
+	} else if _, err := exec.LookPath("rc-service"); err == nil {
+		if err := reloadOrStartOpenRC("nginx"); err != nil {
+			rollback()
+			_ = reloadOrStartOpenRC("nginx")
+			msg := fmt.Sprintf("重载/启动 Nginx (OpenRC) 失败，已自动回滚: %v", err)
+			m.lastErr = msg
+			return nil, fmt.Errorf("%s", msg)
+		}
+		if err := reloadOrStartOpenRC("caddy"); err != nil {
+			rollback()
+			_ = reloadOrStartOpenRC("nginx")
+			_ = reloadOrStartOpenRC("caddy")
+			msg := fmt.Sprintf("重载/启动 Caddy (OpenRC) 失败，已自动回滚: %v", err)
+			m.lastErr = msg
+			return nil, fmt.Errorf("%s", msg)
+		}
 	}
 
 	reqCopy := req
@@ -399,10 +432,33 @@ func reloadOrStartService(svc string) error {
 		if err := exec.Command("systemctl", "reload", svc).Run(); err == nil {
 			return nil
 		}
-		return exec.Command("systemctl", "restart", svc).Run()
+		if out, err := exec.Command("systemctl", "restart", svc).CombinedOutput(); err != nil {
+			return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
 	}
 	_ = exec.Command("systemctl", "enable", svc).Run()
-	return exec.Command("systemctl", "start", svc).Run()
+	if out, err := exec.Command("systemctl", "start", svc).CombinedOutput(); err != nil {
+		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func reloadOrStartOpenRC(svc string) error {
+	if exec.Command("rc-service", svc, "status").Run() == nil {
+		if err := exec.Command("rc-service", svc, "reload").Run(); err == nil {
+			return nil
+		}
+		if out, err := exec.Command("rc-service", svc, "restart").CombinedOutput(); err != nil {
+			return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	_ = exec.Command("rc-update", "add", svc, "default").Run()
+	if out, err := exec.Command("rc-service", svc, "start").CombinedOutput(); err != nil {
+		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // Control starts, stops, restarts, or reloads nginx / caddy / all.

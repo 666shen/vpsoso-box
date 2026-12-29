@@ -175,6 +175,8 @@ export function InboundFormModal({
     );
 
     setInitialKey(initial);
+    nameManuallyEditedRef.current = false;
+    lastAutoNameRef.current = "";
     if (savedDraft) {
       setForm(savedDraft);
       setDraftRestored(true);
@@ -189,6 +191,7 @@ export function InboundFormModal({
   // Also restore draft when reopening the same modal after closing via ×.
   useEffect(() => {
     if (isOpen && !prevOpenRef.current) {
+      nameManuallyEditedRef.current = false;
       const savedDraft = loadModalDraft<InboundForm>(draftKey);
 
       if (savedDraft) {
@@ -199,13 +202,18 @@ export function InboundFormModal({
     prevOpenRef.current = isOpen;
   }, [isOpen, draftKey]);
 
-  // Persist form draft on edits while modal is open.
+  // Persist form draft on edits while modal is open (ignore auto-generated default name).
   useEffect(() => {
     if (!isOpen) return;
-    if (JSON.stringify(form) !== JSON.stringify(initial)) {
+    const baseline =
+      !isEdit && lastAutoNameRef.current && !initial.name
+        ? { ...initial, name: lastAutoNameRef.current }
+        : initial;
+
+    if (JSON.stringify(form) !== JSON.stringify(baseline)) {
       saveModalDraft(draftKey, form);
     }
-  }, [isOpen, form, initial, draftKey]);
+  }, [isOpen, isEdit, form, initial, draftKey]);
 
   // Load existing 443 Gateway own decoy domains & Caddy certs for selected node
   useEffect(() => {
@@ -1787,6 +1795,14 @@ function RealityNeighborModalTrigger({
   const default24 = useMemo(() => ipToSubnet(nodeIp, 24), [nodeIp]);
   const default22 = useMemo(() => ipToSubnet(nodeIp, 22), [nodeIp]);
   const default21 = useMemo(() => ipToSubnet(nodeIp, 21), [nodeIp]);
+
+  // Reset scan state whenever the target server changes so results never bleed across nodes.
+  useEffect(() => {
+    setTargetInput("");
+    setScannedSubnet("");
+    setScannedCount(0);
+    setResults([]);
+  }, [nodeId, nodeIp]);
   const legacyAgent = isLegacyScannerAgent(agentVersion || "");
   const activeMask = useMemo<24 | 22 | 21 | null>(() => {
     const val = targetInput.trim();
@@ -2101,6 +2117,10 @@ function Udp443AndCaddyCertBox({
 }) {
   const [loading, setLoading] = useState(false);
   const [certs, setCerts] = useState<GatewayCertItem[]>([]);
+
+  useEffect(() => {
+    setCerts([]);
+  }, [nodeId]);
 
   const loadCerts = async () => {
     if (!nodeId) {

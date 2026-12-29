@@ -39,6 +39,7 @@ func (r *Repository) exportInbounds() (*model.InboundsBackup, error) {
 			UploadBytes: i.UploadBytes, DownloadBytes: i.DownloadBytes, Inx: i.Inx,
 			CreatedTime: i.CreatedTime, SourceID: i.SourceID, ImportedName: i.ImportedName, OutboundID: i.OutboundID, SplitRules: i.SplitRules, OutboundIPStrategy: i.OutboundIPStrategy, Tags: i.Tags,
 			DefaultBlock: i.DefaultBlock, RateUpMbps: i.RateUpMbps, RateDownMbps: i.RateDownMbps,
+			Reuse443: i.Reuse443, RealityMode: i.RealityMode,
 		})
 	}
 
@@ -193,6 +194,7 @@ func importInbounds(tx *gorm.DB, b *model.InboundsBackup, now int64) (int, error
 			CreatedTime: i.CreatedTime, UpdatedTime: now, SourceID: i.SourceID, ImportedName: i.ImportedName, OutboundID: i.OutboundID,
 			SplitRules: i.SplitRules, OutboundIPStrategy: strategy, Tags: i.Tags,
 			DefaultBlock: i.DefaultBlock, RateUpMbps: clampRateMbps(i.RateUpMbps), RateDownMbps: clampRateMbps(i.RateDownMbps),
+			Reuse443: i.Reuse443, RealityMode: i.RealityMode,
 		}
 		if err := tx.Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "id"}},
@@ -201,7 +203,7 @@ func importInbounds(tx *gorm.DB, b *model.InboundsBackup, now int64) (int, error
 				"settings", "extra", "share_host", "share_address_mode", "remark", "relay_only", "accept_proxy_protocol",
 				"relay_whitelist", "whitelist_extra", "enabled", "upload_bytes", "download_bytes",
 				"inx", "updated_time", "source_id", "imported_name", "outbound_id", "split_rules", "outbound_ip_strategy", "tags",
-				"default_block", "rate_up_mbps", "rate_down_mbps",
+				"default_block", "rate_up_mbps", "rate_down_mbps", "reuse_443", "reality_mode",
 			}),
 		}).Create(&item).Error; err != nil {
 			return 0, err

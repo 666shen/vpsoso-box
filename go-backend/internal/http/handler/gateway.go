@@ -144,15 +144,17 @@ func (h *Handler) applyNodeGateway(nodeID int64) (interface{}, error) {
 	res, err := h.wsServer.SendCommand(nodeID, "GatewayApply", payload, gatewayCommandTimeout)
 	now := time.Now().UnixMilli()
 	if err != nil {
-		settings.LastError = err.Error()
-		settings.UpdatedTime = now
-		_ = h.repo.SaveNodeGateway(&settings)
+		_ = h.repo.UpdateNodeGatewayFields(nodeID, map[string]interface{}{
+			"last_error":   err.Error(),
+			"updated_time": now,
+		})
 		return nil, err
 	}
-	settings.LastError = ""
-	settings.Status = "running"
-	settings.UpdatedTime = now
-	_ = h.repo.SaveNodeGateway(&settings)
+	_ = h.repo.UpdateNodeGatewayFields(nodeID, map[string]interface{}{
+		"last_error":   "",
+		"status":       "running",
+		"updated_time": now,
+	})
 	return res.Data, nil
 }
 
@@ -210,23 +212,25 @@ func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reus
 		gwMode = model.GatewayModeRealitySelf
 	}
 
+	// Check conflict with another route on the same node BEFORE mutating any existing route.
+	// Only adopt a standalone reality_self decoy route; never clobber a manual caddy_proxy
+	// website or a mismatched route mode.
+	var adopted *model.GatewayRoute
+	if conflict, _ := h.repo.GetGatewayRouteByNodeDomain(nodeID, domain); conflict != nil && conflict.InboundID != inboundID {
+		if conflict.InboundID == 0 && conflict.Mode == gwMode && gwMode == model.GatewayModeRealitySelf {
+			adopted = conflict
+		} else if conflict.InboundID == 0 {
+			return fmt.Sprintf("域名 %s 已被该服务器的手动 443 路由（%s）占用，请勿重复使用", domain, conflict.Mode)
+		} else {
+			return fmt.Sprintf("域名 %s 已被该服务器的另一条入站路由占用", domain)
+		}
+	}
+
 	// If this inbound previously used a self-hosted decoy domain and switched to
 	// a different domain, preserve the old self-hosted decoy site standalone.
 	if existing != nil && existing.Mode == model.GatewayModeRealitySelf && existing.Domain != domain {
 		_ = h.releaseOrDeleteInboundGatewayRoute(nodeID, existing)
 		existing = nil
-	}
-
-	// Check conflict with another route on the same node
-	var adopted *model.GatewayRoute
-	if conflict, _ := h.repo.GetGatewayRouteByNodeDomain(nodeID, domain); conflict != nil && conflict.InboundID != inboundID {
-		if conflict.InboundID == 0 {
-			// Adopt the manually created gateway route for this same domain so users
-			// who set up their decoy domain in 443 Gateway first won't get duplicates or conflicts.
-			adopted = conflict
-		} else {
-			return fmt.Sprintf("域名 %s 已被该服务器的另一条入站路由占用", domain)
-		}
 	}
 
 	now := time.Now().UnixMilli()
@@ -382,7 +386,16 @@ func (h *Handler) gatewayStatus(w http.ResponseWriter, r *http.Request) {
 					settings.Status = "uninstalled"
 				}
 				settings.UpdatedTime = time.Now().UnixMilli()
-				_ = h.repo.SaveNodeGateway(&settings)
+				_ = h.repo.UpdateNodeGatewayFields(req.NodeID, map[string]interface{}{
+					"nginx_version": settings.NginxVersion,
+					"caddy_version": settings.CaddyVersion,
+					"status":        settings.Status,
+					"updated_time":  settings.UpdatedTime,
+				})
+				// Re-read fresh settings so concurrent gatewaySettingsSave values are returned intact.
+				if fresh, ferr := h.ensureGatewaySettings(req.NodeID); ferr == nil {
+					settings = fresh
+				}
 			}
 		}
 	}
@@ -460,11 +473,14 @@ func (h *Handler) gatewaySettingsSave(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("参数错误"))
 		return
 	}
+	unlock := lockGatewayApply(req.NodeID)
 	settings, err := h.ensureGatewaySettings(req.NodeID)
 	if err != nil {
+		unlock()
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	oldHTTPSPort := settings.HTTPSPort
 	settings.ACMEEmail = strings.TrimSpace(req.ACMEEmail)
 	if req.HTTPPort > 0 && req.HTTPPort <= 65535 {
 		settings.HTTPPort = req.HTTPPort
@@ -475,14 +491,71 @@ func (h *Handler) gatewaySettingsSave(w http.ResponseWriter, r *http.Request) {
 	if req.BlackholePort > 0 && req.BlackholePort <= 65535 {
 		settings.BlackholePort = req.BlackholePort
 	}
-	settings.UpdatedTime = time.Now().UnixMilli()
+	if settings.HTTPPort == 80 || settings.HTTPPort == 443 || settings.HTTPSPort == 80 || settings.HTTPSPort == 443 ||
+		settings.HTTPPort == settings.HTTPSPort || settings.BlackholePort == settings.HTTPPort || settings.BlackholePort == settings.HTTPSPort {
+		unlock()
+		response.WriteJSON(w, response.ErrDefault("网关内部端口 (HTTP/HTTPS/黑洞) 不能为 80/443 且不可互相冲突"))
+		return
+	}
+	now := time.Now().UnixMilli()
+	settings.UpdatedTime = now
 	if err := h.repo.SaveNodeGateway(&settings); err != nil {
+		unlock()
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	// If Caddy HTTPS port changed, cascade update standalone/disabled reality_self routes
+	// and reality_self inbound RealityDest so decoy sites and handshakes never break.
+	affectedKernelIDs := make([]int64, 0)
+	if oldHTTPSPort > 0 && settings.HTTPSPort != oldHTTPSPort {
+		if routes, rerr := h.repo.ListGatewayRoutes(req.NodeID); rerr == nil {
+			for i := range routes {
+				rt := routes[i]
+				if rt.Mode == model.GatewayModeRealitySelf && rt.BackendPort == oldHTTPSPort {
+					rt.BackendPort = settings.HTTPSPort
+					rt.UpdatedTime = now
+					_ = h.repo.SaveGatewayRoute(&rt)
+				}
+			}
+		}
+		oldDest := fmt.Sprintf("127.0.0.1:%d", oldHTTPSPort)
+		newDest := fmt.Sprintf("127.0.0.1:%d", settings.HTTPSPort)
+		seenK := make(map[int64]bool)
+		if ins, ierr := h.repo.ListNodeInboundsByNode(req.NodeID); ierr == nil {
+			for i := range ins {
+				row := ins[i]
+				if row.RealityMode != "self" {
+					continue
+				}
+				in, perr := inboundFromModel(row)
+				if perr != nil || in.Security.RealityDest != oldDest {
+					continue
+				}
+				in.Security.RealityDest = newDest
+				if applyInboundToModel(in, &row) == nil {
+					row.UpdatedTime = now
+					if h.repo.SaveNodeInbound(&row) == nil && row.KernelID > 0 && !seenK[row.KernelID] {
+						seenK[row.KernelID] = true
+						affectedKernelIDs = append(affectedKernelIDs, row.KernelID)
+					}
+				}
+			}
+		}
+	}
+	unlock()
+
 	data, applyErr := h.applyNodeGateway(req.NodeID)
+	var warns []string
 	if applyErr != nil {
-		response.WriteJSON(w, response.R{Code: 0, Msg: "设置已保存，但下发失败: " + applyErr.Error(), TS: time.Now().UnixMilli()})
+		warns = append(warns, "网关下发失败: "+applyErr.Error())
+	}
+	for _, kid := range affectedKernelIDs {
+		if kerr := h.applyKernel(kid, false); kerr != nil {
+			warns = append(warns, "同步 Reality 回落端口到内核失败: "+kerr.Error())
+		}
+	}
+	if len(warns) > 0 {
+		response.WriteJSON(w, response.R{Code: 0, Msg: "设置已保存，但" + strings.Join(warns, "；"), TS: time.Now().UnixMilli()})
 		return
 	}
 	response.WriteJSON(w, response.OK(data))

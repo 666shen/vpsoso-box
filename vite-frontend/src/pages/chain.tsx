@@ -43,6 +43,7 @@ import {
   updateInboundSplit,
 } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
+import { ConfirmModal } from "@/components/confirm-modal";
 import {
   EmptyHint,
   PageHeader,
@@ -116,8 +117,11 @@ function normalizeOutboundImport(raw: string): string {
       if (!s || s.startsWith("#") || s.includes("://")) return s;
       const parts = s.split(":");
 
-      if (parts.length === 4 && /^\d+$/.test(parts[1])) {
-        const [host, port, user, pass] = parts;
+      if (parts.length >= 4 && /^\d+$/.test(parts[1])) {
+        const host = parts[0];
+        const port = parts[1];
+        const user = parts[2];
+        const pass = parts.slice(3).join(":");
 
         return `socks5://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:${port}#ISP-${host}`;
       }
@@ -376,6 +380,10 @@ export default function ChainPage() {
   const [addOutboundOpen, setAddOutboundOpen] = useState(false);
   const [editExternal, setEditExternal] = useState<InboundApiItem | null>(null);
   const [shareInbound, setShareInbound] = useState<InboundApiItem | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    kind: "clearRoute" | "deleteOutbound";
+    item: InboundApiItem;
+  } | null>(null);
 
   // Live 3-hop diagnostic results keyed by inboundId
   const [diagMap, setDiagMap] = useState<
@@ -785,28 +793,41 @@ export default function ChainPage() {
     }
   };
 
-  const handleClearRoute = async (item: InboundApiItem) => {
-    if (
-      !window.confirm(
-        `确定清空「${item.name}」的链式出站与分流规则吗？（不会删除该入站节点，仅恢复直连出网）`,
-      )
-    ) {
-      return;
-    }
+  const handleClearRoute = (item: InboundApiItem) => {
+    setConfirmState({ kind: "clearRoute", item });
+  };
+
+  const executeConfirm = async () => {
+    if (!confirmState) return;
+    const { kind, item } = confirmState;
+
     setBusyId(item.id);
     try {
-      const res = await updateInboundSplit({
-        id: item.id,
-        outboundId: 0,
-        splitRules: [],
-        defaultBlock: false,
-      });
+      if (kind === "clearRoute") {
+        const res = await updateInboundSplit({
+          id: item.id,
+          outboundId: 0,
+          splitRules: [],
+          defaultBlock: false,
+        });
 
-      if (res.code === 0) {
-        toast.success(`已恢复「${item.name}」为直连出网`);
-        await load();
+        if (res.code === 0) {
+          toast.success(`已恢复「${item.name}」为直连出网`);
+          setConfirmState(null);
+          await load();
+        } else {
+          toast.error(res.msg || "操作失败");
+        }
       } else {
-        toast.error(res.msg || "操作失败");
+        const res = await deleteInbound(item.id);
+
+        if (res.code === 0) {
+          toast.success(`已删除出站「${item.name}」`);
+          setConfirmState(null);
+          await load();
+        } else {
+          toast.error(res.msg || "删除失败");
+        }
       }
     } finally {
       setBusyId(0);
@@ -837,21 +858,8 @@ export default function ChainPage() {
     }
   };
 
-  const handleDeleteOutbound = async (item: InboundApiItem) => {
-    if (!window.confirm(`确定删除出站节点「${item.name}」吗？`)) return;
-    setBusyId(item.id);
-    try {
-      const res = await deleteInbound(item.id);
-
-      if (res.code === 0) {
-        toast.success(`已删除出站「${item.name}」`);
-        await load();
-      } else {
-        toast.error(res.msg || "删除失败");
-      }
-    } finally {
-      setBusyId(0);
-    }
+  const handleDeleteOutbound = (item: InboundApiItem) => {
+    setConfirmState({ kind: "deleteOutbound", item });
   };
 
   const categories: SplitCategory[] = caps?.splitCategories ?? [];
@@ -1540,47 +1548,49 @@ export default function ChainPage() {
                   return (
                     <div
                       key={item.id}
-                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs hover:bg-surface-subtle"
+                      className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 text-xs hover:bg-surface-subtle lg:flex-nowrap"
                     >
-                      <div className="min-w-[240px] flex-1 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-semibold text-foreground">
-                            {item.name}
-                          </span>
-                          <Chip color="warning" size="sm" variant="flat">
-                            {shortProtoLabel(item)}
-                          </Chip>
-                          <span className="font-mono text-default-600">
-                            {item.listen}:{item.port}
-                          </span>
-                          {usedBy.length > 0 ? (
-                            <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
-                              已被 {usedBy.map((u) => u.name).join("、")} 引用
-                            </span>
-                          ) : (
-                            <span className="rounded-full bg-default-100 px-2 py-0.5 text-[10px] text-default-500">
-                              未被路由引用
-                            </span>
-                          )}
-                        </div>
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 lg:flex-nowrap">
+                        <span className="shrink-0 text-sm font-semibold text-foreground">
+                          {item.name}
+                        </span>
+                        <Chip
+                          className="shrink-0"
+                          color="warning"
+                          size="sm"
+                          variant="flat"
+                        >
+                          {shortProtoLabel(item)}
+                        </Chip>
+                        <span className="shrink-0 font-mono text-default-600">
+                          {item.listen}:{item.port}
+                        </span>
 
-                        {/* 协议核心详情参数 */}
-                        {details.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {details.map((d, idx) => (
-                              <span
-                                key={`${d.label}-${idx}`}
-                                className="inline-flex items-center gap-1 rounded border border-divider bg-surface-subtle/70 px-2 py-0.5 text-[11px]"
-                              >
-                                <span className="text-default-400">
-                                  {d.label}:
-                                </span>
-                                <span className="font-mono text-foreground">
-                                  {d.value}
-                                </span>
-                              </span>
-                            ))}
-                          </div>
+                        {/* 协议核心详情参数（单行紧凑胶囊） */}
+                        {details.map((d, idx) => (
+                          <span
+                            key={`${d.label}-${idx}`}
+                            className="inline-flex max-w-[190px] shrink-0 items-center gap-1 truncate rounded border border-divider bg-surface-subtle/70 px-1.5 py-0.5 text-[11px]"
+                            title={`${d.label}: ${d.value}`}
+                          >
+                            <span className="text-default-400">{d.label}:</span>
+                            <span className="truncate font-mono text-foreground">
+                              {d.value}
+                            </span>
+                          </span>
+                        ))}
+
+                        {usedBy.length > 0 ? (
+                          <span
+                            className="shrink-0 truncate rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary"
+                            title={`已被 ${usedBy.map((u) => u.name).join("、")} 引用`}
+                          >
+                            已引用 · {usedBy.map((u) => u.name).join("、")}
+                          </span>
+                        ) : (
+                          <span className="shrink-0 rounded-full bg-default-100 px-2 py-0.5 text-[10px] text-default-500">
+                            未引用
+                          </span>
                         )}
                       </div>
 
@@ -1682,6 +1692,29 @@ export default function ChainPage() {
       />
 
       <ShareModal item={shareInbound} onClose={() => setShareInbound(null)} />
+
+      <ConfirmModal
+        confirmColor={
+          confirmState?.kind === "deleteOutbound" ? "danger" : "warning"
+        }
+        confirmLabel={
+          confirmState?.kind === "deleteOutbound" ? "确认删除" : "确认清空"
+        }
+        description={
+          confirmState?.kind === "deleteOutbound"
+            ? `确定删除出站节点「${confirmState.item.name}」吗？删除后不可恢复。`
+            : `确定清空「${confirmState?.item.name ?? ""}」的链式出站与分流规则吗？（不会删除该入站节点，仅恢复直连出网）`
+        }
+        isOpen={Boolean(confirmState)}
+        loading={Boolean(confirmState && busyId === confirmState.item.id)}
+        title={
+          confirmState?.kind === "deleteOutbound"
+            ? "删除出站节点"
+            : "清空链式路由规则"
+        }
+        onClose={() => setConfirmState(null)}
+        onConfirm={() => void executeConfirm()}
+      />
 
       <TargetPicker
         withBlock

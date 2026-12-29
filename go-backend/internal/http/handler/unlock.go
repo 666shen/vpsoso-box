@@ -48,11 +48,8 @@ func (h *Handler) nodeUnlockProbe(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(tags) > 0 {
-			if rows, err := h.repo.ListNodeInbounds(); err == nil {
+			if rows, err := h.repo.ListNodeInboundsByNode(req.NodeID); err == nil {
 				for _, row := range rows {
-					if row.NodeID != req.NodeID {
-						continue
-					}
 					merged := mergeUniqueTags(splitTags(row.Tags), tags)
 					row.Tags = strings.Join(merged, ",")
 					row.UpdatedTime = time.Now().UnixMilli()

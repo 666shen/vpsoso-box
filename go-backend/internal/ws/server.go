@@ -46,6 +46,7 @@ type adminSession struct {
 	userID int64
 	claims auth.Claims
 	conn   *connWrap
+	send   chan []byte
 }
 
 type commandResponse struct {
@@ -245,10 +246,30 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, userID int6
 		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	})
 	done := make(chan struct{})
-	session := &adminSession{userID: userID, claims: claims, conn: cw}
+	session := &adminSession{
+		userID: userID,
+		claims: claims,
+		conn:   cw,
+		send:   make(chan []byte, 64),
+	}
 	go startKeepalive(cw, done, func() bool {
 		return s.validateAdminSession(session.userID, session.claims)
 	})
+	// Drain broadcast messages asynchronously so a slow admin browser tab
+	// never blocks agent read loops or RPC replies.
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case msg := <-session.send:
+				if err := writeWSMessage(cw, websocket.TextMessage, msg); err != nil {
+					log.Printf("websocket broadcast failed: %v", err)
+					return
+				}
+			}
+		}
+	}()
 
 	s.registerRealtime(cw, func() { s.admins[session] = struct{}{} })
 
@@ -680,11 +701,20 @@ func (s *Server) broadcastToRealtime(message string) {
 	}
 	s.mu.RUnlock()
 
+	raw := []byte(message)
 	for _, c := range admins {
 		if c == nil || c.conn == nil || c.conn.conn == nil {
 			continue
 		}
-		err := writeWSMessage(c.conn, websocket.TextMessage, []byte(message))
+		if c.send != nil {
+			select {
+			case c.send <- raw:
+			default:
+				// Drop live metric frame for stalled admin tab rather than blocking agents.
+			}
+			continue
+		}
+		err := writeWSMessage(c.conn, websocket.TextMessage, raw)
 		if err != nil {
 			log.Printf("websocket broadcast failed: %v", err)
 		}

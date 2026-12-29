@@ -180,8 +180,9 @@ func (m *GlobalTrafficManager) collectAndReport() {
 	m.spool.state = next
 }
 
-// persistTraffic advances memory only after the exact retry batch is durable.
-// A pending batch and a coalesced buffer avoid storing one entry per retry.
+// persistTraffic snapshots current deltas under lock, releases m.mu BEFORE
+// writing/fsyncing the spool file (so disk I/O never stalls AddTraffic), and
+// then deducts only the exact snapshotted deltas once durable.
 func (m *GlobalTrafficManager) persistTraffic() error {
 	if m.spool == nil {
 		var err error
@@ -190,17 +191,24 @@ func (m *GlobalTrafficManager) persistTraffic() error {
 			return err
 		}
 	}
+	type delta struct {
+		up   int64
+		down int64
+	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	snapshots := make(map[string]delta, len(m.serviceTraffic))
 	items := make([]TrafficReportItem, 0, len(m.serviceTraffic))
 	for name, traffic := range m.serviceTraffic {
 		traffic.mu.Lock()
 		up, down := traffic.UpBytes, traffic.DownBytes
 		traffic.mu.Unlock()
 		if up > 0 || down > 0 {
+			snapshots[name] = delta{up: up, down: down}
 			items = append(items, TrafficReportItem{N: name, U: up, D: down})
 		}
 	}
+	m.mu.Unlock()
+
 	if len(items) == 0 && (m.spool.state.Pending != nil || (len(m.spool.state.Buffered) == 0 && len(m.spool.state.Retry) == 0)) {
 		return nil
 	}
@@ -208,28 +216,41 @@ func (m *GlobalTrafficManager) persistTraffic() error {
 	next := m.spool.state
 	next.Buffered = mergeTrafficItems(next.Buffered, items)
 	if next.Pending == nil {
-		var items []TrafficReportItem
+		var batch []TrafficReportItem
 		if len(next.Retry) > 0 {
-			items, next.Retry = next.Retry[0], next.Retry[1:]
+			batch, next.Retry = next.Retry[0], next.Retry[1:]
 		} else {
-			items, next.Buffered = next.Buffered, nil
+			batch, next.Buffered = next.Buffered, nil
 		}
-		if len(items) > 0 {
-			next.Pending = &trafficEnvelope{Stream: next.Stream, Sequence: next.Next, Items: items}
+		if len(batch) > 0 {
+			next.Pending = &trafficEnvelope{Stream: next.Stream, Sequence: next.Next, Items: batch}
 		}
 	}
 	if err := m.spool.save(next); err != nil {
 		return err
 	}
 	m.spool.state = next
-	for name, traffic := range m.serviceTraffic {
-		traffic.mu.Lock()
-		traffic.UpBytes, traffic.DownBytes = 0, 0
-		traffic.mu.Unlock()
-		if !registry.ServiceRegistry().IsRegistered(name) {
-			delete(m.serviceTraffic, name)
+
+	m.mu.Lock()
+	for name, d := range snapshots {
+		if traffic, ok := m.serviceTraffic[name]; ok {
+			traffic.mu.Lock()
+			traffic.UpBytes -= d.up
+			traffic.DownBytes -= d.down
+			if traffic.UpBytes < 0 {
+				traffic.UpBytes = 0
+			}
+			if traffic.DownBytes < 0 {
+				traffic.DownBytes = 0
+			}
+			zero := traffic.UpBytes == 0 && traffic.DownBytes == 0
+			traffic.mu.Unlock()
+			if zero && !registry.ServiceRegistry().IsRegistered(name) {
+				delete(m.serviceTraffic, name)
+			}
 		}
 	}
+	m.mu.Unlock()
 	return nil
 }
 

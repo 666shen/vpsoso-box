@@ -329,7 +329,13 @@ function normalizeManualProtocol(raw: string): ManualProtocol | null {
 export function manualNodeFromInbound(item: InboundApiItem): ManualNode | null {
   let proxy: Record<string, unknown> = {};
 
-  if (item.extra && item.extra.trim()) {
+  if (
+    item.importedProxy &&
+    typeof item.importedProxy === "object" &&
+    !Array.isArray(item.importedProxy)
+  ) {
+    proxy = item.importedProxy;
+  } else if (item.extra && item.extra.trim()) {
     try {
       const parsed = JSON.parse(item.extra);
 
@@ -347,8 +353,36 @@ export function manualNodeFromInbound(item: InboundApiItem): ManualNode | null {
 
   if (!proto) return null;
 
-  const base = emptyManualNode();
+  // Guard against silently dropping advanced proxy features that ManualNodeFields
+  // cannot round-trip (xhttp/httpupgrade/h2 transports, SS plugins, TLS on HTTP/SOCKS,
+  // custom ALPN, Hy2 up/down bandwidth, non-auto VMess cipher, etc.). Returning null
+  // lets ExternalEditModal stay in lossless link/address mode.
   const netRaw = asStr(proxy.network).toLowerCase();
+
+  if (
+    usesTransport(proto) &&
+    netRaw &&
+    netRaw !== "tcp" &&
+    netRaw !== "ws" &&
+    netRaw !== "grpc"
+  ) {
+    return null;
+  }
+  if (proxy.plugin || proxy["plugin-opts"]) return null;
+  if ((proto === "socks5" || proto === "http") && proxy.tls) return null;
+  if (proto !== "tuic" && Array.isArray(proxy.alpn) && proxy.alpn.length > 0) {
+    return null;
+  }
+  if (proto === "hysteria2" && (proxy.up || proxy.down)) return null;
+  if (
+    proto === "vmess" &&
+    asStr(proxy.cipher) &&
+    asStr(proxy.cipher).toLowerCase() !== "auto"
+  ) {
+    return null;
+  }
+
+  const base = emptyManualNode();
   const network: Network =
     netRaw === "ws" || netRaw === "grpc" ? netRaw : "tcp";
   const wsOpts = asRecord(proxy["ws-opts"]);
@@ -404,8 +438,15 @@ export function outboundDetailItems(
   const out: Array<{ label: string; value: string }> = [];
 
   if (!n) {
-    if (item.importedSummary) {
+    if (item.importedParams && item.importedParams.length > 0) {
+      for (const [label, value] of item.importedParams.slice(0, 4)) {
+        if (label && value) out.push({ label, value });
+      }
+    } else if (item.importedSummary) {
       out.push({ label: "协议", value: item.importedSummary });
+    }
+    if (item.remark) {
+      out.push({ label: "备注", value: item.remark });
     }
 
     return out;
@@ -497,6 +538,11 @@ function Pick({
   options: Array<[string, string]>;
   onChange: (v: string) => void;
 }) {
+  const safeOptions =
+    value && !options.some(([k]) => k === value)
+      ? [...options, [value, value] as [string, string]]
+      : options;
+
   return (
     <Select
       label={label}
@@ -507,7 +553,7 @@ function Pick({
         if (k !== undefined) onChange(String(k) === NONE_KEY ? "" : String(k));
       }}
     >
-      {options.map(([k, text]) => (
+      {safeOptions.map(([k, text]) => (
         <SelectItem key={k || NONE_KEY} textValue={text}>
           {text}
         </SelectItem>

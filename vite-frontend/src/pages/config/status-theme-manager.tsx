@@ -12,6 +12,7 @@ import {
   updateStatusTheme,
   uploadStatusTheme,
 } from "@/api";
+import { ConfirmModal } from "@/components/confirm-modal";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import { Input } from "@/shadcn-bridge/heroui/input";
@@ -111,9 +112,17 @@ export function StatusThemeManager() {
       `已切换到「${t.name}」`,
     );
 
+  const [deleteTarget, setDeleteTarget] = useState<StatusTheme | null>(null);
+
   const remove = (t: StatusTheme) => {
-    if (!window.confirm(`删除主题「${t.name}」？正在使用时会换回内置主题。`))
-      return;
+    setDeleteTarget(t);
+  };
+
+  const confirmRemove = () => {
+    if (!deleteTarget) return;
+    const t = deleteTarget;
+
+    setDeleteTarget(null);
     void run(`del:${t.short}`, () => deleteStatusTheme(t.short), "已删除");
   };
 
@@ -311,6 +320,15 @@ export function StatusThemeManager() {
       {settingsFor && (
         <StatusThemeSettings theme={settingsFor} onClose={closeSettings} />
       )}
+      <ConfirmModal
+        confirmColor="danger"
+        confirmLabel="确认删除"
+        description={`删除主题「${deleteTarget?.name ?? ""}」？正在使用时会换回内置主题。`}
+        isOpen={Boolean(deleteTarget)}
+        title="删除状态页主题"
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={confirmRemove}
+      />
     </div>
   );
 }

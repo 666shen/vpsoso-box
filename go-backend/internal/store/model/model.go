@@ -349,10 +349,10 @@ func (UserQuota) TableName() string { return "user_quota" }
 
 type ChainTunnel struct {
 	ID        int64          `gorm:"primaryKey;autoIncrement"`
-	TunnelID  int64          `gorm:"column:tunnel_id;not null"`
-	ChainType string         `gorm:"column:chain_type;type:varchar(10);not null"`
-	NodeID    int64          `gorm:"column:node_id;not null"`
-	Port      sql.NullInt64  `gorm:"column:port"`
+	TunnelID  int64          `gorm:"column:tunnel_id;not null;index:idx_chain_tunnel_tunnel_type"`
+	ChainType string         `gorm:"column:chain_type;type:varchar(10);not null;index:idx_chain_tunnel_tunnel_type"`
+	NodeID    int64          `gorm:"column:node_id;not null;index:idx_chain_tunnel_node_port"`
+	Port      sql.NullInt64  `gorm:"column:port;index:idx_chain_tunnel_node_port"`
 	Strategy  sql.NullString `gorm:"type:varchar(10)"`
 	Inx       sql.NullInt64  `gorm:"column:inx"`
 	Protocol  sql.NullString `gorm:"type:varchar(10)"`
@@ -475,7 +475,7 @@ func (SchemaVersion) TableName() string { return "schema_version" }
 type PeerShare struct {
 	ID             int64  `gorm:"primaryKey;autoIncrement" json:"id"`
 	Name           string `gorm:"type:text;not null" json:"name"`
-	NodeID         int64  `gorm:"column:node_id;not null" json:"nodeId"`
+	NodeID         int64  `gorm:"column:node_id;not null;index" json:"nodeId"`
 	Token          string `gorm:"type:text;not null;uniqueIndex" json:"token"`
 	MaxBandwidth   int64  `gorm:"column:max_bandwidth;default:0" json:"maxBandwidth"`
 	ExpiryTime     int64  `gorm:"column:expiry_time;default:0" json:"expiryTime"`
@@ -666,6 +666,8 @@ type InboundBackup struct {
 	RateUpMbps          int    `json:"rateUpMbps,omitempty"`
 	RateDownMbps        int    `json:"rateDownMbps,omitempty"`
 	Tags                string `json:"tags,omitempty"`
+	Reuse443            int    `json:"reuse443,omitempty"`
+	RealityMode         string `json:"realityMode,omitempty"`
 }
 
 type TemplateBackup struct {

@@ -151,18 +151,18 @@ func (h *Handler) relayTarget(row *model.NodeInbound, tunnel *tunnelRecord) (str
 	}
 
 	if isLoopbackListen(row.Listen) {
-		return "", errors.New("入站只监听本机，只能通过出口为节点所在服务器的隧道转发对接")
+		if row.Reuse443 != 1 {
+			return "", errors.New("入站只监听本机，只能通过出口为节点所在服务器的隧道转发对接")
+		}
+		port = "443"
 	}
 	host := row.Listen
-	if isWildcardListen(host) {
+	if isWildcardListen(host) || (isLoopbackListen(host) && row.Reuse443 == 1) {
 		node, err := h.repo.GetNodeByID(row.NodeID)
 		if err != nil || node == nil {
 			return "", errors.New("节点不存在")
 		}
-		host = strings.TrimSpace(node.ServerIP)
-		if v4 := strings.TrimSpace(node.ServerIPV4.String); host == "" && v4 != "" {
-			host = v4
-		}
+		host = inboundShareAddress(row, node)
 	}
 	if host == "" {
 		return "", errors.New("节点没有可用地址")
