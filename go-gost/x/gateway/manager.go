@@ -1,0 +1,474 @@
+package gateway
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-gost/x/identity"
+)
+
+const (
+	defaultNginxConfPath = "/etc/nginx/nginx.conf"
+	defaultCaddyfilePath = "/etc/caddy/Caddyfile"
+	defaultCaddyBinPath  = "/usr/local/bin/caddy"
+	defaultCaddyUnitPath = "/etc/systemd/system/caddy.service"
+	caddyVersionTag      = "v2.9.1"
+)
+
+// Manager controls the native Nginx + Caddy 443 Gateway on the host.
+type Manager struct {
+	mu            sync.Mutex
+	baseDir       string
+	nginxConfPath string
+	caddyfilePath string
+	lastErr       string
+	lastReq       *ApplyRequest
+}
+
+var (
+	defaultMgr     *Manager
+	defaultMgrOnce sync.Once
+)
+
+// Default returns the singleton native Gateway Manager.
+func Default() *Manager {
+	defaultMgrOnce.Do(func() {
+		dir := filepath.Join(identity.DataDir(), "gateway")
+		defaultMgr = NewManager(dir, defaultNginxConfPath, defaultCaddyfilePath)
+	})
+	return defaultMgr
+}
+
+func NewManager(baseDir, nginxConfPath, caddyfilePath string) *Manager {
+	m := &Manager{
+		baseDir:       baseDir,
+		nginxConfPath: nginxConfPath,
+		caddyfilePath: caddyfilePath,
+	}
+	m.loadState()
+	return m
+}
+
+func (m *Manager) statePath() string { return filepath.Join(m.baseDir, "state.json") }
+
+func (m *Manager) loadState() {
+	b, err := os.ReadFile(m.statePath())
+	if err != nil {
+		return
+	}
+	var req ApplyRequest
+	if err := json.Unmarshal(b, &req); err == nil {
+		m.lastReq = &req
+	}
+}
+
+func (m *Manager) saveState(req ApplyRequest) {
+	_ = os.MkdirAll(m.baseDir, 0o700)
+	if b, err := json.MarshalIndent(req, "", "  "); err == nil {
+		_ = os.WriteFile(m.statePath(), b, 0o600)
+	}
+}
+
+// Install installs native Nginx (with stream module) and native Caddy single
+// binary + systemd service. No Docker daemon is required.
+func (m *Manager) Install(ctx context.Context) (*StatusReport, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if _, err := exec.LookPath("nginx"); err != nil {
+		if err := installNativeNginx(ctx); err != nil {
+			m.lastErr = err.Error()
+			return nil, fmt.Errorf("安装原生 Nginx 失败: %w", err)
+		}
+	}
+
+	if _, err := findCaddyBin(); err != nil {
+		if err := installNativeCaddy(ctx); err != nil {
+			m.lastErr = err.Error()
+			return nil, fmt.Errorf("安装原生 Caddy 失败: %w", err)
+		}
+	}
+
+	if err := ensureCaddyService(); err != nil {
+		m.lastErr = err.Error()
+		return nil, fmt.Errorf("配置 Caddy systemd 服务失败: %w", err)
+	}
+
+	// Ensure default decoy site exists
+	_ = ensureDecoySite("/var/www/vpsoso-decoy")
+
+	m.lastErr = ""
+	return m.statusLocked(false), nil
+}
+
+func installNativeNginx(ctx context.Context) error {
+	if _, err := exec.LookPath("apt-get"); err == nil {
+		cmd := exec.CommandContext(ctx, "sh", "-c", "DEBIAN_FRONTEND=noninteractive apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y nginx-full || DEBIAN_FRONTEND=noninteractive apt-get install -y nginx libnginx-mod-stream")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	if _, err := exec.LookPath("dnf"); err == nil {
+		cmd := exec.CommandContext(ctx, "sh", "-c", "dnf install -y nginx nginx-mod-stream || dnf install -y nginx")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	if _, err := exec.LookPath("yum"); err == nil {
+		cmd := exec.CommandContext(ctx, "sh", "-c", "yum install -y nginx nginx-mod-stream || yum install -y nginx")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	if _, err := exec.LookPath("apk"); err == nil {
+		cmd := exec.CommandContext(ctx, "apk", "add", "--no-cache", "nginx", "nginx-mod-stream")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	return fmt.Errorf("未识别系统包管理器，请手动安装支持 stream_ssl_preread 的 nginx")
+}
+
+func findCaddyBin() (string, error) {
+	if p, err := exec.LookPath("caddy"); err == nil {
+		return p, nil
+	}
+	if _, err := os.Stat(defaultCaddyBinPath); err == nil {
+		return defaultCaddyBinPath, nil
+	}
+	return "", fmt.Errorf("caddy not found")
+}
+
+func installNativeCaddy(ctx context.Context) error {
+	var arch string
+	switch runtime.GOARCH {
+	case "amd64":
+		arch = "amd64"
+	case "arm64":
+		arch = "arm64"
+	default:
+		return fmt.Errorf("Caddy 不支持当前架构: %s", runtime.GOARCH)
+	}
+	ver := strings.TrimPrefix(caddyVersionTag, "v")
+	url := fmt.Sprintf("https://github.com/caddyserver/caddy/releases/download/%s/caddy_%s_linux_%s.tar.gz", caddyVersionTag, ver, arch)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 3 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("下载 Caddy 失败: HTTP %d", resp.StatusCode)
+	}
+
+	gz, err := gzip.NewReader(resp.Body)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	tmpBin := defaultCaddyBinPath + ".tmp"
+	extracted := false
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if filepath.Base(hdr.Name) == "caddy" && hdr.Typeflag == tar.TypeReg {
+			if err := os.MkdirAll(filepath.Dir(defaultCaddyBinPath), 0o755); err != nil {
+				return err
+			}
+			f, err := os.OpenFile(tmpBin, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(f, tr)
+			_ = f.Close()
+			if copyErr != nil {
+				_ = os.Remove(tmpBin)
+				return copyErr
+			}
+			if err := os.Rename(tmpBin, defaultCaddyBinPath); err != nil {
+				_ = os.Remove(tmpBin)
+				return err
+			}
+			extracted = true
+			break
+		}
+	}
+	if !extracted {
+		return fmt.Errorf("Caddy 压缩包内未找到可执行文件")
+	}
+	return nil
+}
+
+func ensureCaddyService() error {
+	if _, err := os.Stat("/run/systemd/system"); err != nil {
+		return nil // non-systemd container environment
+	}
+	bin, err := findCaddyBin()
+	if err != nil {
+		return err
+	}
+	_ = os.MkdirAll("/etc/caddy", 0o755)
+	_ = os.MkdirAll("/var/lib/caddy", 0o755)
+	if _, err := os.Stat(defaultCaddyfilePath); os.IsNotExist(err) {
+		_ = os.WriteFile(defaultCaddyfilePath, []byte("{\n    http_port 81\n    https_port 444\n}\n"), 0o644)
+	}
+	unit := fmt.Sprintf(`[Unit]
+Description=VPSOSO Box Native Caddy Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=root
+Environment=XDG_DATA_HOME=/var/lib/caddy
+Environment=XDG_CONFIG_HOME=/var/lib/caddy
+ExecStart=%s run --environ --config %s
+ExecReload=%s reload --config %s --force
+TimeoutStopSec=5s
+LimitNOFILE=1048576
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+`, bin, defaultCaddyfilePath, bin, defaultCaddyfilePath)
+
+	if err := os.WriteFile(defaultCaddyUnitPath, []byte(unit), 0o644); err != nil {
+		return err
+	}
+	_ = exec.Command("systemctl", "daemon-reload").Run()
+	_ = exec.Command("systemctl", "enable", "caddy").Run()
+	return nil
+}
+
+func ensureDecoySite(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	idx := filepath.Join(dir, "index.html")
+	if _, err := os.Stat(idx); os.IsNotExist(err) {
+		return os.WriteFile(idx, []byte(DefaultDecoyHTML), 0o644)
+	}
+	return nil
+}
+
+// Apply atomically writes nginx.conf and Caddyfile, validates both, rolls back
+// on any error, and hot-reloads native nginx + caddy.
+func (m *Manager) Apply(req ApplyRequest) (*StatusReport, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	req = normalizeRequest(req)
+	nginxCfg, err := RenderNginxConfig(req)
+	if err != nil {
+		m.lastErr = err.Error()
+		return nil, err
+	}
+	caddyCfg, err := RenderCaddyfile(req)
+	if err != nil {
+		m.lastErr = err.Error()
+		return nil, err
+	}
+
+	if err := ensureDecoySite(req.DecoyDir); err != nil {
+		m.lastErr = err.Error()
+		return nil, fmt.Errorf("初始化伪装站目录失败: %w", err)
+	}
+
+	// Backup existing configs for automatic rollback
+	oldNginx, hadNginx := readFileBytes(m.nginxConfPath)
+	oldCaddy, hadCaddy := readFileBytes(m.caddyfilePath)
+
+	rollback := func() {
+		if hadNginx {
+			_ = os.WriteFile(m.nginxConfPath, oldNginx, 0o644)
+		}
+		if hadCaddy {
+			_ = os.WriteFile(m.caddyfilePath, oldCaddy, 0o644)
+		}
+	}
+
+	if err := os.MkdirAll(filepath.Dir(m.nginxConfPath), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(m.caddyfilePath), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(m.nginxConfPath, []byte(nginxCfg), 0o644); err != nil {
+		return nil, fmt.Errorf("写入 nginx.conf 失败: %w", err)
+	}
+	if err := os.WriteFile(m.caddyfilePath, []byte(caddyCfg), 0o644); err != nil {
+		rollback()
+		return nil, fmt.Errorf("写入 Caddyfile 失败: %w", err)
+	}
+
+	// Validate nginx -t
+	if nginxBin, err := exec.LookPath("nginx"); err == nil {
+		cmd := exec.Command(nginxBin, "-t", "-c", m.nginxConfPath)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			rollback()
+			msg := fmt.Sprintf("nginx -t 校验失败，已自动回滚: %s", strings.TrimSpace(string(out)))
+			m.lastErr = msg
+			return nil, fmt.Errorf("%s", msg)
+		}
+	}
+
+	// Validate caddy validate
+	if caddyBin, err := findCaddyBin(); err == nil {
+		cmd := exec.Command(caddyBin, "validate", "--config", m.caddyfilePath, "--adapter", "caddyfile")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			rollback()
+			msg := fmt.Sprintf("caddy validate 校验失败，已自动回滚: %s", strings.TrimSpace(string(out)))
+			m.lastErr = msg
+			return nil, fmt.Errorf("%s", msg)
+		}
+	}
+
+	// Reload or start services when running under systemd
+	if _, err := os.Stat("/run/systemd/system"); err == nil {
+		_ = reloadOrStartService("nginx")
+		_ = reloadOrStartService("caddy")
+	}
+
+	reqCopy := req
+	m.lastReq = &reqCopy
+	m.lastErr = ""
+	m.saveState(req)
+	return m.statusLocked(false), nil
+}
+
+func reloadOrStartService(svc string) error {
+	if exec.Command("systemctl", "is-active", "--quiet", svc).Run() == nil {
+		if err := exec.Command("systemctl", "reload", svc).Run(); err == nil {
+			return nil
+		}
+		return exec.Command("systemctl", "restart", svc).Run()
+	}
+	_ = exec.Command("systemctl", "enable", svc).Run()
+	return exec.Command("systemctl", "start", svc).Run()
+}
+
+// Control starts, stops, restarts, or reloads nginx / caddy / all.
+func (m *Manager) Control(req ControlRequest) (*StatusReport, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var svcs []string
+	switch req.Service {
+	case "nginx":
+		svcs = []string{"nginx"}
+	case "caddy":
+		svcs = []string{"caddy"}
+	case "all", "":
+		svcs = []string{"nginx", "caddy"}
+	default:
+		return nil, fmt.Errorf("未知服务: %s", req.Service)
+	}
+
+	switch req.Action {
+	case "start", "stop", "restart", "reload":
+	default:
+		return nil, fmt.Errorf("未知操作: %s", req.Action)
+	}
+
+	for _, s := range svcs {
+		if out, err := exec.Command("systemctl", req.Action, s).CombinedOutput(); err != nil {
+			m.lastErr = fmt.Sprintf("%s %s 失败: %s", s, req.Action, strings.TrimSpace(string(out)))
+			return nil, fmt.Errorf("%s", m.lastErr)
+		}
+	}
+	m.lastErr = ""
+	return m.statusLocked(false), nil
+}
+
+// Status returns current native Nginx + Caddy status and optional logs.
+func (m *Manager) Status(includeLogs bool) *StatusReport {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.statusLocked(includeLogs)
+}
+
+func (m *Manager) statusLocked(includeLogs bool) *StatusReport {
+	r := &StatusReport{
+		LastError: m.lastErr,
+	}
+	if m.lastReq != nil {
+		r.RouteCount = len(m.lastReq.Routes)
+	}
+	if nginxBin, err := exec.LookPath("nginx"); err == nil {
+		r.NginxInstalled = true
+		if out, err := exec.Command(nginxBin, "-v").CombinedOutput(); err == nil {
+			r.NginxVersion = strings.TrimSpace(string(out))
+		}
+		if out, err := exec.Command(nginxBin, "-V").CombinedOutput(); err == nil {
+			s := string(out)
+			r.HasStreamPreread = strings.Contains(s, "stream_ssl_preread")
+		}
+		r.NginxRunning = exec.Command("systemctl", "is-active", "--quiet", "nginx").Run() == nil
+	}
+	if caddyBin, err := findCaddyBin(); err == nil {
+		r.CaddyInstalled = true
+		if out, err := exec.Command(caddyBin, "version").CombinedOutput(); err == nil {
+			r.CaddyVersion = strings.TrimSpace(string(out))
+		}
+		r.CaddyRunning = exec.Command("systemctl", "is-active", "--quiet", "caddy").Run() == nil
+	}
+	if _, err := os.Stat("/var/www/vpsoso-decoy/index.html"); err == nil {
+		r.DecoyReady = true
+	}
+	if b, ok := readFileBytes(m.nginxConfPath); ok {
+		r.NginxConfig = string(b)
+	}
+	if b, ok := readFileBytes(m.caddyfilePath); ok {
+		r.CaddyConfig = string(b)
+	}
+	if includeLogs {
+		var lb strings.Builder
+		if out, err := exec.Command("journalctl", "-u", "caddy", "-n", "25", "--no-pager").CombinedOutput(); err == nil {
+			lb.WriteString("=== Caddy Logs ===\n")
+			lb.Write(out)
+		}
+		if out, err := exec.Command("journalctl", "-u", "nginx", "-n", "20", "--no-pager").CombinedOutput(); err == nil {
+			lb.WriteString("\n=== Nginx Logs ===\n")
+			lb.Write(out)
+		}
+		r.Logs = lb.String()
+	}
+	return r
+}
+
+func readFileBytes(path string) ([]byte, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	return b, true
+}

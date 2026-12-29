@@ -1,0 +1,606 @@
+package handler
+
+import (
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"go-backend/internal/http/response"
+	"go-backend/internal/store/model"
+)
+
+const (
+	gatewayInstallTimeout = 5 * time.Minute
+	gatewayCommandTimeout = 30 * time.Second
+	neighborScanTimeout   = 35 * time.Second
+)
+
+var (
+	gatewayApplyLocks  sync.Map
+	gatewayDomainRegex = regexp.MustCompile(`^(\*\.)?[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$`)
+)
+
+func lockGatewayApply(nodeID int64) func() {
+	v, _ := gatewayApplyLocks.LoadOrStore(nodeID, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+type gatewayRoutePayload struct {
+	Domain        string `json:"domain"`
+	Mode          string `json:"mode"`
+	BackendPort   int    `json:"backendPort"`
+	UseCFHeaders  bool   `json:"useCfHeaders,omitempty"`
+	DecoyTemplate string `json:"decoyTemplate,omitempty"`
+	Remark        string `json:"remark,omitempty"`
+}
+
+type gatewayApplyPayload struct {
+	ACMEEmail     string                `json:"acmeEmail,omitempty"`
+	HTTPPort      int                   `json:"httpPort"`
+	HTTPSPort     int                   `json:"httpsPort"`
+	BlackholePort int                   `json:"blackholePort"`
+	Routes        []gatewayRoutePayload `json:"routes"`
+}
+
+type gatewayRouteView struct {
+	ID            int64  `json:"id"`
+	NodeID        int64  `json:"nodeId"`
+	NodeName      string `json:"nodeName"`
+	InboundID     int64  `json:"inboundId"`
+	Domain        string `json:"domain"`
+	Mode          string `json:"mode"`
+	BackendPort   int    `json:"backendPort"`
+	UseCFHeaders  bool   `json:"useCfHeaders"`
+	DecoyTemplate string `json:"decoyTemplate"`
+	Remark        string `json:"remark"`
+	Enabled       bool   `json:"enabled"`
+	UpdatedTime   int64  `json:"updatedTime"`
+}
+
+type gatewaySettingsView struct {
+	NodeID        int64  `json:"nodeId"`
+	ACMEEmail     string `json:"acmeEmail"`
+	HTTPPort      int    `json:"httpPort"`
+	HTTPSPort     int    `json:"httpsPort"`
+	BlackholePort int    `json:"blackholePort"`
+	Status        string `json:"status"`
+	NginxVersion  string `json:"nginxVersion"`
+	CaddyVersion  string `json:"caddyVersion"`
+	LastError     string `json:"lastError"`
+	UpdatedTime   int64  `json:"updatedTime"`
+}
+
+func defaultGatewaySettings(nodeID int64) model.NodeGateway {
+	return model.NodeGateway{
+		NodeID:        nodeID,
+		HTTPPort:      81,
+		HTTPSPort:     444,
+		BlackholePort: 59999,
+		Status:        "uninstalled",
+	}
+}
+
+func (h *Handler) ensureGatewaySettings(nodeID int64) (model.NodeGateway, error) {
+	g, err := h.repo.GetNodeGateway(nodeID)
+	if err != nil {
+		return model.NodeGateway{}, err
+	}
+	if g == nil {
+		return defaultGatewaySettings(nodeID), nil
+	}
+	if g.HTTPPort <= 0 {
+		g.HTTPPort = 81
+	}
+	if g.HTTPSPort <= 0 {
+		g.HTTPSPort = 444
+	}
+	if g.BlackholePort <= 0 {
+		g.BlackholePort = 59999
+	}
+	return *g, nil
+}
+
+func (h *Handler) applyNodeGateway(nodeID int64) (interface{}, error) {
+	unlock := lockGatewayApply(nodeID)
+	defer unlock()
+
+	settings, err := h.ensureGatewaySettings(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := h.repo.ListGatewayRoutes(nodeID)
+	if err != nil {
+		return nil, err
+	}
+
+	routes := make([]gatewayRoutePayload, 0, len(rows))
+	for _, r := range rows {
+		if r.Enabled != 1 {
+			continue
+		}
+		routes = append(routes, gatewayRoutePayload{
+			Domain:        r.Domain,
+			Mode:          r.Mode,
+			BackendPort:   r.BackendPort,
+			UseCFHeaders:  r.UseCFHeaders == 1,
+			DecoyTemplate: r.DecoyTemplate,
+			Remark:        r.Remark,
+		})
+	}
+
+	payload := gatewayApplyPayload{
+		ACMEEmail:     settings.ACMEEmail,
+		HTTPPort:      settings.HTTPPort,
+		HTTPSPort:     settings.HTTPSPort,
+		BlackholePort: settings.BlackholePort,
+		Routes:        routes,
+	}
+
+	res, err := h.wsServer.SendCommand(nodeID, "GatewayApply", payload, gatewayCommandTimeout)
+	now := time.Now().UnixMilli()
+	if err != nil {
+		settings.LastError = err.Error()
+		settings.UpdatedTime = now
+		_ = h.repo.SaveNodeGateway(&settings)
+		return nil, err
+	}
+	settings.LastError = ""
+	settings.Status = "running"
+	settings.UpdatedTime = now
+	_ = h.repo.SaveNodeGateway(&settings)
+	return res.Data, nil
+}
+
+// syncInboundGatewayRoute keeps the node's 443 Gateway route in sync with a
+// Reality (or TLS) inbound that has Reuse443 enabled.
+func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reuse443 bool, realityMode, sni string, backendPort int, inboundName string) string {
+	existing, err := h.repo.GetGatewayRouteByInbound(inboundID)
+	if err != nil {
+		return "查询 443 网关路由失败: " + err.Error()
+	}
+
+	if !reuse443 {
+		if existing != nil {
+			_ = h.repo.DeleteGatewayRoute(existing.ID)
+			if _, err := h.applyNodeGateway(nodeID); err != nil {
+				return "已移除 443 路由但同步网关失败: " + err.Error()
+			}
+		}
+		return ""
+	}
+
+	domain := strings.ToLower(strings.TrimSpace(sni))
+	if domain == "" {
+		return "未填写 SNI 伪装域名，无法写入 443 网关"
+	}
+	gwMode := model.GatewayModeRealityNeighbor
+	if realityMode == "self" {
+		gwMode = model.GatewayModeRealitySelf
+	}
+
+	// Check conflict with another route on the same node
+	if conflict, _ := h.repo.GetGatewayRouteByNodeDomain(nodeID, domain); conflict != nil && conflict.InboundID != inboundID {
+		return fmt.Sprintf("域名 %s 已被该服务器的另一条 443 路由占用", domain)
+	}
+
+	now := time.Now().UnixMilli()
+	row := model.GatewayRoute{
+		NodeID:        nodeID,
+		InboundID:     inboundID,
+		Domain:        domain,
+		Mode:          gwMode,
+		BackendPort:   backendPort,
+		DecoyTemplate: "ai_hub",
+		Remark:        "节点联动: " + inboundName,
+		Enabled:       boolToInt(enabled),
+		CreatedTime:   now,
+		UpdatedTime:   now,
+	}
+	if existing != nil {
+		row.ID = existing.ID
+		row.CreatedTime = existing.CreatedTime
+		if existing.DecoyTemplate != "" {
+			row.DecoyTemplate = existing.DecoyTemplate
+		}
+	}
+	if err := h.repo.SaveGatewayRoute(&row); err != nil {
+		return "保存 443 网关路由失败: " + err.Error()
+	}
+	if _, err := h.applyNodeGateway(nodeID); err != nil {
+		return "443 网关规则已保存，但下发到服务器失败（请确认已安装原生 443 网关）: " + err.Error()
+	}
+	return ""
+}
+
+func (h *Handler) cleanupInboundGatewayRoute(nodeID, inboundID int64) {
+	existing, _ := h.repo.GetGatewayRouteByInbound(inboundID)
+	if existing == nil {
+		return
+	}
+	_ = h.repo.DeleteGatewayRoute(existing.ID)
+	_, _ = h.applyNodeGateway(nodeID)
+}
+
+func (h *Handler) gatewayStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	var req struct {
+		NodeID      int64 `json:"nodeId"`
+		IncludeLogs bool  `json:"includeLogs"`
+	}
+	if err := decodeJSON(r.Body, &req); err != nil || req.NodeID <= 0 {
+		response.WriteJSON(w, response.ErrDefault("请选择有效的服务器"))
+		return
+	}
+	node, err := h.repo.GetNodeByID(req.NodeID)
+	if err != nil || node == nil {
+		response.WriteJSON(w, response.ErrDefault("服务器不存在"))
+		return
+	}
+	settings, err := h.ensureGatewaySettings(req.NodeID)
+	if err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+
+	var agentStatus interface{}
+	online := node.Status == 1
+	if online {
+		res, cmdErr := h.wsServer.SendCommand(req.NodeID, "GatewayStatus", map[string]interface{}{
+			"includeLogs": req.IncludeLogs,
+		}, gatewayCommandTimeout)
+		if cmdErr == nil {
+			agentStatus = res.Data
+			// Persist detected versions/running status best-effort
+			if m := res.Data; m != nil {
+				if v, ok := m["nginxVersion"].(string); ok {
+					settings.NginxVersion = v
+				}
+				if v, ok := m["caddyVersion"].(string); ok {
+					settings.CaddyVersion = v
+				}
+				ngRun, _ := m["nginxRunning"].(bool)
+				ngInst, _ := m["nginxInstalled"].(bool)
+				if ngRun {
+					settings.Status = "running"
+				} else if ngInst {
+					settings.Status = "stopped"
+				} else {
+					settings.Status = "uninstalled"
+				}
+				settings.UpdatedTime = time.Now().UnixMilli()
+				_ = h.repo.SaveNodeGateway(&settings)
+			}
+		}
+	}
+
+	response.WriteJSON(w, response.OK(map[string]interface{}{
+		"nodeOnline": online,
+		"settings": gatewaySettingsView{
+			NodeID:        settings.NodeID,
+			ACMEEmail:     settings.ACMEEmail,
+			HTTPPort:      settings.HTTPPort,
+			HTTPSPort:     settings.HTTPSPort,
+			BlackholePort: settings.BlackholePort,
+			Status:        settings.Status,
+			NginxVersion:  settings.NginxVersion,
+			CaddyVersion:  settings.CaddyVersion,
+			LastError:     settings.LastError,
+			UpdatedTime:   settings.UpdatedTime,
+		},
+		"agent": agentStatus,
+	}))
+}
+
+func (h *Handler) gatewayInstall(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	var req struct {
+		NodeID int64 `json:"nodeId"`
+	}
+	if err := decodeJSON(r.Body, &req); err != nil || req.NodeID <= 0 {
+		response.WriteJSON(w, response.ErrDefault("请选择有效的服务器"))
+		return
+	}
+	if _, err := h.kernelNodeEligible(req.NodeID); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+
+	unlock := lockGatewayApply(req.NodeID)
+	res, err := h.wsServer.SendCommand(req.NodeID, "GatewayInstall", map[string]interface{}{}, gatewayInstallTimeout)
+	unlock()
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault("安装原生 443 网关失败: "+err.Error()))
+		return
+	}
+
+	// Immediately apply existing routes so Nginx + Caddy start cleanly right after install
+	appliedData, applyErr := h.applyNodeGateway(req.NodeID)
+	if applyErr != nil {
+		response.WriteJSON(w, response.R{
+			Code: 0,
+			Msg:  "原生 Nginx 与 Caddy 已安装，但应用初始配置时出现警告: " + applyErr.Error(),
+			TS:   time.Now().UnixMilli(),
+			Data: res.Data,
+		})
+		return
+	}
+	response.WriteJSON(w, response.OK(appliedData))
+}
+
+func (h *Handler) gatewaySettingsSave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	var req struct {
+		NodeID        int64  `json:"nodeId"`
+		ACMEEmail     string `json:"acmeEmail"`
+		HTTPPort      int    `json:"httpPort"`
+		HTTPSPort     int    `json:"httpsPort"`
+		BlackholePort int    `json:"blackholePort"`
+	}
+	if err := decodeJSON(r.Body, &req); err != nil || req.NodeID <= 0 {
+		response.WriteJSON(w, response.ErrDefault("参数错误"))
+		return
+	}
+	settings, err := h.ensureGatewaySettings(req.NodeID)
+	if err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	settings.ACMEEmail = strings.TrimSpace(req.ACMEEmail)
+	if req.HTTPPort > 0 && req.HTTPPort <= 65535 {
+		settings.HTTPPort = req.HTTPPort
+	}
+	if req.HTTPSPort > 0 && req.HTTPSPort <= 65535 {
+		settings.HTTPSPort = req.HTTPSPort
+	}
+	if req.BlackholePort > 0 && req.BlackholePort <= 65535 {
+		settings.BlackholePort = req.BlackholePort
+	}
+	settings.UpdatedTime = time.Now().UnixMilli()
+	if err := h.repo.SaveNodeGateway(&settings); err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	data, applyErr := h.applyNodeGateway(req.NodeID)
+	if applyErr != nil {
+		response.WriteJSON(w, response.R{Code: 0, Msg: "设置已保存，但下发失败: " + applyErr.Error(), TS: time.Now().UnixMilli()})
+		return
+	}
+	response.WriteJSON(w, response.OK(data))
+}
+
+func (h *Handler) gatewayRouteList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	var req struct {
+		NodeID int64 `json:"nodeId"`
+	}
+	_ = decodeJSON(r.Body, &req)
+	rows, err := h.repo.ListGatewayRoutes(req.NodeID)
+	if err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	nodeNames := make(map[int64]string)
+	out := make([]gatewayRouteView, 0, len(rows))
+	for _, row := range rows {
+		name, ok := nodeNames[row.NodeID]
+		if !ok {
+			if n, err := h.repo.GetNodeByID(row.NodeID); err == nil && n != nil {
+				name = n.Name
+			}
+			nodeNames[row.NodeID] = name
+		}
+		out = append(out, gatewayRouteView{
+			ID:            row.ID,
+			NodeID:        row.NodeID,
+			NodeName:      name,
+			InboundID:     row.InboundID,
+			Domain:        row.Domain,
+			Mode:          row.Mode,
+			BackendPort:   row.BackendPort,
+			UseCFHeaders:  row.UseCFHeaders == 1,
+			DecoyTemplate: row.DecoyTemplate,
+			Remark:        row.Remark,
+			Enabled:       row.Enabled == 1,
+			UpdatedTime:   row.UpdatedTime,
+		})
+	}
+	response.WriteJSON(w, response.OK(out))
+}
+
+func (h *Handler) gatewayRouteSave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	var req struct {
+		ID            int64  `json:"id"`
+		NodeID        int64  `json:"nodeId"`
+		Domain        string `json:"domain"`
+		Mode          string `json:"mode"`
+		BackendPort   int    `json:"backendPort"`
+		UseCFHeaders  bool   `json:"useCfHeaders"`
+		DecoyTemplate string `json:"decoyTemplate"`
+		Remark        string `json:"remark"`
+		Enabled       *bool  `json:"enabled"`
+	}
+	if err := decodeJSON(r.Body, &req); err != nil {
+		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
+		return
+	}
+	req.Domain = strings.ToLower(strings.TrimSpace(req.Domain))
+	if req.NodeID <= 0 || !gatewayDomainRegex.MatchString(req.Domain) {
+		response.WriteJSON(w, response.ErrDefault("请选择服务器并输入合法域名"))
+		return
+	}
+	switch req.Mode {
+	case model.GatewayModeRealitySelf, model.GatewayModeRealityNeighbor, model.GatewayModeCaddyProxy:
+	default:
+		response.WriteJSON(w, response.ErrDefault("无效路由模式"))
+		return
+	}
+	if req.BackendPort < 1 || req.BackendPort > 65535 {
+		response.WriteJSON(w, response.ErrDefault("后端端口需在 1-65535 之间"))
+		return
+	}
+
+	if dup, _ := h.repo.GetGatewayRouteByNodeDomain(req.NodeID, req.Domain); dup != nil && dup.ID != req.ID {
+		response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("域名 %s 在该服务器已存在", req.Domain)))
+		return
+	}
+
+	now := time.Now().UnixMilli()
+	row := model.GatewayRoute{
+		ID:            req.ID,
+		NodeID:        req.NodeID,
+		Domain:        req.Domain,
+		Mode:          req.Mode,
+		BackendPort:   req.BackendPort,
+		UseCFHeaders:  boolToInt(req.UseCFHeaders),
+		DecoyTemplate: firstNonEmpty(strings.TrimSpace(req.DecoyTemplate), "ai_hub"),
+		Remark:        strings.TrimSpace(req.Remark),
+		Enabled:       1,
+		CreatedTime:   now,
+		UpdatedTime:   now,
+	}
+	if req.ID > 0 {
+		existing, err := h.repo.GetGatewayRoute(req.ID)
+		if err != nil || existing == nil {
+			response.WriteJSON(w, response.ErrDefault("路由不存在"))
+			return
+		}
+		row.CreatedTime = existing.CreatedTime
+		row.InboundID = existing.InboundID
+		row.Enabled = existing.Enabled
+	}
+	if req.Enabled != nil {
+		row.Enabled = boolToInt(*req.Enabled)
+	}
+	if err := h.repo.SaveGatewayRoute(&row); err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	if _, err := h.applyNodeGateway(row.NodeID); err != nil {
+		response.WriteJSON(w, response.R{
+			Code: 0,
+			Msg:  "路由已保存，但下发到服务器失败: " + err.Error(),
+			TS:   now,
+			Data: map[string]interface{}{"id": row.ID},
+		})
+		return
+	}
+	response.WriteJSON(w, response.OK(map[string]interface{}{"id": row.ID}))
+}
+
+func (h *Handler) gatewayRouteDelete(w http.ResponseWriter, r *http.Request) {
+	id := idFromBody(r, w)
+	if id <= 0 {
+		return
+	}
+	row, err := h.repo.GetGatewayRoute(id)
+	if err != nil || row == nil {
+		response.WriteJSON(w, response.ErrDefault("路由不存在"))
+		return
+	}
+	if err := h.repo.DeleteGatewayRoute(id); err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	if _, err := h.applyNodeGateway(row.NodeID); err != nil {
+		response.WriteJSON(w, response.R{Code: 0, Msg: "已删除，但同步网关失败: " + err.Error(), TS: time.Now().UnixMilli()})
+		return
+	}
+	response.WriteJSON(w, response.OKEmpty())
+}
+
+func (h *Handler) gatewayControl(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	var req struct {
+		NodeID  int64  `json:"nodeId"`
+		Service string `json:"service"` // nginx | caddy | all
+		Action  string `json:"action"`  // start | stop | restart | reload
+	}
+	if err := decodeJSON(r.Body, &req); err != nil || req.NodeID <= 0 {
+		response.WriteJSON(w, response.ErrDefault("参数错误"))
+		return
+	}
+	res, err := h.wsServer.SendCommand(req.NodeID, "GatewayControl", map[string]interface{}{
+		"service": req.Service,
+		"action":  req.Action,
+	}, gatewayCommandTimeout)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault("网关控制失败: "+err.Error()))
+		return
+	}
+	response.WriteJSON(w, response.OK(res.Data))
+}
+
+func (h *Handler) gatewayApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	var req struct {
+		NodeID int64 `json:"nodeId"`
+	}
+	if err := decodeJSON(r.Body, &req); err != nil || req.NodeID <= 0 {
+		response.WriteJSON(w, response.ErrDefault("请选择有效的服务器"))
+		return
+	}
+	data, err := h.applyNodeGateway(req.NodeID)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault("同步 443 网关失败: "+err.Error()))
+		return
+	}
+	response.WriteJSON(w, response.OK(data))
+}
+
+func (h *Handler) gatewayScanNeighbors(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	var req struct {
+		NodeID      int64    `json:"nodeId"`
+		Targets     []string `json:"targets"`
+		Port        int      `json:"port"`
+		Concurrency int      `json:"concurrency"`
+		TimeoutMs   int      `json:"timeoutMs"`
+		TopN        int      `json:"topN"`
+	}
+	if err := decodeJSON(r.Body, &req); err != nil || req.NodeID <= 0 {
+		response.WriteJSON(w, response.ErrDefault("请选择要扫描邻居的服务器"))
+		return
+	}
+	res, err := h.wsServer.SendCommand(req.NodeID, "RealityScanNeighbors", map[string]interface{}{
+		"targets":     req.Targets,
+		"port":        req.Port,
+		"concurrency": req.Concurrency,
+		"timeoutMs":   req.TimeoutMs,
+		"topN":        req.TopN,
+	}, neighborScanTimeout)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault("邻居域名扫描失败: "+err.Error()))
+		return
+	}
+	response.WriteJSON(w, response.OK(res.Data))
+}

@@ -1,0 +1,52 @@
+package gateway
+
+// Route describes one domain entry managed by the native 443 Gateway
+// (Nginx L4 SNI multiplexer on TCP:443 + Caddy HTTPS terminator on 127.0.0.1:444).
+type Route struct {
+	Domain        string `json:"domain"`
+	Mode          string `json:"mode"` // "reality_self" | "reality_neighbor" | "caddy_proxy"
+	BackendPort   int    `json:"backendPort"`
+	UseCFHeaders  bool   `json:"useCfHeaders,omitempty"`
+	DecoyTemplate string `json:"decoyTemplate,omitempty"` // "ai_hub" | "minimal"
+	Remark        string `json:"remark,omitempty"`
+}
+
+const (
+	ModeRealitySelf     = "reality_self"
+	ModeRealityNeighbor = "reality_neighbor"
+	ModeCaddyProxy      = "caddy_proxy"
+)
+
+// ApplyRequest is pushed by the Master over WebSocket ("GatewayApply") to
+// atomically render, validate, and reload native Nginx + Caddy on the node.
+type ApplyRequest struct {
+	ACMEEmail     string  `json:"acmeEmail,omitempty"`
+	HTTPPort      int     `json:"httpPort,omitempty"`      // Caddy ACME HTTP port (default 81)
+	HTTPSPort     int     `json:"httpsPort,omitempty"`     // Caddy HTTPS port (default 444)
+	BlackholePort int     `json:"blackholePort,omitempty"` // Unknown SNI blackhole (default 59999)
+	DecoyDir      string  `json:"decoyDir,omitempty"`      // Static decoy root (default /var/www/vpsoso-decoy)
+	Routes        []Route `json:"routes"`
+}
+
+// ControlRequest controls native nginx / caddy services on the node.
+type ControlRequest struct {
+	Service string `json:"service"` // "nginx" | "caddy" | "all"
+	Action  string `json:"action"`  // "start" | "stop" | "restart" | "reload"
+}
+
+// StatusReport reports native 443 Gateway health and configuration state.
+type StatusReport struct {
+	NginxInstalled   bool   `json:"nginxInstalled"`
+	NginxRunning     bool   `json:"nginxRunning"`
+	NginxVersion     string `json:"nginxVersion"`
+	HasStreamPreread bool   `json:"hasStreamPreread"`
+	CaddyInstalled   bool   `json:"caddyInstalled"`
+	CaddyRunning     bool   `json:"caddyRunning"`
+	CaddyVersion     string `json:"caddyVersion"`
+	DecoyReady       bool   `json:"decoyReady"`
+	RouteCount       int    `json:"routeCount"`
+	LastError        string `json:"lastError,omitempty"`
+	NginxConfig      string `json:"nginxConfig,omitempty"`
+	CaddyConfig      string `json:"caddyConfig,omitempty"`
+	Logs             string `json:"logs,omitempty"`
+}

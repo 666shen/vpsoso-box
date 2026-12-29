@@ -1,0 +1,130 @@
+#!/bin/bash
+# ==============================================================================
+# VPSOSO Box — 一键安装与管理脚本 (by 6神 · https://vpsoso.com)
+# 官网与实时库存监控: https://vpsoso.com  |  TG 频道: https://telegram.me/vps_soso
+# ==============================================================================
+set -e
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
+CYAN='\033[0;36m'
+NC='\033[0m'
+
+INSTALL_DIR="/opt/vpsoso-box"
+COMPOSE_FILE="${INSTALL_DIR}/docker-compose.yml"
+BACKEND_PORT="${VPSOSO_BACKEND_PORT:-6365}"
+FRONTEND_PORT="${VPSOSO_FRONTEND_PORT:-6366}"
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo -e "${RED}❌ 请使用 root 用户或 sudo 运行本脚本！${NC}"
+    exit 1
+fi
+
+banner() {
+    clear
+    echo -e "${GREEN}============================================================${NC}"
+    echo -e "${GREEN}          VPSOSO Box 一键部署与管理脚本 (by 6神)            ${NC}"
+    echo -e "${CYAN}   443 全协议复用 · Xray/sing-box 多核 · 中转与订阅中控    ${NC}"
+    echo -e "${CYAN}   官网: https://vpsoso.com  |  家宽: https://isp.vpsoso.com ${NC}"
+    echo -e "${GREEN}============================================================${NC}"
+}
+
+ensure_docker() {
+    if ! command -v docker >/dev/null 2>&1; then
+        echo -e "${YELLOW}检测到未安装 Docker，正在自动安装...${NC}"
+        curl -fsSL https://get.docker.com | bash
+        systemctl enable --now docker >/dev/null 2>&1 || true
+    fi
+}
+
+install_panel() {
+    ensure_docker
+    mkdir -p "${INSTALL_DIR}/data"
+
+    if [ ! -f "${INSTALL_DIR}/.env" ]; then
+        local jwt_secret
+        jwt_secret=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+        cat <<EOF >"${INSTALL_DIR}/.env"
+JWT_SECRET=${jwt_secret}
+FRONTEND_PORT=${FRONTEND_PORT}
+BACKEND_PORT=${BACKEND_PORT}
+EOF
+    fi
+
+    cat <<'EOF' >"${COMPOSE_FILE}"
+services:
+  backend:
+    image: ghcr.io/666shen/vpsoso-box-backend:latest
+    container_name: vpsoso-box-backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - SERVER_ADDR=:6365
+      - DB_PATH=/app/data/vpsoso-box.db
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-6365}:6365"
+
+  frontend:
+    image: ghcr.io/666shen/vpsoso-box-frontend:latest
+    container_name: vpsoso-box-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${FRONTEND_PORT:-6366}:80"
+EOF
+
+    echo -e "${YELLOW}正在拉取并启动 VPSOSO Box 主控面板...${NC}"
+    cd "${INSTALL_DIR}" && docker compose pull && docker compose up -d
+    local pub_ip
+    pub_ip=$(curl -fsSL --max-time 4 https://api.ipify.org 2>/dev/null || echo "服务器IP")
+    echo -e "${GREEN}✅ VPSOSO Box 安装完成！${NC}"
+    echo -e "${CYAN}访问地址: http://${pub_ip}:${FRONTEND_PORT}${NC}"
+    echo -e "${YELLOW}默认账号: admin_user  默认密码: admin_user（请立即修改）${NC}"
+    echo -e "${CYAN}提示：可在「443 网关」页为本机部署原生 Nginx+Caddy 443 复用网关。${NC}"
+}
+
+uninstall_panel() {
+    read -p "确认卸载 VPSOSO Box 主控面板? (y/n): " confirm
+    if [[ "$confirm" == "y" ]]; then
+        if [ -d "${INSTALL_DIR}" ]; then
+            cd "${INSTALL_DIR}" && docker compose down 2>/dev/null || true
+            read -p "是否同时删除所有数据库和配置数据 (${INSTALL_DIR}/data)? (y/n): " del_data
+            if [[ "$del_data" == "y" ]]; then
+                rm -rf "${INSTALL_DIR}"
+            fi
+        fi
+        echo -e "${GREEN}✅ 已卸载。${NC}"
+    fi
+}
+
+while true; do
+    banner
+    echo "  1. 安装 / 更新 VPSOSO Box 主控面板"
+    echo "  2. 查看主控运行状态与日志"
+    echo "  3. 重启主控面板"
+    echo "  4. 卸载主控面板"
+    echo "  0. 退出"
+    echo -e "${GREEN}============================================================${NC}"
+    read -p "请选择 [0-4]: " opt
+    case "$opt" in
+    1) install_panel; read -p "按回车继续..." ;;
+    2)
+        docker ps -a --filter "name=vpsoso-box"
+        docker logs --tail 25 vpsoso-box-backend 2>&1 || true
+        read -p "按回车继续..."
+        ;;
+    3)
+        [ -d "${INSTALL_DIR}" ] && (cd "${INSTALL_DIR}" && docker compose restart)
+        echo -e "${GREEN}已重启。${NC}"
+        read -p "按回车继续..."
+        ;;
+    4) uninstall_panel; read -p "按回车继续..." ;;
+    0) exit 0 ;;
+    *) echo -e "${RED}无效输入${NC}"; sleep 1 ;;
+    esac
+done
