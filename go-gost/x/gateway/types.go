@@ -36,16 +36,16 @@ type ControlRequest struct {
 
 // StatusReport reports native 443 Gateway health and configuration state.
 type StatusReport struct {
-	NginxInstalled   bool   `json:"nginxInstalled"`
-	NginxRunning     bool   `json:"nginxRunning"`
-	NginxVersion     string `json:"nginxVersion"`
-	HasStreamPreread bool   `json:"hasStreamPreread"`
-	CaddyInstalled   bool   `json:"caddyInstalled"`
-	CaddyRunning     bool   `json:"caddyRunning"`
-	CaddyVersion     string `json:"caddyVersion"`
-	DecoyReady       bool   `json:"decoyReady"`
-	RouteCount       int    `json:"routeCount"`
-	LastError        string `json:"lastError,omitempty"`
+	NginxInstalled   bool       `json:"nginxInstalled"`
+	NginxRunning     bool       `json:"nginxRunning"`
+	NginxVersion     string     `json:"nginxVersion"`
+	HasStreamPreread bool       `json:"hasStreamPreread"`
+	CaddyInstalled   bool       `json:"caddyInstalled"`
+	CaddyRunning     bool       `json:"caddyRunning"`
+	CaddyVersion     string     `json:"caddyVersion"`
+	DecoyReady       bool       `json:"decoyReady"`
+	RouteCount       int        `json:"routeCount"`
+	LastError        string     `json:"lastError,omitempty"`
 	NginxConfig      string     `json:"nginxConfig,omitempty"`
 	CaddyConfig      string     `json:"caddyConfig,omitempty"`
 	Logs             string     `json:"logs,omitempty"`

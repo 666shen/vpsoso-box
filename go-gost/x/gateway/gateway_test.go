@@ -91,6 +91,10 @@ func TestManagerApplyWritesDecoyAndConfigs(t *testing.T) {
 	decoyDir := filepath.Join(tmp, "decoy")
 
 	m := NewManager(filepath.Join(tmp, "state"), ngPath, cadPath)
+	m.validateNginx = func(string) error { return nil }
+	m.validateCaddy = func(string) error { return nil }
+	m.reloadServices = func() {}
+
 	rep, err := m.Apply(ApplyRequest{
 		DecoyDir: decoyDir,
 		Routes: []Route{
@@ -111,6 +115,41 @@ func TestManagerApplyWritesDecoyAndConfigs(t *testing.T) {
 	}
 	if _, err := os.Stat(cadPath); err != nil {
 		t.Errorf("Caddyfile not written: %v", err)
+	}
+}
+
+func TestManagerApplyRollsBackOnValidationFailure(t *testing.T) {
+	tmp := t.TempDir()
+	ngPath := filepath.Join(tmp, "nginx.conf")
+	cadPath := filepath.Join(tmp, "Caddyfile")
+	decoyDir := filepath.Join(tmp, "decoy")
+
+	const origNginx = "# previous valid nginx"
+	const origCaddy = "# previous valid caddy"
+	if err := os.WriteFile(ngPath, []byte(origNginx), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cadPath, []byte(origCaddy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(filepath.Join(tmp, "state"), ngPath, cadPath)
+	m.validateNginx = func(string) error { return os.ErrInvalid }
+	m.validateCaddy = func(string) error { return nil }
+	m.reloadServices = func() {}
+
+	if _, err := m.Apply(ApplyRequest{
+		DecoyDir: decoyDir,
+		Routes: []Route{
+			{Domain: "self.example.com", Mode: ModeRealitySelf, BackendPort: 18443},
+		},
+	}); err == nil {
+		t.Fatalf("expected Apply to fail on validation error")
+	}
+	gotNg, _ := os.ReadFile(ngPath)
+	gotCad, _ := os.ReadFile(cadPath)
+	if string(gotNg) != origNginx || string(gotCad) != origCaddy {
+		t.Fatalf("rollback failed: nginx=%q caddy=%q", string(gotNg), string(gotCad))
 	}
 }
 

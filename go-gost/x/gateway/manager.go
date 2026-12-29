@@ -29,12 +29,15 @@ const (
 
 // Manager controls the native Nginx + Caddy 443 Gateway on the host.
 type Manager struct {
-	mu            sync.Mutex
-	baseDir       string
-	nginxConfPath string
-	caddyfilePath string
-	lastErr       string
-	lastReq       *ApplyRequest
+	mu             sync.Mutex
+	baseDir        string
+	nginxConfPath  string
+	caddyfilePath  string
+	lastErr        string
+	lastReq        *ApplyRequest
+	validateNginx  func(confPath string) error
+	validateCaddy  func(confPath string) error
+	reloadServices func()
 }
 
 var (
@@ -87,10 +90,10 @@ func (m *Manager) Install(ctx context.Context) (*StatusReport, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if _, err := exec.LookPath("nginx"); err != nil {
+	if !nginxHasStreamPreread() {
 		if err := installNativeNginx(ctx); err != nil {
 			m.lastErr = err.Error()
-			return nil, fmt.Errorf("安装原生 Nginx 失败: %w", err)
+			return nil, fmt.Errorf("安装原生 Nginx (含 stream 模块) 失败: %w", err)
 		}
 	}
 
@@ -341,7 +344,14 @@ func (m *Manager) Apply(req ApplyRequest) (*StatusReport, error) {
 	}
 
 	// Validate nginx -t
-	if nginxBin, err := exec.LookPath("nginx"); err == nil {
+	if m.validateNginx != nil {
+		if err := m.validateNginx(m.nginxConfPath); err != nil {
+			rollback()
+			msg := fmt.Sprintf("nginx -t 校验失败，已自动回滚: %v", err)
+			m.lastErr = msg
+			return nil, fmt.Errorf("%s", msg)
+		}
+	} else if nginxBin, err := exec.LookPath("nginx"); err == nil {
 		cmd := exec.Command(nginxBin, "-t", "-c", m.nginxConfPath)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			rollback()
@@ -352,7 +362,14 @@ func (m *Manager) Apply(req ApplyRequest) (*StatusReport, error) {
 	}
 
 	// Validate caddy validate
-	if caddyBin, err := findCaddyBin(); err == nil {
+	if m.validateCaddy != nil {
+		if err := m.validateCaddy(m.caddyfilePath); err != nil {
+			rollback()
+			msg := fmt.Sprintf("caddy validate 校验失败，已自动回滚: %v", err)
+			m.lastErr = msg
+			return nil, fmt.Errorf("%s", msg)
+		}
+	} else if caddyBin, err := findCaddyBin(); err == nil {
 		cmd := exec.Command(caddyBin, "validate", "--config", m.caddyfilePath, "--adapter", "caddyfile")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			rollback()
@@ -363,7 +380,9 @@ func (m *Manager) Apply(req ApplyRequest) (*StatusReport, error) {
 	}
 
 	// Reload or start services when running under systemd
-	if _, err := os.Stat("/run/systemd/system"); err == nil {
+	if m.reloadServices != nil {
+		m.reloadServices()
+	} else if _, err := os.Stat("/run/systemd/system"); err == nil {
 		_ = reloadOrStartService("nginx")
 		_ = reloadOrStartService("caddy")
 	}
@@ -474,6 +493,25 @@ func (m *Manager) statusLocked(includeLogs bool) *StatusReport {
 		r.Logs = lb.String()
 	}
 	return r
+}
+
+func nginxHasStreamPreread() bool {
+	nginxBin, err := exec.LookPath("nginx")
+	if err != nil {
+		return false
+	}
+	out, err := exec.Command(nginxBin, "-V").CombinedOutput()
+	if err != nil {
+		return false
+	}
+	if !strings.Contains(string(out), "stream_ssl_preread") {
+		return false
+	}
+	// If stream was built as a dynamic module (--with-stream=dynamic), verify the .so exists.
+	if strings.Contains(string(out), "--with-stream=dynamic") && detectStreamModuleLine() == "" {
+		return false
+	}
+	return true
 }
 
 func readFileBytes(path string) ([]byte, bool) {
