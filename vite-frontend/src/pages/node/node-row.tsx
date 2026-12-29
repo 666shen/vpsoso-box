@@ -1,5 +1,5 @@
 import { Fragment, memo, type ReactNode } from "react";
-import { GripVertical } from "lucide-react";
+import { Activity, GripVertical, Loader2 } from "lucide-react";
 
 import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
@@ -140,7 +140,23 @@ const NodeRowContent = memo(function NodeRowContent({
           不测延迟
         </button>
       ) : probePoints(node.latency).length === 0 ? (
-        <span className="text-[11px] text-default-400">—</span>
+        <button
+          className="inline-flex items-center gap-1 rounded-full border border-border bg-content1 px-2 py-0.5 text-[11px] font-medium text-default-600 transition-colors hover:border-primary/50 hover:bg-primary-50/70 hover:text-primary-800 dark:hover:bg-primary/15 dark:hover:text-primary"
+          disabled={probing}
+          title="点击立即检测该服务器到三网测试点的延迟"
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            void probeNode(node.id);
+          }}
+        >
+          {probing ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <Activity className="h-3 w-3" />
+          )}
+          {probing ? "测速中" : "测延迟"}
+        </button>
       ) : (
         <LatencyCell
           probe={node.latency}

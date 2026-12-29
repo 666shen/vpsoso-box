@@ -157,27 +157,33 @@ func (s *reachProbeStore) replaceRound(results map[int64]reachProbe, all bool, s
 	}
 }
 
-// reachProbeHost returns the address clients use to reach the inbound, or ""
-// when the panel should not probe it. Built inbounds are dialed at their
-// share host, else their node's server IP (as chainEndpoint does); the panel
-// is not on a relay whitelist, so whitelisted ports would always look down.
-// builtNode reports a built inbound's node server IP and whether its node is
-// online with the kernel running.
-func reachProbeHost(row *model.NodeInbound, builtNode func(row *model.NodeInbound) (ip string, live bool)) string {
+// reachProbeEndpoint returns the public host & port clients use to reach the
+// inbound, or ("", 0) when the panel should not probe it. Built inbounds are
+// dialed at their share host and port, else their node's server IP and listen
+// port; 443-reused loopback inbounds (e.g. Reality on 127.0.0.1:8443 behind
+// Nginx SNI on :443) are probed on public port 443.
+func reachProbeEndpoint(row *model.NodeInbound, builtNode func(row *model.NodeInbound) (ip string, live bool)) (string, int) {
 	if row.Protocol == kernel.ProtocolHysteria2 || row.Protocol == kernel.ProtocolTUIC {
-		return ""
+		return "", 0
 	}
 	if isExternalInbound(row) {
-		return row.Listen // imports store the node's address here
+		return row.Listen, row.Port // imports store the node's address here
 	}
-	if row.RelayWhitelist == 1 || isLoopbackListen(row.Listen) {
-		return ""
+	if row.RelayWhitelist == 1 {
+		return "", 0
+	}
+	if isLoopbackListen(row.Listen) && row.Reuse443 != 1 {
+		return "", 0
 	}
 	ip, live := builtNode(row)
 	if !live {
-		return ""
+		return "", 0
 	}
-	return firstNonEmpty(strings.TrimSpace(row.ShareHost), ip)
+	port := row.Port
+	if row.Reuse443 == 1 {
+		port = 443
+	}
+	return firstNonEmpty(strings.TrimSpace(row.ShareHost), ip), port
 }
 
 // reachDial dials an inbound from the panel server; tests replace it.
@@ -288,9 +294,14 @@ func (h *Handler) probeInboundReach(ctx context.Context, ids []int64) (map[int64
 		}
 		return inboundShareAddress(row, node), true
 	}
-	hosts := make(map[int64]string, len(targets))
+	type probeEndpoint struct {
+		host string
+		port int
+	}
+	endpoints := make(map[int64]probeEndpoint, len(targets))
 	for _, row := range targets {
-		hosts[row.ID] = reachProbeHost(&row, builtNode)
+		hHost, hPort := reachProbeEndpoint(&row, builtNode)
+		endpoints[row.ID] = probeEndpoint{host: hHost, port: hPort}
 	}
 
 	results := make(map[int64]reachProbe, len(targets))
@@ -306,9 +317,10 @@ func (h *Handler) probeInboundReach(ctx context.Context, ids []int64) (map[int64
 		go func(row model.NodeInbound) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			p, err := probeInboundAt(ctx, hosts[row.ID], row.Port)
+			ep := endpoints[row.ID]
+			p, err := probeInboundAt(ctx, ep.host, ep.port)
 			if errors.Is(err, errPanelNoRoute) && !isExternalInbound(&row) {
-				p = h.probeInboundFromNode(row.NodeID, hosts[row.ID], row.Port)
+				p = h.probeInboundFromNode(row.NodeID, ep.host, ep.port)
 			}
 			mu.Lock()
 			results[row.ID] = p
@@ -331,7 +343,8 @@ func (h *Handler) probeInboundReach(ctx context.Context, ids []int64) (map[int64
 		byID[row.ID] = row
 	}
 	for _, t := range h.reachProbes.track(byID, results) {
-		addr := net.JoinHostPort(hosts[t.row.ID], strconv.Itoa(t.row.Port))
+		ep := endpoints[t.row.ID]
+		addr := net.JoinHostPort(ep.host, strconv.Itoa(ep.port))
 		key := strconv.FormatInt(t.row.ID, 10)
 		if t.down {
 			from := firstNonEmpty(results[t.row.ID].From, "面板服务器")

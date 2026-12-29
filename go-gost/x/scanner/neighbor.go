@@ -121,26 +121,35 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResponse, error) {
 	}
 
 	sort.Slice(qualified, func(i, j int) bool {
-		if qualified[i].Score != qualified[j].Score {
-			return qualified[i].Score > qualified[j].Score
-		}
 		if qualified[i].LatencyMs != qualified[j].LatencyMs {
 			return qualified[i].LatencyMs < qualified[j].LatencyMs
 		}
 		return qualified[i].Domain < qualified[j].Domain
 	})
-	if len(qualified) > req.TopN {
-		qualified = qualified[:req.TopN]
+	if len(qualified) > 80 {
+		qualified = qualified[:80]
 	}
 
-	// Stage 4: Classify website business types concurrently (title/meta/signatures).
-	annotateWebsiteTypes(ctx, qualified, 25)
+	// Stage 4: Probe HTTP reachability & website business type — strictly drop timeouts & >= 400 errors.
+	healthy := filterAndAnnotateWebsites(ctx, qualified, 25)
+	sort.Slice(healthy, func(i, j int) bool {
+		if healthy[i].Score != healthy[j].Score {
+			return healthy[i].Score > healthy[j].Score
+		}
+		if healthy[i].LatencyMs != healthy[j].LatencyMs {
+			return healthy[i].LatencyMs < healthy[j].LatencyMs
+		}
+		return healthy[i].Domain < healthy[j].Domain
+	})
+	if len(healthy) > req.TopN {
+		healthy = healthy[:req.TopN]
+	}
 
 	return &ScanResponse{
 		Subnet:    subnetLabel,
 		Scanned:   len(addrs),
-		Matched:   len(qualified),
-		Neighbors: qualified,
+		Matched:   len(healthy),
+		Neighbors: healthy,
 	}, nil
 }
 
@@ -316,6 +325,11 @@ func probeTLS13WithSNI(ctx context.Context, dialAddr, sni, ipStr string, timeout
 	if state.Version != tls.VersionTLS13 || len(state.PeerCertificates) == 0 {
 		return NeighborResult{}, false
 	}
+	// Reality strictly requires HTTP/2 (h2) support alongside TLS 1.3 + X25519.
+	alpn := state.NegotiatedProtocol
+	if alpn != "h2" {
+		return NeighborResult{}, false
+	}
 	leaf := state.PeerCertificates[0]
 	now := time.Now()
 	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
@@ -340,11 +354,7 @@ func probeTLS13WithSNI(ctx context.Context, dialAddr, sni, ipStr string, timeout
 		issuer = leaf.Issuer.Organization[0]
 	}
 
-	score := 60
-	alpn := state.NegotiatedProtocol
-	if alpn == "h2" {
-		score += 30
-	}
+	score := 90
 	if latency < 20 {
 		score += 10
 	} else if latency < 60 {
@@ -428,7 +438,7 @@ func scanDirectTargets(ctx context.Context, subnetLabel string, addrs []string, 
 	}
 }
 
-func annotateWebsiteTypes(ctx context.Context, list []NeighborResult, concurrency int) {
+func filterAndAnnotateWebsites(ctx context.Context, list []NeighborResult, concurrency int) []NeighborResult {
 	client := &http.Client{
 		Timeout: 2500 * time.Millisecond,
 		Transport: &http.Transport{
@@ -437,42 +447,57 @@ func annotateWebsiteTypes(ctx context.Context, list []NeighborResult, concurrenc
 		},
 	}
 	sem := make(chan struct{}, concurrency)
-	var wg sync.WaitGroup
+	var (
+		wg  sync.WaitGroup
+		mu  sync.Mutex
+		out = make([]NeighborResult, 0, len(list))
+	)
 	for i := range list {
 		if ctx.Err() != nil {
 			break
 		}
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(idx int) {
+		go func(item NeighborResult) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			list[idx].SiteType = inspectWebsiteType(ctx, client, list[idx].Domain)
-		}(i)
+			siteType, ok := inspectWebsiteType(ctx, client, item.Domain)
+			if !ok {
+				return
+			}
+			item.SiteType = siteType
+			if siteType == "服务器默认页 / 空站" {
+				item.Score -= 10
+			} else if siteType != "API / 接口服务" {
+				item.Score += 5
+			}
+			mu.Lock()
+			out = append(out, item)
+			mu.Unlock()
+		}(list[i])
 	}
 	wg.Wait()
+	return out
 }
 
-func inspectWebsiteType(ctx context.Context, client *http.Client, domain string) string {
+func inspectWebsiteType(ctx context.Context, client *http.Client, domain string) (string, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+domain, nil)
 	if err != nil {
-		return "未知类型"
+		return "", false
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
 	resp, err := client.Do(req)
 	if err != nil {
-		return "无法直连 / 超时"
+		return "", false
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Sprintf("鉴权/禁止访问 (%d)", resp.StatusCode)
-	}
+	// Drop all 4xx/5xx error pages (404, 403, 502, 503, etc.) — only keep healthy 2xx/3xx websites.
 	if resp.StatusCode >= 400 {
-		return fmt.Sprintf("HTTP 状态 (%d)", resp.StatusCode)
+		return "", false
 	}
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
-		return "API / 接口服务"
+		return "API / 接口服务", true
 	}
 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 45*1024))
@@ -491,22 +516,22 @@ func inspectWebsiteType(ctx context.Context, client *http.Client, domain string)
 
 	for _, k := range []string{"design", "studio", "rendering", "architecture", "interior", "创意", "设计", "建筑"} {
 		if strings.Contains(combined, k) {
-			return "设计 / 工作室展示站"
+			return "设计 / 工作室展示站", true
 		}
 	}
 	for _, k := range []string{"blog", "wiki", "docs", "documentation", "笔记", "博客", "个人"} {
 		if strings.Contains(combined, k) {
-			return "博客 / 文档站"
+			return "博客 / 文档站", true
 		}
 	}
 	for _, sig := range []string{"wp-content", "typecho", "hexo", "hugo"} {
 		if strings.Contains(htmlLower, sig) {
-			return "博客 / 文档站"
+			return "博客 / 文档站", true
 		}
 	}
 	for _, sig := range []string{"welcome to nginx", "apache2 ubuntu default page", "iis windows server", "test page"} {
 		if strings.Contains(htmlLower, sig) {
-			return "服务器默认页 / 空站"
+			return "服务器默认页 / 空站", true
 		}
 	}
 	if title != "" {
@@ -514,9 +539,9 @@ func inspectWebsiteType(ctx context.Context, client *http.Client, domain string)
 		if len(runes) > 18 {
 			title = string(runes[:18]) + "…"
 		}
-		return "业务站 (" + title + ")"
+		return "业务站 (" + title + ")", true
 	}
-	return "企业门户 / 业务站"
+	return "企业门户 / 业务站", true
 }
 
 func isJunkNeighborDomain(d string) bool {
@@ -524,6 +549,7 @@ func isJunkNeighborDomain(d string) bool {
 		"local", "internal", "localhost", "arpa",
 		"duckdns.org", "no-ip.org", "no-ip.biz", "ddns.net",
 		"freeddns.org", "dynv6.net", "hopto.org", "zapto.org",
+		"sslip.io", "nip.io", "xip.io",
 	}
 	for _, s := range badDomains {
 		if d == s || strings.HasSuffix(d, "."+s) {

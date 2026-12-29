@@ -83,3 +83,37 @@ func TestProbeInboundReachPanelWithoutIPv6(t *testing.T) {
 		t.Fatalf("failed self-check = %+v", p)
 	}
 }
+
+func TestReachProbeEndpointAllows443ReuseLoopback(t *testing.T) {
+	liveNode := func(row *model.NodeInbound) (string, bool) {
+		return "216.167.113.233", true
+	}
+	// 443-reused Reality inbound listens on 127.0.0.1:8443 but exposes public TCP:443.
+	reused := &model.NodeInbound{
+		KernelID: 1,
+		NodeID:   1,
+		Protocol: "vless",
+		Listen:   "127.0.0.1",
+		Port:     8443,
+		Reuse443: 1,
+		Enabled:  1,
+	}
+	host, port := reachProbeEndpoint(reused, liveNode)
+	if host != "216.167.113.233" || port != 443 {
+		t.Fatalf("expected 443-reused inbound to probe 216.167.113.233:443, got %s:%d", host, port)
+	}
+
+	// Plain internal loopback inbound without Reuse443 must still be skipped.
+	internalOnly := &model.NodeInbound{
+		KernelID: 1,
+		NodeID:   1,
+		Protocol: "vless",
+		Listen:   "127.0.0.1",
+		Port:     8443,
+		Enabled:  1,
+	}
+	host, port = reachProbeEndpoint(internalOnly, liveNode)
+	if host != "" || port != 0 {
+		t.Fatalf("expected loopback inbound without Reuse443 to be skipped, got %s:%d", host, port)
+	}
+}

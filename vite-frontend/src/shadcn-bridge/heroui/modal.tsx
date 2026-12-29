@@ -86,7 +86,7 @@ function restoreScrollPositions(positions: ScrollPosition[]) {
   }
 }
 
-type ModalSize = "sm" | "md" | "lg" | "xl" | "2xl" | "4xl" | "full";
+type ModalSize = "sm" | "md" | "lg" | "xl" | "2xl" | "4xl" | "5xl" | "full";
 
 function mapSize(size: ModalSize | undefined) {
   if (size === "sm") {
@@ -103,6 +103,9 @@ function mapSize(size: ModalSize | undefined) {
   }
   if (size === "4xl") {
     return "max-w-[740px]";
+  }
+  if (size === "5xl") {
+    return "w-[94vw] max-w-[980px]";
   }
   if (size === "full") {
     return "w-[92vw] max-w-[1080px] h-[88vh] max-h-[88vh]";

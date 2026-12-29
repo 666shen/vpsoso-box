@@ -86,6 +86,7 @@ func TestPickCleanDomainsFiltersJunkAndWildcards(t *testing.T) {
 		[]string{
 			"*.duckdns.org",
 			"tianyiproxy.duckdns.org",
+			"216-167-114-48.sslip.io",
 			"192.168.1.1",
 			"*.example-shop.com",
 			"my-xray-node.com",
@@ -97,7 +98,7 @@ func TestPickCleanDomainsFiltersJunkAndWildcards(t *testing.T) {
 		t.Fatalf("expected primary example-shop.com, got %q (all=%v)", primary, all)
 	}
 	for _, d := range all {
-		if d == "tianyiproxy.duckdns.org" || d == "my-xray-node.com" || d == "192.168.1.1" {
+		if d == "tianyiproxy.duckdns.org" || d == "my-xray-node.com" || d == "192.168.1.1" || d == "216-167-114-48.sslip.io" {
 			t.Errorf("junk domain leaked through filter: %q", d)
 		}
 	}
@@ -130,5 +131,61 @@ func TestExpandTargetsExcludesSelfAndRespectsCIDR(t *testing.T) {
 	addrs21, nets21 := expandTargets([]string{"216.167.112.0/21"}, 443, 2048, selfIP)
 	if len(nets21) != 1 || len(addrs21) < 2000 || len(addrs21) > 2048 {
 		t.Fatalf("unexpected /21 expansion: nets=%d addrs=%d", len(nets21), len(addrs21))
+	}
+}
+
+func TestScanRejectsHTTP11OnlyServer(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "http11-only.vpsoso-neighbor.test"},
+		Issuer:       pkix.Name{CommonName: "Test CA"},
+		DNSNames:     []string{"http11-only.vpsoso-neighbor.test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS13,
+		NextProtos:   []string{"http/1.1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_ = conn.(*tls.Conn).Handshake()
+			}(c)
+		}
+	}()
+
+	res, err := Scan(context.Background(), ScanRequest{
+		Targets:   []string{ln.Addr().String()},
+		TimeoutMs: 2000,
+	})
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(res.Neighbors) != 0 {
+		t.Fatalf("expected http/1.1-only neighbor to be rejected, got %+v", res.Neighbors)
 	}
 }

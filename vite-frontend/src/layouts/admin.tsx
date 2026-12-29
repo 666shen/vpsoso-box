@@ -57,12 +57,12 @@ export default function AdminLayout({
     {
       path: "/node",
       section: "服务器",
-      label: "服务器列表",
+      label: "列表",
       icon: <Server className="h-4 w-4" strokeWidth={1.85} />,
     },
     {
       path: "/gateway",
-      label: "服务器配置",
+      label: "配置",
       icon: <SlidersHorizontal className="h-4 w-4" strokeWidth={1.85} />,
     },
     {
