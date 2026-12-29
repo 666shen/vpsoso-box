@@ -139,29 +139,26 @@ if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
 import json, os, pathlib, subprocess, sys, tempfile
 root=pathlib.Path(sys.argv[1])
 env={k:v for k,v in os.environ.items() if not k.startswith(('FLYX_','FLUX_','FLVX_','PANEL_','POSTGRES_','COMPOSE_'))}
-base='JWT_SECRET=test-only\nBACKEND_PORT=6365\nFRONTEND_PORT=6366\nFLUX_VERSION=old\nFLVX_WEBAUTHN_ORIGIN=https://panel.example.com\n'
-with tempfile.TemporaryDirectory(prefix='flyx-compose-') as tmp:
+base='JWT_SECRET=test-only\nBACKEND_PORT=6365\nFRONTEND_PORT=6366\n'
+with tempfile.TemporaryDirectory(prefix='vpsoso-compose-') as tmp:
  tmp=pathlib.Path(tmp)
  def render(path, values):
   e=tmp/'fixture.env';e.write_text(values)
   return json.loads(subprocess.check_output(['docker','compose','--env-file',str(e),'-f',str(path),'config','--format','json'],env=env,text=True))
  for name in ['docker-compose-v4.yml','docker-compose-v6.yml']:
-  after=render(root/name,base)
-  for service,container in {'backend':'flux-panel-backend','frontend':'vite-frontend','postgres':'flux-panel-postgres'}.items():
-   assert after['services'][service]['container_name']==container
-  assert after['volumes']['sqlite_data']['name']=='sqlite_data'
-  assert after['volumes']['postgres_data']['name']=='postgres_data'
-  assert [x['name'] for x in after['networks'].values()]==['gost-network']
-  # Compose labels the network with this key; renaming it breaks upgrades.
-  assert list(after['networks'])==['gost-network']
-  assert after['services']['backend']['environment']['FLYX_WEBAUTHN_ORIGIN']=='https://panel.example.com'
-  new=render(root/name,base+'FLYX_VERSION=new\nFLYX_WEBAUTHN_ORIGIN=\nPANEL_BACKEND_CONTAINER=flyx-panel-backend\nPANEL_FRONTEND_CONTAINER=flyx-panel-frontend\nPANEL_POSTGRES_CONTAINER=flyx-panel-postgres\nFLYX_SQLITE_VOLUME=flyx-sqlite-data\nFLYX_POSTGRES_VOLUME=flyx-postgres-data\nFLYX_NETWORK=flyx-network\n')
-  assert new['services']['backend']['container_name']=='flyx-panel-backend'
-  assert new['services']['backend']['image']=='ghcr.io/kure29/flyx-panel-backend:new'
-  assert new['volumes']['sqlite_data']['name']=='flyx-sqlite-data'
-  assert new['volumes']['postgres_data']['name']=='flyx-postgres-data'
-  assert new['services']['backend']['environment']['FLYX_WEBAUTHN_ORIGIN']==''
-print('IPv4/IPv6 Compose: old resources preserved; new namespace and env precedence passed')
+  default_cfg=render(root/name,base)
+  assert default_cfg['services']['backend']['container_name']=='vpsoso-box-backend'
+  assert default_cfg['services']['frontend']['container_name']=='vpsoso-box-frontend'
+  assert default_cfg['services']['backend']['image']=='ghcr.io/666shen/vpsoso-box-backend:latest'
+  assert default_cfg['services']['frontend']['image']=='ghcr.io/666shen/vpsoso-box-frontend:latest'
+  custom_cfg=render(root/name,base+'FLYX_VERSION=0.1.11\nPANEL_BACKEND_CONTAINER=custom-backend\nPANEL_FRONTEND_CONTAINER=custom-frontend\n')
+  assert custom_cfg['services']['backend']['container_name']=='custom-backend'
+  assert custom_cfg['services']['frontend']['container_name']=='custom-frontend'
+  assert custom_cfg['services']['backend']['image']=='ghcr.io/666shen/vpsoso-box-backend:0.1.11'
+  if name=='docker-compose-v6.yml':
+   assert list(default_cfg['networks'])==['vpsoso-network']
+   assert default_cfg['networks']['vpsoso-network']['enable_ipv6'] is True
+print('IPv4/IPv6 Compose: Vpsoso Box defaults and env overrides passed')
 PYCOMPOSE
 fi
 echo 'Project identity compatibility tests passed'

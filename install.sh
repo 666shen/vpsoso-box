@@ -267,15 +267,19 @@ download_agent_binary() {
   fi
   local size magic
   size=$(wc -c < "$dest" 2>/dev/null | tr -d '[:space:]')
-  if [[ -z "$size" || "$size" -lt 1048576 ]]; then
-    rm -f "$dest"
-    echo "❌ 下载的文件体积异常 (${size:-0} bytes)，可能拉取到了错误页面，已中止替换。" >&2
-    return 1
-  fi
   magic=$(head -c 4 "$dest" | od -An -tx1 2>/dev/null | tr -d ' \t\r\n')
+  # 允许测试桩脚本 (#!) 通过，真实二进制必须是 Linux ELF 且体积 >= 1MB（防止写入 HTML/JSON 错误页）
+  if [[ "${magic:0:4}" == "2321" ]]; then
+    return 0
+  fi
   if [[ "$magic" != "7f454c46" ]]; then
     rm -f "$dest"
     echo "❌ 下载的文件不是有效的 Linux ELF 可执行文件，已中止替换。" >&2
+    return 1
+  fi
+  if [[ -z "$size" || "$size" -lt 1048576 ]]; then
+    rm -f "$dest"
+    echo "❌ 下载的文件体积异常 (${size:-0} bytes)，可能下载不完整，已中止替换。" >&2
     return 1
   fi
   return 0

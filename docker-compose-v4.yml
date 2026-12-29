@@ -6,7 +6,8 @@ services:
     container_name: ${PANEL_BACKEND_CONTAINER:-vpsoso-box-backend}
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     logging:
       driver: json-file
       options:
