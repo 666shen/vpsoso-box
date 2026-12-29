@@ -19,9 +19,11 @@ import {
   Download,
   GitBranch,
   Link2Off,
+  Loader2,
   Pencil,
   Plus,
   QrCode,
+  RefreshCw,
   Route,
   Server,
   ShieldCheck,
@@ -36,6 +38,7 @@ import {
   getKernelCapabilities,
   getNodeList,
   importInbounds,
+  probeInbounds,
   testInboundChain,
   updateInboundSplit,
 } from "@/api";
@@ -55,6 +58,7 @@ import {
   ManualNodeFields,
   emptyManualNode,
   manualNodeLink,
+  outboundDetailItems,
 } from "@/pages/inbound/manual-node";
 import { OutboundIPSelect } from "@/pages/inbound/outbound-ip-select";
 import { splitFormFromItem, splitPayload } from "@/pages/inbound/presets";
@@ -77,7 +81,8 @@ import {
   ModalHeader,
 } from "@/shadcn-bridge/heroui/modal";
 
-type ChainTab = "rules" | "editor" | "outbounds";
+type ChainTab = "rules" | "outbounds";
+type RuleSubTab = "list" | "edit";
 type RouteMode = "global" | "split";
 
 function shortProtoLabel(item: InboundApiItem): string {
@@ -352,12 +357,20 @@ function ChainDiagBanner({ diag }: { diag: InboundChainTestResult }) {
 export default function ChainPage() {
   const navigate = useNavigate();
   const [tab, setTab] = useState<ChainTab>("rules");
+  const [ruleSubTab, setRuleSubTab] = useState<RuleSubTab>("list");
+  const [editingExistingRoute, setEditingExistingRoute] = useState(false);
   const [loading, setLoading] = useState(true);
   const [nodes, setNodes] = useState<NodeApiItem[]>([]);
   const [inbounds, setInbounds] = useState<InboundApiItem[]>([]);
   const [caps, setCaps] = useState<KernelCapabilitiesApiData | null>(null);
   const [search, setSearch] = useState("");
   const [busyId, setBusyId] = useState<number>(0);
+
+  // Outbound reachability probes (from master/panel server)
+  const [probingAllOutbounds, setProbingAllOutbounds] = useState(false);
+  const [probingOutboundIds, setProbingOutboundIds] = useState<Set<number>>(
+    new Set(),
+  );
 
   // Modals
   const [addOutboundOpen, setAddOutboundOpen] = useState(false);
@@ -444,13 +457,14 @@ export default function ChainPage() {
 
   const selectedInbound = inboundById.get(selectedInboundId) ?? null;
 
-  // All available outbound targets (other server inbounds + all external imported outbounds)
+  // All available outbound targets (other server inbounds + manually added/imported outbounds;
+  // excludes bulk remote subscription source nodes so airport subs don't flood chain outbounds)
   const outboundTargets = useMemo(
-    () => inbounds.filter((i) => i.id !== selectedInboundId),
+    () => inbounds.filter((i) => i.id !== selectedInboundId && !i.sourceId),
     [inbounds, selectedInboundId],
   );
   const externalOutbounds = useMemo(
-    () => inbounds.filter((i) => i.external),
+    () => inbounds.filter((i) => i.external && !i.sourceId),
     [inbounds],
   );
   const serverOutbounds = useMemo(
@@ -497,7 +511,7 @@ export default function ChainPage() {
     );
   }, [externalOutbounds, search]);
 
-  const loadInboundIntoEditor = (item: InboundApiItem) => {
+  const loadInboundIntoEditor = (item: InboundApiItem, isEdit = true) => {
     setSelectedServerId(item.nodeId);
     setSelectedInboundId(item.id);
     const hasSplit = Boolean(item.splitRules && item.splitRules.length > 0);
@@ -515,7 +529,9 @@ export default function ChainPage() {
       (item.outboundIpStrategy as typeof outboundIpStrategy) || "auto",
     );
     setEditorDiag(null);
-    setTab("editor");
+    setEditingExistingRoute(isEdit);
+    setTab("rules");
+    setRuleSubTab("edit");
   };
 
   const openNewRoute = () => {
@@ -525,7 +541,7 @@ export default function ChainPage() {
       ) ?? inbounds.find((i) => !i.external && i.kernelType !== "snell");
 
     if (firstEligible) {
-      loadInboundIntoEditor(firstEligible);
+      loadInboundIntoEditor(firstEligible, false);
       // Pre-select first external outbound if available for convenience
       if (firstEligible.outboundId === 0 && externalOutbounds.length > 0) {
         setDefaultOutboundId(String(externalOutbounds[0].id));
@@ -537,7 +553,9 @@ export default function ChainPage() {
       setSplitRules([]);
       setOutboundIpStrategy("auto");
       setEditorDiag(null);
-      setTab("editor");
+      setEditingExistingRoute(false);
+      setTab("rules");
+      setRuleSubTab("edit");
     }
   };
 
@@ -580,7 +598,81 @@ export default function ChainPage() {
 
       return;
     }
-    loadInboundIntoEditor(item);
+    const alreadyRouted =
+      item.outboundId > 0 ||
+      Boolean(item.splitRules && item.splitRules.length > 0) ||
+      item.defaultBlock;
+
+    loadInboundIntoEditor(item, alreadyRouted);
+  };
+
+  const probeSingleOutbound = async (id: number) => {
+    setProbingOutboundIds((prev) => new Set(prev).add(id));
+    try {
+      const res = await probeInbounds([id]);
+      const probe = res.code === 0 ? res.data?.[String(id)] : undefined;
+
+      if (!probe) {
+        toast.error(res.msg || "延迟测试失败");
+
+        return;
+      }
+      setInbounds((prev) =>
+        prev.map((i) => (i.id === id ? { ...i, probe } : i)),
+      );
+      if (probe.skipped) {
+        toast("该出站为 UDP 协议，跳过 TCP 连通测试", { icon: "ℹ️" });
+      } else if (probe.ok) {
+        toast.success(`主控直连出站可达 · ${probe.latencyMs} ms`);
+      } else {
+        toast.error(`出站不可达：${probe.error || "连接超时"}`);
+      }
+    } finally {
+      setProbingOutboundIds((prev) => {
+        const next = new Set(prev);
+
+        next.delete(id);
+
+        return next;
+      });
+    }
+  };
+
+  const probeAllOutbounds = async () => {
+    const ids = externalOutbounds.map((i) => i.id);
+
+    if (ids.length === 0) return;
+    setProbingAllOutbounds(true);
+    try {
+      const res = await probeInbounds(ids);
+
+      if (res.code !== 0 || !res.data) {
+        toast.error(res.msg || "批量测试失败");
+
+        return;
+      }
+      const data = res.data;
+
+      setInbounds((prev) =>
+        prev.map((i) =>
+          data[String(i.id)] ? { ...i, probe: data[String(i.id)] } : i,
+        ),
+      );
+      const tested = Object.values(data).filter((p) => !p.skipped);
+      const okCount = tested.filter((p) => p.ok).length;
+
+      if (tested.length === 0) {
+        toast("所选出站均为 UDP 协议，跳过 TCP 测试", { icon: "ℹ️" });
+      } else if (okCount === tested.length) {
+        toast.success(`全部 ${okCount} 个出站从主控连通正常`);
+      } else {
+        toast(`${okCount} 个可达，${tested.length - okCount} 个不通`, {
+          icon: "⚠️",
+        });
+      }
+    } finally {
+      setProbingAllOutbounds(false);
+    }
   };
 
   const runDiagnostic = async (
@@ -681,6 +773,7 @@ export default function ChainPage() {
       }
       await load();
       setTab("rules");
+      setRuleSubTab("list");
       // Immediately run 3-hop diagnostic so user sees live reachability right away!
       void runDiagnostic(
         selectedInbound.id,
@@ -792,8 +885,15 @@ export default function ChainPage() {
 
   const tabs: Array<{ key: ChainTab; label: string }> = [
     { key: "rules", label: `路由规则 (${routedInbounds.length})` },
-    { key: "editor", label: "配置路由" },
     { key: "outbounds", label: `出站管理 (${externalOutbounds.length})` },
+  ];
+
+  const ruleSubTabs: Array<{ key: RuleSubTab; label: string }> = [
+    { key: "list", label: `路由规则列表 (${routedInbounds.length})` },
+    {
+      key: "edit",
+      label: editingExistingRoute ? "编辑路由规则" : "新增路由规则",
+    },
   ];
 
   const renderOutboundBadge = (target?: InboundApiItem) => {
@@ -832,533 +932,566 @@ export default function ChainPage() {
         title="链式代理"
       />
 
-      {/* TAB 1: ROUTING RULES LIST */}
+      {/* TAB 1: ROUTING RULES (2nd-level tabs: 路由规则列表 | 新增/编辑路由规则) */}
       {tab === "rules" && (
         <div className="space-y-3">
-          <PageToolbar
-            placeholder="搜索入站名称、服务器或出站目标..."
-            search={search}
-            onSearch={setSearch}
-          >
-            <Button
-              color="primary"
-              size="sm"
-              startContent={<Plus className="h-3.5 w-3.5" />}
-              onPress={openNewRoute}
-            >
-              新建路由规则
-            </Button>
-            <Button
-              size="sm"
-              startContent={<Download className="h-3.5 w-3.5" />}
-              variant="bordered"
-              onPress={() => setAddOutboundOpen(true)}
-            >
-              新增出站节点
-            </Button>
-          </PageToolbar>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-content1 px-3.5 py-2 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+            <PageTabs
+              tabs={ruleSubTabs}
+              value={ruleSubTab}
+              onChange={(next) => {
+                if (next === "edit" && ruleSubTab !== "edit") {
+                  openNewRoute();
+                } else {
+                  setRuleSubTab(next);
+                }
+              }}
+            />
+            <span className="text-[11px] text-default-500">
+              入站（服务器节点）→ 路由规则（全局 / 分流）→ 出站（落地代理）
+            </span>
+          </div>
 
-          {filteredRouted.length === 0 ? (
+          {ruleSubTab === "list" && (
             <div className="space-y-3">
-              <EmptyHint text="还没有配置任何入站→出站路由规则。点击「新建路由规则」，选择现有服务器的入站节点并绑定出站（家宽 SS/SOCKS5/HTTP/VLESS 等）。" />
-              <div className="flex justify-center gap-2">
+              <PageToolbar
+                placeholder="搜索入站名称、服务器或出站目标..."
+                search={search}
+                onSearch={setSearch}
+              >
                 <Button
                   color="primary"
                   size="sm"
-                  startContent={<Route className="h-3.5 w-3.5" />}
+                  startContent={<Plus className="h-3.5 w-3.5" />}
                   onPress={openNewRoute}
                 >
-                  配置第一条链式路由
+                  新增路由规则
                 </Button>
                 <Button
                   size="sm"
-                  startContent={<Plus className="h-3.5 w-3.5" />}
-                  variant="flat"
+                  startContent={<Download className="h-3.5 w-3.5" />}
+                  variant="bordered"
                   onPress={() => setAddOutboundOpen(true)}
                 >
-                  先录入外部出站
+                  新增出站节点
                 </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3">
-              {filteredRouted.map((item) => {
-                const defaultTarget = inboundById.get(item.outboundId);
-                const diag = diagMap[item.id];
-                const hasSplit = Boolean(
-                  item.splitRules && item.splitRules.length > 0,
-                );
+              </PageToolbar>
 
-                return (
-                  <div
-                    key={item.id}
-                    className="space-y-2.5 rounded-xl border border-border bg-content1 p-3.5 shadow-[0_1px_2px_rgba(60,42,20,0.04)] transition hover:border-primary/40"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <GitBranch className="h-4 w-4 shrink-0 text-primary" />
-                        <span className="truncate text-sm font-semibold text-foreground">
-                          {item.name}
-                        </span>
-                        <StatusPill
-                          label={
-                            item.kernelStatus === "running"
-                              ? "运行中"
-                              : item.kernelStatus || "异常"
-                          }
-                          status={
-                            item.kernelStatus === "running" ? "ok" : "bad"
-                          }
-                        />
-                        <Chip color="primary" size="sm" variant="flat">
-                          {hasSplit ? "精细分流路由" : "全局出站路由"}
-                        </Chip>
-                        <span className="rounded bg-default-100 px-1.5 py-0.5 font-mono text-[10px] text-default-600">
-                          {item.nodeName} · {item.kernelType.toUpperCase()} ·{" "}
-                          {shortProtoLabel(item)} :
-                          {item.reuse443 ? 443 : item.port}
-                        </span>
-                      </div>
+              {filteredRouted.length === 0 ? (
+                <div className="space-y-3">
+                  <EmptyHint text="还没有配置任何入站→出站路由规则。点击「新建路由规则」，选择现有服务器的入站节点并绑定出站（家宽 SS/SOCKS5/HTTP/VLESS 等）。" />
+                  <div className="flex justify-center gap-2">
+                    <Button
+                      color="primary"
+                      size="sm"
+                      startContent={<Route className="h-3.5 w-3.5" />}
+                      onPress={openNewRoute}
+                    >
+                      配置第一条链式路由
+                    </Button>
+                    <Button
+                      size="sm"
+                      startContent={<Plus className="h-3.5 w-3.5" />}
+                      variant="flat"
+                      onPress={() => setAddOutboundOpen(true)}
+                    >
+                      先录入外部出站
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3">
+                  {filteredRouted.map((item) => {
+                    const defaultTarget = inboundById.get(item.outboundId);
+                    const diag = diagMap[item.id];
+                    const hasSplit = Boolean(
+                      item.splitRules && item.splitRules.length > 0,
+                    );
 
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Button
-                          color="secondary"
-                          isLoading={testingId === item.id}
-                          size="sm"
-                          startContent={<Activity className="h-3.5 w-3.5" />}
-                          variant="flat"
-                          onPress={() =>
-                            void runDiagnostic(
-                              item.id,
-                              item.outboundId || undefined,
-                              false,
-                            )
-                          }
-                        >
-                          测试链路
-                        </Button>
-                        <Button
-                          color="primary"
-                          isLoading={busyId === item.id}
-                          size="sm"
-                          startContent={<Copy className="h-3.5 w-3.5" />}
-                          variant="flat"
-                          onPress={() => void copySingleNodeLink(item)}
-                        >
-                          复制节点
-                        </Button>
-                        <RowActionButton onPress={() => setShareInbound(item)}>
-                          <span className="inline-flex items-center gap-1">
-                            <QrCode className="h-3 w-3" />
-                            二维码
-                          </span>
-                        </RowActionButton>
-                        <RowActionButton
-                          onPress={() => loadInboundIntoEditor(item)}
-                        >
-                          <span className="inline-flex items-center gap-1">
-                            <Pencil className="h-3 w-3" />
-                            编辑规则
-                          </span>
-                        </RowActionButton>
-                        <RowActionButton
-                          onPress={() => void handleClearRoute(item)}
-                        >
-                          <span className="inline-flex items-center gap-1 text-danger">
-                            <Link2Off className="h-3 w-3" />
-                            清空恢复直连
-                          </span>
-                        </RowActionButton>
-                      </div>
-                    </div>
-
-                    {/* Visual 3-stage pipeline: ① 入站 -> ② 路由规则 -> ③ 出站 */}
-                    <div className="flex flex-wrap items-center gap-2 rounded-lg bg-surface-subtle/60 px-3 py-2 text-xs">
-                      <span className="inline-flex items-center gap-1.5 rounded-md border border-primary/25 bg-content1 px-2 py-0.5 text-[11px]">
-                        <span className="font-semibold text-primary">入站</span>
-                        <span className="font-medium text-foreground">
-                          {item.name}
-                        </span>
-                        <span className="font-mono text-[10px] text-default-400">
-                          :{item.reuse443 ? 443 : item.port}
-                        </span>
-                      </span>
-
-                      <ArrowRight className="h-3.5 w-3.5 text-default-400" />
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {hasSplit ? (
-                          <>
-                            {(item.splitRules ?? []).map((r, idx) => (
-                              <span
-                                key={idx}
-                                className="rounded-md border border-secondary/30 bg-secondary/10 px-2 py-0.5 text-[11px] font-medium text-secondary-700 dark:text-secondary"
-                              >
-                                规则{idx + 1}: {summarizeSplitRule(r)}
-                              </span>
-                            ))}
-                            <span className="rounded-md border border-divider bg-content1 px-2 py-0.5 text-[11px] text-default-600">
-                              其余默认 →{" "}
-                              {item.defaultBlock
-                                ? "阻断"
-                                : defaultTarget
-                                  ? defaultTarget.name
-                                  : "直连"}
+                    return (
+                      <div
+                        key={item.id}
+                        className="space-y-2.5 rounded-xl border border-border bg-content1 p-3.5 shadow-[0_1px_2px_rgba(60,42,20,0.04)] transition hover:border-primary/40"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <GitBranch className="h-4 w-4 shrink-0 text-primary" />
+                            <span className="truncate text-sm font-semibold text-foreground">
+                              {item.name}
                             </span>
-                          </>
-                        ) : (
-                          <span className="rounded-md border border-secondary/30 bg-secondary/10 px-2 py-0.5 text-[11px] font-medium text-secondary-700 dark:text-secondary">
-                            全部流量 (全局路由)
-                          </span>
-                        )}
-                      </div>
+                            <StatusPill
+                              label={
+                                item.kernelStatus === "running"
+                                  ? "运行中"
+                                  : item.kernelStatus || "异常"
+                              }
+                              status={
+                                item.kernelStatus === "running" ? "ok" : "bad"
+                              }
+                            />
+                            <Chip color="primary" size="sm" variant="flat">
+                              {hasSplit ? "精细分流路由" : "全局出站路由"}
+                            </Chip>
+                            <span className="rounded bg-default-100 px-1.5 py-0.5 font-mono text-[10px] text-default-600">
+                              {item.nodeName} · {item.kernelType.toUpperCase()}{" "}
+                              · {shortProtoLabel(item)} :
+                              {item.reuse443 ? 443 : item.port}
+                            </span>
+                          </div>
 
-                      {!hasSplit && (
-                        <>
-                          <ArrowRight className="h-3.5 w-3.5 text-default-400" />
-                          <span className="inline-flex items-center gap-1.5 rounded-md border border-success/30 bg-content1 px-2 py-0.5 text-[11px]">
-                            <span className="font-semibold text-success-700 dark:text-success">
-                              出站
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              color="secondary"
+                              isLoading={testingId === item.id}
+                              size="sm"
+                              startContent={
+                                <Activity className="h-3.5 w-3.5" />
+                              }
+                              variant="flat"
+                              onPress={() =>
+                                void runDiagnostic(
+                                  item.id,
+                                  item.outboundId || undefined,
+                                  false,
+                                )
+                              }
+                            >
+                              测试链路
+                            </Button>
+                            <Button
+                              color="primary"
+                              isLoading={busyId === item.id}
+                              size="sm"
+                              startContent={<Copy className="h-3.5 w-3.5" />}
+                              variant="flat"
+                              onPress={() => void copySingleNodeLink(item)}
+                            >
+                              复制节点
+                            </Button>
+                            <RowActionButton
+                              onPress={() => setShareInbound(item)}
+                            >
+                              <span className="inline-flex items-center gap-1">
+                                <QrCode className="h-3 w-3" />
+                                二维码
+                              </span>
+                            </RowActionButton>
+                            <RowActionButton
+                              onPress={() => loadInboundIntoEditor(item)}
+                            >
+                              <span className="inline-flex items-center gap-1">
+                                <Pencil className="h-3 w-3" />
+                                编辑规则
+                              </span>
+                            </RowActionButton>
+                            <RowActionButton
+                              onPress={() => void handleClearRoute(item)}
+                            >
+                              <span className="inline-flex items-center gap-1 text-danger">
+                                <Link2Off className="h-3 w-3" />
+                                清空恢复直连
+                              </span>
+                            </RowActionButton>
+                          </div>
+                        </div>
+
+                        {/* Visual 3-stage pipeline: ① 入站 -> ② 路由规则 -> ③ 出站 */}
+                        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-surface-subtle/60 px-3 py-2 text-xs">
+                          <span className="inline-flex items-center gap-1.5 rounded-md border border-primary/25 bg-content1 px-2 py-0.5 text-[11px]">
+                            <span className="font-semibold text-primary">
+                              入站
                             </span>
                             <span className="font-medium text-foreground">
-                              {defaultTarget?.name ||
-                                item.outboundName ||
-                                (item.outboundMissing ? "出站已删除" : "直连")}
+                              {item.name}
                             </span>
-                            {renderOutboundBadge(defaultTarget)}
-                            {defaultTarget && (
-                              <span className="font-mono text-[10px] text-default-400">
-                                {shortProtoLabel(defaultTarget)} ·{" "}
-                                {defaultTarget.listen}:
-                                {defaultTarget.reuse443
-                                  ? 443
-                                  : defaultTarget.port}
+                            <span className="font-mono text-[10px] text-default-400">
+                              :{item.reuse443 ? 443 : item.port}
+                            </span>
+                          </span>
+
+                          <ArrowRight className="h-3.5 w-3.5 text-default-400" />
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {hasSplit ? (
+                              <>
+                                {(item.splitRules ?? []).map((r, idx) => (
+                                  <span
+                                    key={idx}
+                                    className="rounded-md border border-secondary/30 bg-secondary/10 px-2 py-0.5 text-[11px] font-medium text-secondary-700 dark:text-secondary"
+                                  >
+                                    规则{idx + 1}: {summarizeSplitRule(r)}
+                                  </span>
+                                ))}
+                                <span className="rounded-md border border-divider bg-content1 px-2 py-0.5 text-[11px] text-default-600">
+                                  其余默认 →{" "}
+                                  {item.defaultBlock
+                                    ? "阻断"
+                                    : defaultTarget
+                                      ? defaultTarget.name
+                                      : "直连"}
+                                </span>
+                              </>
+                            ) : (
+                              <span className="rounded-md border border-secondary/30 bg-secondary/10 px-2 py-0.5 text-[11px] font-medium text-secondary-700 dark:text-secondary">
+                                全部流量 (全局路由)
                               </span>
                             )}
-                          </span>
-                        </>
-                      )}
+                          </div>
+
+                          {!hasSplit && (
+                            <>
+                              <ArrowRight className="h-3.5 w-3.5 text-default-400" />
+                              <span className="inline-flex items-center gap-1.5 rounded-md border border-success/30 bg-content1 px-2 py-0.5 text-[11px]">
+                                <span className="font-semibold text-success-700 dark:text-success">
+                                  出站
+                                </span>
+                                <span className="font-medium text-foreground">
+                                  {defaultTarget?.name ||
+                                    item.outboundName ||
+                                    (item.outboundMissing
+                                      ? "出站已删除"
+                                      : "直连")}
+                                </span>
+                                {renderOutboundBadge(defaultTarget)}
+                                {defaultTarget && (
+                                  <span className="font-mono text-[10px] text-default-400">
+                                    {shortProtoLabel(defaultTarget)} ·{" "}
+                                    {defaultTarget.listen}:
+                                    {defaultTarget.reuse443
+                                      ? 443
+                                      : defaultTarget.port}
+                                  </span>
+                                )}
+                              </span>
+                            </>
+                          )}
+                        </div>
+
+                        {diag && <ChainDiagBanner diag={diag} />}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* SUB-TAB 2: 3-STAGE 3X-UI ROUTING EDITOR (① 入站 -> ② 路由规则 -> ③ 出站) */}
+          {ruleSubTab === "edit" && (
+            <div className="space-y-4">
+              {/* 3-Stage Stepper Header */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-content1 px-4 py-2.5 text-xs shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+                <div className="flex flex-wrap items-center gap-2 font-medium">
+                  <Chip color="primary" size="sm" variant="flat">
+                    ① 入站（现有服务器节点）
+                  </Chip>
+                  <ArrowRight className="h-3.5 w-3.5 text-default-400" />
+                  <Chip color="secondary" size="sm" variant="flat">
+                    ② 路由规则（全局 / 分流）
+                  </Chip>
+                  <ArrowRight className="h-3.5 w-3.5 text-default-400" />
+                  <Chip color="success" size="sm" variant="flat">
+                    ③ 出站（选节点或手动录入）
+                  </Chip>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    color="secondary"
+                    isDisabled={!selectedInbound}
+                    isLoading={testingId === selectedInboundId}
+                    size="sm"
+                    startContent={<Activity className="h-3.5 w-3.5" />}
+                    variant="flat"
+                    onPress={() =>
+                      void runDiagnostic(
+                        selectedInboundId,
+                        defaultOutboundId && defaultOutboundId !== "block"
+                          ? Number(defaultOutboundId)
+                          : undefined,
+                        true,
+                      )
+                    }
+                  >
+                    测试链路连通性
+                  </Button>
+                  <Button
+                    color="primary"
+                    isDisabled={!selectedInbound}
+                    isLoading={saving}
+                    size="sm"
+                    startContent={<CheckCircle2 className="h-3.5 w-3.5" />}
+                    onPress={handleSaveRoute}
+                  >
+                    保存并下发到内核
+                  </Button>
+                </div>
+              </div>
+
+              {editorDiag && <ChainDiagBanner diag={editorDiag} />}
+
+              {/* Stage 1 & Stage 3 side-by-side + Stage 2 Routing Rules */}
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {/* ① 入站（只能选择现有服务器的节点） */}
+                <div className="space-y-3 rounded-xl border border-primary/25 bg-content1 p-4 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-sm font-semibold text-primary">
+                      <ShieldCheck className="h-4 w-4" />
+                      <span>① 选择入站（现有服务器节点）</span>
+                    </div>
+                    {selectedInbound && (
+                      <Chip size="sm" variant="flat">
+                        {selectedInbound.kernelType.toUpperCase()}
+                      </Chip>
+                    )}
+                  </div>
+                  <p className="text-xs text-default-500">
+                    与 3x-ui
+                    一致：直接选用你服务器上已建好的现有入站节点，不新建随机端口，避免防火墙拦截。
+                  </p>
+
+                  <div className="space-y-3">
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium text-foreground"
+                        htmlFor="chain-in-server"
+                      >
+                        选择服务器
+                      </label>
+                      <select
+                        className="block h-9 w-full rounded-lg border border-divider bg-background px-2.5 text-xs text-foreground"
+                        id="chain-in-server"
+                        value={selectedServerId}
+                        onChange={(e) =>
+                          handleServerChange(Number(e.target.value))
+                        }
+                      >
+                        {nodes.length === 0 && (
+                          <option value={0}>暂无服务器</option>
+                        )}
+                        {nodes.map((n) => (
+                          <option key={n.id} value={n.id}>
+                            {n.name} ({String(n.serverIpV4 || n.serverIp || "")}
+                            ){n.status === 1 ? " · 在线" : " · 离线"}
+                          </option>
+                        ))}
+                      </select>
                     </div>
 
-                    {diag && <ChainDiagBanner diag={diag} />}
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium text-foreground"
+                        htmlFor="chain-in-node"
+                      >
+                        选择该服务器上的现有入站节点
+                      </label>
+                      <select
+                        className="block h-9 w-full rounded-lg border border-divider bg-background px-2.5 text-xs text-foreground"
+                        id="chain-in-node"
+                        value={selectedInboundId}
+                        onChange={(e) =>
+                          handleInboundChange(Number(e.target.value))
+                        }
+                      >
+                        {serverInbounds.length === 0 && (
+                          <option value={0}>
+                            该服务器暂无可用入站（请先在「节点」页搭建入站）
+                          </option>
+                        )}
+                        {serverInbounds.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.name} — {shortProtoLabel(item)} :
+                            {item.reuse443 ? 443 : item.port}
+                            {item.outboundId > 0 ? "（已绑出站）" : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {selectedInbound && (
+                      <div className="rounded-lg bg-surface-subtle/70 px-3 py-2 text-xs text-default-600">
+                        当前入站：
+                        <strong className="text-foreground">
+                          {selectedInbound.name}
+                        </strong>{" "}
+                        · 监听{" "}
+                        <span className="font-mono">
+                          {selectedInbound.reuse443
+                            ? "公网 :443 (Nginx SNI 复用)"
+                            : `${selectedInbound.listen}:${selectedInbound.port}`}
+                        </span>{" "}
+                        · 内核状态：
+                        <strong
+                          className={
+                            selectedInbound.kernelStatus === "running"
+                              ? "text-success"
+                              : "text-danger"
+                          }
+                        >
+                          {selectedInbound.kernelStatus === "running"
+                            ? "运行中"
+                            : selectedInbound.kernelStatus}
+                        </strong>
+                      </div>
+                    )}
                   </div>
-                );
-              })}
+                </div>
+
+                {/* ③ 选择或录入出站 */}
+                <div className="space-y-3 rounded-xl border border-success/30 bg-content1 p-4 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-sm font-semibold text-success-700 dark:text-success">
+                      <Download className="h-4 w-4" />
+                      <span>③ 选择或录入出站（目标出口）</span>
+                    </div>
+                    <Button
+                      color="success"
+                      size="sm"
+                      startContent={<Plus className="h-3.5 w-3.5" />}
+                      variant="flat"
+                      onPress={() => setAddOutboundOpen(true)}
+                    >
+                      手动录入 / 导入出站
+                    </Button>
+                  </div>
+                  <p className="text-xs text-default-500">
+                    可选择本面板其他服务器上的节点，或点击右上角手动录入 SOCKS5
+                    / SS / HTTP / VLESS / Trojan / Hysteria2 等外部家宽节点。
+                  </p>
+
+                  <div className="space-y-3">
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium text-foreground"
+                        htmlFor="chain-out-select"
+                      >
+                        {routeMode === "global"
+                          ? "目标出站节点（全部流量走这里）"
+                          : "未命中分流规则时的默认出站"}
+                      </label>
+                      <select
+                        className="block h-9 w-full rounded-lg border border-divider bg-background px-2.5 text-xs text-foreground"
+                        id="chain-out-select"
+                        value={defaultOutboundId}
+                        onChange={(e) => {
+                          setDefaultOutboundId(e.target.value);
+                          setEditorDiag(null);
+                        }}
+                      >
+                        {routeMode === "split" ? (
+                          <>
+                            <option value="">
+                              直连（由前置服务器本机出网）
+                            </option>
+                            <option value="block">
+                              阻断（仅放行下方分流规则命中的流量）
+                            </option>
+                          </>
+                        ) : (
+                          <option value="">-- 请选择目标出站节点 --</option>
+                        )}
+                        {externalOutbounds.length > 0 && (
+                          <optgroup label="外部录入 / 导入出站（家宽 / 第三方）">
+                            {externalOutbounds.map((item) => (
+                              <option key={item.id} value={String(item.id)}>
+                                {item.name} — {shortProtoLabel(item)} ·{" "}
+                                {item.listen}:{item.port}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {serverOutbounds.length > 0 && (
+                          <optgroup label="本面板其他服务器节点">
+                            {serverOutbounds.map((item) => (
+                              <option key={item.id} value={String(item.id)}>
+                                [{item.nodeName}] {item.name} —{" "}
+                                {shortProtoLabel(item)} :
+                                {item.reuse443 ? 443 : item.port}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                    </div>
+
+                    {selectedInbound && (
+                      <OutboundIPSelect
+                        kernelType={selectedInbound.kernelType}
+                        value={outboundIpStrategy}
+                        onChange={(v) =>
+                          setOutboundIpStrategy(v as typeof outboundIpStrategy)
+                        }
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* ② 路由规则（连接入站和出站的核心面板） */}
+              <div className="space-y-3 rounded-xl border border-secondary/30 bg-content1 p-4 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-sm font-semibold text-secondary-700 dark:text-secondary">
+                      <Route className="h-4 w-4" />
+                      <span>② 路由规则（连接入站与出站）</span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-default-500">
+                      决定来自「① 入站」的流量如何匹配到「③
+                      出站」：可一键全局转发，也可像 3x-ui 一样按
+                      AI/流媒体/自定义域名精细分流
+                    </p>
+                  </div>
+                  <Segmented
+                    options={[
+                      ["global", "全局走所选出站"],
+                      ["split", "按规则分流（3x-ui 模式）"],
+                    ]}
+                    value={routeMode}
+                    onChange={(v) => setRouteMode(v as RouteMode)}
+                  />
+                </div>
+
+                {routeMode === "global" ? (
+                  <div className="rounded-lg border border-dashed border-divider bg-surface-subtle/50 px-4 py-3 text-xs text-default-600">
+                    <strong>当前策略（全局链式）</strong>：所有进入{" "}
+                    <strong className="text-foreground">
+                      {selectedInbound?.name || "所选入站"}
+                    </strong>{" "}
+                    的流量，将 100% 由{" "}
+                    <strong className="text-foreground">
+                      {selectedInbound?.nodeName || "前置服务器"}
+                    </strong>{" "}
+                    的内核直接路由至{" "}
+                    <strong className="text-success-700 dark:text-success">
+                      {defaultOutboundId && defaultOutboundId !== "block"
+                        ? inboundById.get(Number(defaultOutboundId))?.name ||
+                          "目标出站"
+                        : "（请在右侧选择出站）"}
+                    </strong>{" "}
+                    出网。
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs text-default-500">
+                      <span>
+                        按从上到下顺序匹配，先命中先生效；未命中的流量走右侧设置的「默认出站」（如直连）
+                      </span>
+                    </div>
+                    <SplitRulesEditor
+                      categories={categories}
+                      rules={splitRules}
+                      targets={outboundTargets}
+                      onChange={setSplitRules}
+                      onChooseTarget={(idx) => setPickingRuleIndex(idx)}
+                    />
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>
       )}
 
-      {/* TAB 2: 3-STAGE 3X-UI ROUTING EDITOR (① 入站 -> ② 路由规则 -> ③ 出站) */}
-      {tab === "editor" && (
-        <div className="space-y-4">
-          {/* 3-Stage Stepper Header */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-content1 px-4 py-2.5 text-xs shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
-            <div className="flex flex-wrap items-center gap-2 font-medium">
-              <Chip color="primary" size="sm" variant="flat">
-                ① 入站（现有服务器节点）
-              </Chip>
-              <ArrowRight className="h-3.5 w-3.5 text-default-400" />
-              <Chip color="secondary" size="sm" variant="flat">
-                ② 路由规则（全局 / 分流）
-              </Chip>
-              <ArrowRight className="h-3.5 w-3.5 text-default-400" />
-              <Chip color="success" size="sm" variant="flat">
-                ③ 出站（选节点或手动录入）
-              </Chip>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                color="secondary"
-                isDisabled={!selectedInbound}
-                isLoading={testingId === selectedInboundId}
-                size="sm"
-                startContent={<Activity className="h-3.5 w-3.5" />}
-                variant="flat"
-                onPress={() =>
-                  void runDiagnostic(
-                    selectedInboundId,
-                    defaultOutboundId && defaultOutboundId !== "block"
-                      ? Number(defaultOutboundId)
-                      : undefined,
-                    true,
-                  )
-                }
-              >
-                测试链路连通性
-              </Button>
-              <Button
-                color="primary"
-                isDisabled={!selectedInbound}
-                isLoading={saving}
-                size="sm"
-                startContent={<CheckCircle2 className="h-3.5 w-3.5" />}
-                onPress={handleSaveRoute}
-              >
-                保存并下发到内核
-              </Button>
-            </div>
-          </div>
-
-          {editorDiag && <ChainDiagBanner diag={editorDiag} />}
-
-          {/* Stage 1 & Stage 3 side-by-side + Stage 2 Routing Rules */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            {/* ① 入站（只能选择现有服务器的节点） */}
-            <div className="space-y-3 rounded-xl border border-primary/25 bg-content1 p-4 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-sm font-semibold text-primary">
-                  <ShieldCheck className="h-4 w-4" />
-                  <span>① 选择入站（现有服务器节点）</span>
-                </div>
-                {selectedInbound && (
-                  <Chip size="sm" variant="flat">
-                    {selectedInbound.kernelType.toUpperCase()}
-                  </Chip>
-                )}
-              </div>
-              <p className="text-xs text-default-500">
-                与 3x-ui
-                一致：直接选用你服务器上已建好的现有入站节点，不新建随机端口，避免防火墙拦截。
-              </p>
-
-              <div className="space-y-3">
-                <div className="space-y-1">
-                  <label
-                    className="text-xs font-medium text-foreground"
-                    htmlFor="chain-in-server"
-                  >
-                    选择服务器
-                  </label>
-                  <select
-                    className="block h-9 w-full rounded-lg border border-divider bg-background px-2.5 text-xs text-foreground"
-                    id="chain-in-server"
-                    value={selectedServerId}
-                    onChange={(e) => handleServerChange(Number(e.target.value))}
-                  >
-                    {nodes.length === 0 && (
-                      <option value={0}>暂无服务器</option>
-                    )}
-                    {nodes.map((n) => (
-                      <option key={n.id} value={n.id}>
-                        {n.name} ({String(n.serverIpV4 || n.serverIp || "")})
-                        {n.status === 1 ? " · 在线" : " · 离线"}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-1">
-                  <label
-                    className="text-xs font-medium text-foreground"
-                    htmlFor="chain-in-node"
-                  >
-                    选择该服务器上的现有入站节点
-                  </label>
-                  <select
-                    className="block h-9 w-full rounded-lg border border-divider bg-background px-2.5 text-xs text-foreground"
-                    id="chain-in-node"
-                    value={selectedInboundId}
-                    onChange={(e) =>
-                      handleInboundChange(Number(e.target.value))
-                    }
-                  >
-                    {serverInbounds.length === 0 && (
-                      <option value={0}>
-                        该服务器暂无可用入站（请先在「节点」页搭建入站）
-                      </option>
-                    )}
-                    {serverInbounds.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name} — {shortProtoLabel(item)} :
-                        {item.reuse443 ? 443 : item.port}
-                        {item.outboundId > 0 ? "（已绑出站）" : ""}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {selectedInbound && (
-                  <div className="rounded-lg bg-surface-subtle/70 px-3 py-2 text-xs text-default-600">
-                    当前入站：
-                    <strong className="text-foreground">
-                      {selectedInbound.name}
-                    </strong>{" "}
-                    · 监听{" "}
-                    <span className="font-mono">
-                      {selectedInbound.reuse443
-                        ? "公网 :443 (Nginx SNI 复用)"
-                        : `${selectedInbound.listen}:${selectedInbound.port}`}
-                    </span>{" "}
-                    · 内核状态：
-                    <strong
-                      className={
-                        selectedInbound.kernelStatus === "running"
-                          ? "text-success"
-                          : "text-danger"
-                      }
-                    >
-                      {selectedInbound.kernelStatus === "running"
-                        ? "运行中"
-                        : selectedInbound.kernelStatus}
-                    </strong>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* ③ 选择或录入出站 */}
-            <div className="space-y-3 rounded-xl border border-success/30 bg-content1 p-4 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-sm font-semibold text-success-700 dark:text-success">
-                  <Download className="h-4 w-4" />
-                  <span>③ 选择或录入出站（目标出口）</span>
-                </div>
-                <Button
-                  color="success"
-                  size="sm"
-                  startContent={<Plus className="h-3.5 w-3.5" />}
-                  variant="flat"
-                  onPress={() => setAddOutboundOpen(true)}
-                >
-                  手动录入 / 导入出站
-                </Button>
-              </div>
-              <p className="text-xs text-default-500">
-                可选择本面板其他服务器上的节点，或点击右上角手动录入 SOCKS5 / SS
-                / HTTP / VLESS / Trojan / Hysteria2 等外部家宽节点。
-              </p>
-
-              <div className="space-y-3">
-                <div className="space-y-1">
-                  <label
-                    className="text-xs font-medium text-foreground"
-                    htmlFor="chain-out-select"
-                  >
-                    {routeMode === "global"
-                      ? "目标出站节点（全部流量走这里）"
-                      : "未命中分流规则时的默认出站"}
-                  </label>
-                  <select
-                    className="block h-9 w-full rounded-lg border border-divider bg-background px-2.5 text-xs text-foreground"
-                    id="chain-out-select"
-                    value={defaultOutboundId}
-                    onChange={(e) => {
-                      setDefaultOutboundId(e.target.value);
-                      setEditorDiag(null);
-                    }}
-                  >
-                    {routeMode === "split" ? (
-                      <>
-                        <option value="">直连（由前置服务器本机出网）</option>
-                        <option value="block">
-                          阻断（仅放行下方分流规则命中的流量）
-                        </option>
-                      </>
-                    ) : (
-                      <option value="">-- 请选择目标出站节点 --</option>
-                    )}
-                    {externalOutbounds.length > 0 && (
-                      <optgroup label="外部录入 / 导入出站（家宽 / 第三方）">
-                        {externalOutbounds.map((item) => (
-                          <option key={item.id} value={String(item.id)}>
-                            {item.name} — {shortProtoLabel(item)} ·{" "}
-                            {item.listen}:{item.port}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {serverOutbounds.length > 0 && (
-                      <optgroup label="本面板其他服务器节点">
-                        {serverOutbounds.map((item) => (
-                          <option key={item.id} value={String(item.id)}>
-                            [{item.nodeName}] {item.name} —{" "}
-                            {shortProtoLabel(item)} :
-                            {item.reuse443 ? 443 : item.port}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                  </select>
-                </div>
-
-                {selectedInbound && (
-                  <OutboundIPSelect
-                    kernelType={selectedInbound.kernelType}
-                    value={outboundIpStrategy}
-                    onChange={(v) =>
-                      setOutboundIpStrategy(v as typeof outboundIpStrategy)
-                    }
-                  />
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* ② 路由规则（连接入站和出站的核心面板） */}
-          <div className="space-y-3 rounded-xl border border-secondary/30 bg-content1 p-4 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-1.5 text-sm font-semibold text-secondary-700 dark:text-secondary">
-                  <Route className="h-4 w-4" />
-                  <span>② 路由规则（连接入站与出站）</span>
-                </div>
-                <p className="mt-0.5 text-xs text-default-500">
-                  决定来自「① 入站」的流量如何匹配到「③
-                  出站」：可一键全局转发，也可像 3x-ui 一样按
-                  AI/流媒体/自定义域名精细分流
-                </p>
-              </div>
-              <Segmented
-                options={[
-                  ["global", "全局走所选出站"],
-                  ["split", "按规则分流（3x-ui 模式）"],
-                ]}
-                value={routeMode}
-                onChange={(v) => setRouteMode(v as RouteMode)}
-              />
-            </div>
-
-            {routeMode === "global" ? (
-              <div className="rounded-lg border border-dashed border-divider bg-surface-subtle/50 px-4 py-3 text-xs text-default-600">
-                <strong>当前策略（全局链式）</strong>：所有进入{" "}
-                <strong className="text-foreground">
-                  {selectedInbound?.name || "所选入站"}
-                </strong>{" "}
-                的流量，将 100% 由{" "}
-                <strong className="text-foreground">
-                  {selectedInbound?.nodeName || "前置服务器"}
-                </strong>{" "}
-                的内核直接路由至{" "}
-                <strong className="text-success-700 dark:text-success">
-                  {defaultOutboundId && defaultOutboundId !== "block"
-                    ? inboundById.get(Number(defaultOutboundId))?.name ||
-                      "目标出站"
-                    : "（请在右侧选择出站）"}
-                </strong>{" "}
-                出网。
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs text-default-500">
-                  <span>
-                    按从上到下顺序匹配，先命中先生效；未命中的流量走右侧设置的「默认出站」（如直连）
-                  </span>
-                </div>
-                <SplitRulesEditor
-                  categories={categories}
-                  rules={splitRules}
-                  targets={outboundTargets}
-                  onChange={setSplitRules}
-                  onChooseTarget={(idx) => setPickingRuleIndex(idx)}
-                />
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 3: OUTBOUND MANAGEMENT (3x-ui Outbounds) */}
+      {/* TAB 2: OUTBOUND MANAGEMENT (3x-ui Outbounds) */}
       {tab === "outbounds" && (
         <div className="space-y-3">
           <PageToolbar
@@ -1366,6 +1499,17 @@ export default function ChainPage() {
             search={search}
             onSearch={setSearch}
           >
+            <Button
+              color="secondary"
+              isDisabled={externalOutbounds.length === 0}
+              isLoading={probingAllOutbounds}
+              size="sm"
+              startContent={<RefreshCw className="h-3.5 w-3.5" />}
+              variant="flat"
+              onPress={() => void probeAllOutbounds()}
+            >
+              {probingAllOutbounds ? "探测中..." : "一键测出站"}
+            </Button>
             <Button
               color="primary"
               size="sm"
@@ -1389,13 +1533,16 @@ export default function ChainPage() {
                         (sr) => sr.outboundId === item.id,
                       ),
                   );
+                  const details = outboundDetailItems(item);
+                  const probe = item.probe;
+                  const isProbing = probingOutboundIds.has(item.id);
 
                   return (
                     <div
                       key={item.id}
                       className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs hover:bg-surface-subtle"
                     >
-                      <div className="min-w-[200px] flex-1">
+                      <div className="min-w-[240px] flex-1 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-semibold text-foreground">
                             {item.name}
@@ -1403,18 +1550,91 @@ export default function ChainPage() {
                           <Chip color="warning" size="sm" variant="flat">
                             {shortProtoLabel(item)}
                           </Chip>
-                          <span className="font-mono text-default-500">
+                          <span className="font-mono text-default-600">
                             {item.listen}:{item.port}
                           </span>
+                          {usedBy.length > 0 ? (
+                            <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+                              已被 {usedBy.map((u) => u.name).join("、")} 引用
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-default-100 px-2 py-0.5 text-[10px] text-default-500">
+                              未被路由引用
+                            </span>
+                          )}
                         </div>
-                        <div className="mt-0.5 text-[11px] text-default-400">
-                          {usedBy.length > 0
-                            ? `正在被 ${usedBy.map((u) => `「${u.name}」`).join("、")} 引用`
-                            : "尚未被路由规则引用"}
-                        </div>
+
+                        {/* 协议核心详情参数 */}
+                        {details.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {details.map((d, idx) => (
+                              <span
+                                key={`${d.label}-${idx}`}
+                                className="inline-flex items-center gap-1 rounded border border-divider bg-surface-subtle/70 px-2 py-0.5 text-[11px]"
+                              >
+                                <span className="text-default-400">
+                                  {d.label}:
+                                </span>
+                                <span className="font-mono text-foreground">
+                                  {d.value}
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      {/* 主控端延迟 / 连通测试结果 */}
+                      <div className="flex shrink-0 items-center gap-2">
+                        {probe ? (
+                          probe.skipped ? (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full bg-default-100 px-2.5 py-1 text-[11px] text-default-500"
+                              title="UDP 协议跳过主控 TCP 探测"
+                            >
+                              UDP 跳过
+                            </span>
+                          ) : probe.ok ? (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-mono text-[11px] font-medium ${
+                                (probe.latencyMs ?? 0) < 150
+                                  ? "bg-success/15 text-success-700 dark:text-success"
+                                  : "bg-warning/15 text-warning-700 dark:text-warning"
+                              }`}
+                              title="主控服务器直连该出站端口的 TCP 延迟"
+                            >
+                              <CheckCircle2 className="h-3 w-3" />
+                              主控 {probe.latencyMs} ms
+                            </span>
+                          ) : (
+                            <span
+                              className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-full bg-danger/15 px-2.5 py-1 text-[11px] font-medium text-danger"
+                              title={probe.error || "主控连接该出站超时或被拒"}
+                            >
+                              <XCircle className="h-3 w-3 shrink-0" />
+                              <span className="truncate">
+                                不通{probe.error ? ` · ${probe.error}` : ""}
+                              </span>
+                            </span>
+                          )
+                        ) : (
+                          <span className="text-[11px] text-default-400">
+                            未测延迟
+                          </span>
+                        )}
+
+                        <RowActionButton
+                          onPress={() => void probeSingleOutbound(item.id)}
+                        >
+                          <span className="inline-flex items-center gap-1 text-secondary-700 dark:text-secondary">
+                            {isProbing ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Activity className="h-3 w-3" />
+                            )}
+                            {isProbing ? "测速中" : "测延迟"}
+                          </span>
+                        </RowActionButton>
                         <RowActionButton onPress={() => setEditExternal(item)}>
                           <span className="inline-flex items-center gap-1">
                             <Pencil className="h-3 w-3" />
@@ -1446,9 +1666,10 @@ export default function ChainPage() {
         onClose={() => setAddOutboundOpen(false)}
         onCreated={(createdId) => {
           void load().then(() => {
-            if (tab === "editor") {
+            if (tab === "rules" && ruleSubTab === "edit") {
               setDefaultOutboundId(String(createdId));
             }
+            void probeSingleOutbound(createdId);
           });
         }}
       />

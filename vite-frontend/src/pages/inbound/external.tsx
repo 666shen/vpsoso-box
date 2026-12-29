@@ -17,6 +17,7 @@ import {
   type ManualNode,
   ManualNodeFields,
   emptyManualNode,
+  manualNodeFromInbound,
   manualNodeLink,
 } from "@/pages/inbound/manual-node";
 import { TagInput } from "@/pages/inbound/tags";
@@ -31,11 +32,9 @@ import {
   ModalFooter,
   ModalHeader,
 } from "@/shadcn-bridge/heroui/modal";
-import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
 import { Switch } from "@/shadcn-bridge/heroui/switch";
 
-const modalBase =
-  "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden";
+const modalBase = "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden";
 
 /** Label shown where a panel-managed inbound shows its node or kernel. */
 export const EXTERNAL_LABEL = "导入的节点";
@@ -354,17 +353,6 @@ export function ImportModal({
   );
 }
 
-interface EditForm {
-  name: string;
-  host: string;
-  port: string;
-  method: string;
-  password: string;
-  link: string;
-  remark: string;
-  relayOnly: boolean;
-}
-
 export function ExternalEditModal({
   item,
   ssMethods,
@@ -376,47 +364,70 @@ export function ExternalEditModal({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [form, setForm] = useState<EditForm | null>(null);
+  const [editMode, setEditMode] = useState<"fields" | "link">("fields");
+  const [manual, setManual] = useState<ManualNode | null>(null);
+  const [name, setName] = useState("");
+  const [host, setHost] = useState("");
+  const [port, setPort] = useState("");
+  const [link, setLink] = useState("");
+  const [remark, setRemark] = useState("");
+  const [relayOnly, setRelayOnly] = useState(true);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    setForm(
-      item
-        ? {
-            name: item.name,
-            host: item.listen,
-            port: String(item.port),
-            method: item.settings.method ?? "",
-            password: item.settings.password ?? "",
-            link: "",
-            remark: item.remark,
-            relayOnly: item.relayOnly,
-          }
-        : null,
-    );
+    if (!item) {
+      setManual(null);
+
+      return;
+    }
+    const parsed = manualNodeFromInbound(item);
+
+    setManual(parsed);
+    setEditMode(parsed ? "fields" : "link");
+    setName(item.name);
+    setHost(item.listen);
+    setPort(String(item.port));
+    setLink("");
+    setRemark(item.remark || "");
+    setRelayOnly(item.relayOnly);
   }, [item]);
 
-  // Nodes imported before other protocols were supported keep plain ss
-  // fields; newer ones store the full proxy and are replaced by a link.
-  const legacy = Boolean(item && !item.importedSummary);
-
-  const set = (patch: Partial<EditForm>) =>
-    setForm((p) => (p ? { ...p, ...patch } : p));
-
   const submit = async () => {
-    if (!item || !form) return;
+    if (!item) return;
+
+    let finalName = name.trim();
+    let finalHost = host.trim();
+    let finalPort = Number(port);
+    let finalLink = link.trim();
+
+    if (editMode === "fields" && manual) {
+      const built = manualNodeLink(manual);
+
+      if (built.error || !built.link) {
+        toast.error(built.error || "请完整填写协议参数");
+
+        return;
+      }
+      finalName = manual.name.trim() || `${manual.host.trim()}:${manual.port}`;
+      finalHost = manual.host.trim();
+      finalPort = Number(manual.port);
+      finalLink = built.link;
+    } else if (!finalName) {
+      toast.error("请填写出站名称");
+
+      return;
+    }
+
     setSaving(true);
     try {
       const res = await updateExternalInbound({
         id: item.id,
-        name: form.name,
-        host: form.host.trim(),
-        port: Number(form.port),
-        ...(legacy
-          ? { method: form.method, password: form.password }
-          : { link: form.link.trim() }),
-        remark: form.remark,
-        relayOnly: form.relayOnly,
+        name: finalName,
+        host: finalHost,
+        port: finalPort,
+        ...(finalLink ? { link: finalLink } : {}),
+        remark: remark.trim(),
+        relayOnly,
       });
 
       if (res.code !== 0) {
@@ -427,7 +438,7 @@ export function ExternalEditModal({
       if (res.msg && res.msg !== "操作成功") {
         toast(res.msg, { icon: "⚠️" });
       } else {
-        toast.success("已保存");
+        toast.success("出站参数已保存并同步到关联内核");
       }
       onSaved();
       onClose();
@@ -436,101 +447,92 @@ export function ExternalEditModal({
     }
   };
 
-  const methods =
-    form?.method && !ssMethods.includes(form.method)
-      ? [...ssMethods, form.method]
-      : ssMethods;
-
   return (
     <Modal
       classNames={{ base: modalBase }}
       isOpen={Boolean(item)}
       placement="center"
       scrollBehavior="inside"
-      size="lg"
+      size="2xl"
       onOpenChange={(open) => !open && onClose()}
     >
       <ModalContent>
         <ModalHeader className="flex flex-col gap-1">
-          <h2 className="text-lg font-bold">编辑导入的节点</h2>
+          <h2 className="text-lg font-bold">编辑出站参数</h2>
           <p className="text-small font-normal text-default-500">
-            只修改面板里的记录；原服务器上的配置变了才需要在这里同步
+            按协议完整回显当前参数；保存后会自动同步到所有引用该出站的路由规则与内核
           </p>
         </ModalHeader>
-        <ModalBody>
-          {form && (
-            <div className="space-y-3">
-              <Input
-                label="名称"
-                value={form.name}
-                variant="bordered"
-                onChange={(e) => set({ name: e.target.value })}
-              />
-              <div className="grid grid-cols-3 gap-3">
-                <div className="col-span-2">
-                  <Input
-                    label="地址"
-                    value={form.host}
-                    variant="bordered"
-                    onChange={(e) => set({ host: e.target.value })}
-                  />
-                </div>
-                <Input
-                  label="端口"
-                  type="number"
-                  value={form.port}
-                  variant="bordered"
-                  onChange={(e) => set({ port: e.target.value })}
-                />
-              </div>
-              {legacy ? (
-                <>
-                  <Select
-                    label="加密方式"
-                    selectedKeys={form.method ? [form.method] : []}
-                    onSelectionChange={(keys) =>
-                      set({ method: String(Array.from(keys)[0] ?? "") })
-                    }
-                  >
-                    {methods.map((m) => (
-                      <SelectItem key={m} textValue={m}>
-                        {m}
-                      </SelectItem>
-                    ))}
-                  </Select>
-                  <Input
-                    label="密码"
-                    value={form.password}
-                    variant="bordered"
-                    onChange={(e) => set({ password: e.target.value })}
-                  />
-                </>
-              ) : (
-                <Textarea
-                  description={`当前：${item?.importedSummary ?? ""}。原节点的密码、密钥等参数变了时，粘贴新的分享链接或节点行替换；留空保持不变`}
-                  label="用新链接替换参数（可选）"
-                  minRows={2}
-                  placeholder="vless://... / ss://..."
-                  value={form.link}
-                  variant="bordered"
-                  onChange={(e) => set({ link: e.target.value })}
+        <ModalBody className="space-y-3">
+          {item && (
+            <>
+              {manual && (
+                <Segmented
+                  options={[
+                    ["fields", "按协议编辑参数"],
+                    ["link", "粘贴新链接整串替换"],
+                  ]}
+                  value={editMode}
+                  onChange={(v) => setEditMode(v as "fields" | "link")}
                 />
               )}
+
+              {editMode === "fields" && manual ? (
+                <ManualNodeFields
+                  ssMethods={ssMethods}
+                  value={manual}
+                  onChange={setManual}
+                />
+              ) : (
+                <div className="space-y-3">
+                  <Input
+                    label="名称"
+                    value={name}
+                    variant="bordered"
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="col-span-2">
+                      <Input
+                        label="地址"
+                        value={host}
+                        variant="bordered"
+                        onChange={(e) => setHost(e.target.value)}
+                      />
+                    </div>
+                    <Input
+                      label="端口"
+                      type="number"
+                      value={port}
+                      variant="bordered"
+                      onChange={(e) => setPort(e.target.value)}
+                    />
+                  </div>
+                  <Textarea
+                    description={`当前：${item.importedSummary || item.protocol.toUpperCase()}。粘贴新链接可整串覆盖协议与密钥；留空则仅修改上方名称/地址/端口`}
+                    label="粘贴新分享链接覆盖（可选）"
+                    minRows={3}
+                    placeholder="socks5://... / http://... / ss://... / vless://..."
+                    value={link}
+                    variant="bordered"
+                    onChange={(e) => setLink(e.target.value)}
+                  />
+                </div>
+              )}
+
               <Input
-                label="备注"
-                value={form.remark}
+                label="备注（可选）"
+                placeholder="例如：美国双 ISP 家宽 / 落地出口"
+                value={remark}
                 variant="bordered"
-                onChange={(e) => set({ remark: e.target.value })}
+                onChange={(e) => setRemark(e.target.value)}
               />
-              <Checkbox
-                isSelected={form.relayOnly}
-                onValueChange={(v) => set({ relayOnly: v })}
-              >
+              <Checkbox isSelected={relayOnly} onValueChange={setRelayOnly}>
                 <span className="text-sm">
-                  只通过我的转发访问（订阅里不放直连，只放中转线路）
+                  仅作为链式出站 / 中转出口（不直接暴露在普通客户端订阅中）
                 </span>
               </Checkbox>
-            </div>
+            </>
           )}
         </ModalBody>
         <ModalFooter>
@@ -538,7 +540,7 @@ export function ExternalEditModal({
             取消
           </Button>
           <Button color="primary" isLoading={saving} onPress={submit}>
-            保存
+            保存参数
           </Button>
         </ModalFooter>
       </ModalContent>

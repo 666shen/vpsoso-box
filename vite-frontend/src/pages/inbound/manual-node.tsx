@@ -1,3 +1,5 @@
+import type { InboundApiItem } from "@/api/types";
+
 import { Segmented } from "@/pages/subscription/controls";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
@@ -276,6 +278,209 @@ export function manualNodeLink(n: ManualNode): {
       return { link: `http://${auth}${addr}${tag}` };
     }
   }
+}
+
+function asStr(v: unknown): string {
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+
+  return "";
+}
+
+function asRecord(v: unknown): Record<string, unknown> {
+  return v && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : {};
+}
+
+function normalizeManualProtocol(raw: string): ManualProtocol | null {
+  switch (raw.toLowerCase().trim()) {
+    case "ss":
+    case "shadowsocks":
+      return "ss";
+    case "socks":
+    case "socks5":
+      return "socks5";
+    case "http":
+      return "http";
+    case "vless":
+      return "vless";
+    case "vmess":
+      return "vmess";
+    case "trojan":
+      return "trojan";
+    case "hysteria2":
+    case "hy2":
+      return "hysteria2";
+    case "tuic":
+      return "tuic";
+    case "anytls":
+      return "anytls";
+    default:
+      return null;
+  }
+}
+
+/**
+ * Reconstructs a full protocol-specific ManualNode from a stored external
+ * inbound (parsing its Mihomo proxy JSON in `item.extra` or legacy `settings`),
+ * so editing an outbound shows and preserves every field instead of blanking them.
+ */
+export function manualNodeFromInbound(item: InboundApiItem): ManualNode | null {
+  let proxy: Record<string, unknown> = {};
+
+  if (item.extra && item.extra.trim()) {
+    try {
+      const parsed = JSON.parse(item.extra);
+
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        proxy = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Fall back to legacy item.settings below
+    }
+  }
+
+  const proto = normalizeManualProtocol(
+    asStr(proxy.type) || item.protocol || "",
+  );
+
+  if (!proto) return null;
+
+  const base = emptyManualNode();
+  const netRaw = asStr(proxy.network).toLowerCase();
+  const network: Network =
+    netRaw === "ws" || netRaw === "grpc" ? netRaw : "tcp";
+  const wsOpts = asRecord(proxy["ws-opts"]);
+  const wsHeaders = asRecord(wsOpts.headers);
+  const grpcOpts = asRecord(proxy["grpc-opts"]);
+  const realityOpts = asRecord(proxy["reality-opts"]);
+
+  let security: Security = "none";
+
+  if (alwaysTLS(proto)) {
+    security = "tls";
+  } else if (proto === "vless") {
+    if (Object.keys(realityOpts).length > 0) security = "reality";
+    else if (proxy.tls) security = "tls";
+  } else if (proto === "vmess") {
+    security = proxy.tls ? "tls" : "none";
+  }
+
+  return {
+    ...base,
+    protocol: proto,
+    name: item.name || asStr(proxy.name),
+    host: asStr(proxy.server) || item.listen || item.shareHost || "",
+    port: String(proxy.port ?? item.port ?? ""),
+    method:
+      asStr(proxy.cipher) || item.settings?.method || "2022-blake3-aes-128-gcm",
+    uuid: asStr(proxy.uuid) || item.settings?.uuid || "",
+    password: asStr(proxy.password) || item.settings?.password || "",
+    username: asStr(proxy.username) || item.settings?.username || "",
+    alterId: asStr(proxy.alterId ?? "0") || "0",
+    flow: asStr(proxy.flow) || item.settings?.flow || "",
+    security,
+    sni: asStr(proxy.servername) || asStr(proxy.sni) || "",
+    fingerprint: asStr(proxy["client-fingerprint"]) || "",
+    insecure: Boolean(proxy["skip-cert-verify"]),
+    publicKey: asStr(realityOpts["public-key"]) || "",
+    shortId: asStr(realityOpts["short-id"]) || "",
+    network,
+    path: asStr(wsOpts.path) || "",
+    wsHost: asStr(wsHeaders.Host) || asStr(wsHeaders.host) || "",
+    serviceName: asStr(grpcOpts["grpc-service-name"]) || "",
+    obfsPassword: asStr(proxy["obfs-password"]) || "",
+    ports: asStr(proxy.ports) || "",
+    congestion: asStr(proxy["congestion-controller"]) || "bbr",
+  };
+}
+
+/** Concise per-protocol summary badges for displaying outbound details in tables/cards. */
+export function outboundDetailItems(
+  item: InboundApiItem,
+): Array<{ label: string; value: string }> {
+  const n = manualNodeFromInbound(item);
+  const out: Array<{ label: string; value: string }> = [];
+
+  if (!n) {
+    if (item.importedSummary) {
+      out.push({ label: "协议", value: item.importedSummary });
+    }
+
+    return out;
+  }
+
+  switch (n.protocol) {
+    case "ss":
+      if (n.method) out.push({ label: "加密", value: n.method });
+      out.push({ label: "密码", value: n.password ? "已设置" : "未设置" });
+      break;
+    case "socks5":
+    case "http":
+      if (n.username || n.password) {
+        out.push({
+          label: "认证",
+          value: n.username
+            ? `${n.username} / ${n.password ? "已设密码" : "无密码"}`
+            : "已设密码",
+        });
+      } else {
+        out.push({ label: "认证", value: "无鉴权" });
+      }
+      break;
+    case "vless":
+      out.push({ label: "传输", value: n.network.toUpperCase() });
+      out.push({
+        label: "安全",
+        value:
+          n.security === "reality"
+            ? "Reality"
+            : n.security === "tls"
+              ? "TLS"
+              : "无",
+      });
+      if (n.flow) out.push({ label: "Flow", value: n.flow });
+      if (n.sni) out.push({ label: "SNI", value: n.sni });
+      break;
+    case "vmess":
+      out.push({ label: "传输", value: n.network.toUpperCase() });
+      out.push({ label: "安全", value: n.security === "tls" ? "TLS" : "无" });
+      if (n.sni) out.push({ label: "SNI", value: n.sni });
+      break;
+    case "trojan":
+      out.push({ label: "传输", value: n.network.toUpperCase() });
+      if (n.sni) out.push({ label: "SNI", value: n.sni });
+      out.push({ label: "密码", value: n.password ? "已设置" : "未设置" });
+      break;
+    case "hysteria2":
+      if (n.sni) out.push({ label: "SNI", value: n.sni });
+      if (n.obfsPassword) out.push({ label: "混淆", value: "Salamander" });
+      if (n.ports) out.push({ label: "端口跳跃", value: n.ports });
+      out.push({ label: "传输", value: "UDP / QUIC" });
+      break;
+    case "tuic":
+      if (n.sni) out.push({ label: "SNI", value: n.sni });
+      if (n.congestion) out.push({ label: "拥塞", value: n.congestion });
+      out.push({ label: "传输", value: "UDP / QUIC" });
+      break;
+    case "anytls":
+      if (n.sni) out.push({ label: "SNI", value: n.sni });
+      out.push({ label: "密码", value: n.password ? "已设置" : "未设置" });
+      break;
+  }
+
+  if (n.network === "ws" && n.path) {
+    out.push({ label: "路径", value: n.path });
+  }
+  if (n.network === "grpc" && n.serviceName) {
+    out.push({ label: "Service", value: n.serviceName });
+  }
+  if (item.remark) {
+    out.push({ label: "备注", value: item.remark });
+  }
+
+  return out;
 }
 
 // Select keys must not be empty; "" options travel under this one.

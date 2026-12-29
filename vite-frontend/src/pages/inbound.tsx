@@ -1,4 +1,3 @@
-import type { RemoteSourceItem } from "@/api";
 import type {
   InboundApiItem,
   KernelApiItem,
@@ -19,7 +18,6 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
-import { getStoredValue, setStoredValue } from "@/utils/identity-storage";
 import {
   batchDeleteInbounds,
   batchToggleInbounds,
@@ -28,7 +26,6 @@ import {
   getKernelCapabilities,
   getKernelList,
   getNodeList,
-  getRemoteSources,
   probeInbounds,
   regenerateInbound,
   resetInboundTraffic,
@@ -42,7 +39,6 @@ import {
 import { PageLoadingState } from "@/components/page-state";
 import {
   PageHeader,
-  PageTabs,
   PageToolbar,
   RowActionButton,
   StatusPill,
@@ -59,14 +55,7 @@ import { LatencyCell } from "@/components/latency-cell";
 import { RouteModal } from "@/components/route-modal";
 import { LatencyTrendModal } from "@/components/lazy-charts";
 import { ActionSheet } from "@/components/action-sheet";
-import {
-  EXTERNAL_LABEL,
-  ExternalEditModal,
-  ImportModal,
-} from "@/pages/inbound/external";
 import { InboundFormModal } from "@/pages/inbound/inbound-form-modal";
-import { type NodeHubState } from "@/pages/node-hub";
-import { RemoteSourcesSection } from "@/pages/inbound/sources";
 import { ShareModal, copyText } from "@/pages/inbound/share";
 import { TagChips, TagsModal, collectTags } from "@/pages/inbound/tags";
 import {
@@ -95,33 +84,6 @@ import { latestProbe } from "@/utils/latest-probe";
 const modalBase = "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden";
 
 type ConfirmAction = "delete" | "regenerate" | "reset";
-
-type PageTab = "inbounds" | "sources";
-
-const TAB_KEY = "flyx_inbound_tab";
-
-/** Remembers the selected tab; a convenience only, so storage errors are ignored. */
-function usePageTab(): [PageTab, (t: PageTab) => void] {
-  const [tab, setTabState] = useState<PageTab>(() => {
-    try {
-      const v = getStoredValue(localStorage, TAB_KEY);
-
-      return v === "sources" ? v : "inbounds";
-    } catch {
-      return "inbounds";
-    }
-  });
-  const setTab = useCallback((t: PageTab) => {
-    setTabState(t);
-    try {
-      setStoredValue(localStorage, TAB_KEY, t);
-    } catch {
-      // Ignored.
-    }
-  }, []);
-
-  return [tab, setTab];
-}
 
 const CONFIRM_TEXT: Record<
   ConfirmAction,
@@ -210,21 +172,12 @@ function detailRows(item: InboundApiItem): Array<[string, string]> {
   return rows;
 }
 
-/** Servers first, then hand-imported nodes, then each remote source. */
 function groupKeyOf(i: InboundApiItem): string {
-  if (!i.external) return String(i.nodeId);
-
-  return i.sourceId ? `source:${i.sourceId}` : "external";
+  return String(i.nodeId);
 }
 
 function groupLabelOf(i: InboundApiItem): string {
-  if (!i.external) return i.nodeName || `服务器 ${i.nodeId}`;
-
-  return i.sourceId ? `订阅源 · ${i.sourceName || i.sourceId}` : EXTERNAL_LABEL;
-}
-
-function groupRank(key: string): number {
-  return key.startsWith("source:") ? 2 : key === "external" ? 1 : 0;
+  return i.nodeName || `服务器 ${i.nodeId}`;
 }
 
 const PAGE = "inbound";
@@ -266,11 +219,8 @@ export default function InboundPage() {
     tags: string[];
     title: string;
   } | null>(null);
-  const [tab, setTab] = usePageTab();
   const navigate = useNavigate();
   const [sheetFor, setSheetFor] = useState<number | null>(null);
-  const [importOpen, setImportOpen] = useState(false);
-  const [externalEdit, setExternalEdit] = useState<InboundApiItem | null>(null);
 
   const [formOpen, setFormOpen] = useState(false);
   const [formInitial, setFormInitial] = useState<InboundForm>(() =>
@@ -299,11 +249,6 @@ export default function InboundPage() {
     id: number;
     name: string;
   } | null>(null);
-  const [sources, setSources] = useCachedState<RemoteSourceItem[]>(
-    PAGE,
-    "sources",
-    [],
-  );
   const loadingRef = useRef(false);
   const reloadPendingRef = useRef(false);
   const metadataLoadedAtRef = useRef(0);
@@ -324,22 +269,19 @@ export default function InboundPage() {
         // sources at most every thirty seconds.
         const metadata =
           !silent || Date.now() - metadataLoadedAtRef.current >= 30_000;
-        const [capsRes, nodeRes, kernelRes, inboundRes, sourceRes] =
-          await Promise.all([
-            metadata ? getKernelCapabilities() : null,
-            metadata ? getNodeList() : null,
-            metadata ? getKernelList() : null,
-            getInboundList(),
-            metadata ? getRemoteSources() : null,
-          ]);
+        const [capsRes, nodeRes, kernelRes, inboundRes] = await Promise.all([
+          metadata ? getKernelCapabilities() : null,
+          metadata ? getNodeList() : null,
+          metadata ? getKernelList() : null,
+          getInboundList(),
+        ]);
 
         if (metadata) metadataLoadedAtRef.current = Date.now();
         if (capsRes?.code === 0) setCaps(capsRes.data);
-        if (sourceRes?.code === 0) setSources(sourceRes.data ?? []);
         if (nodeRes?.code === 0) setNodes(nodeRes.data || []);
         if (kernelRes?.code === 0) setKernels(kernelRes.data || []);
         if (inboundRes.code === 0) {
-          const rows = inboundRes.data || [];
+          const rows = (inboundRes.data || []).filter((i) => !i.external);
 
           setInbounds((prev) => {
             const previous = new Map(prev.map((i) => [i.id, i]));
@@ -381,24 +323,29 @@ export default function InboundPage() {
     useCallback(() => loadData(false, { silent: true }), [loadData]),
   );
 
+  const selfInbounds = useMemo(
+    () => inbounds.filter((i) => !i.external),
+    [inbounds],
+  );
+
   const nodeOptions = useMemo(() => {
     const map = new Map<string, string>();
 
-    for (const i of inbounds) {
+    for (const i of selfInbounds) {
       map.set(groupKeyOf(i), groupLabelOf(i));
     }
 
     return [...map.entries()].sort((a, b) => a[1].localeCompare(b[1], "zh-CN"));
-  }, [inbounds]);
+  }, [selfInbounds]);
 
-  const allTags = useMemo(() => collectTags(inbounds), [inbounds]);
+  const allTags = useMemo(() => collectTags(selfInbounds), [selfInbounds]);
   // A remembered tag that no node carries any more filters nothing.
   const activeTag = allTags.includes(tagFilter) ? tagFilter : "";
 
   const filtered = useMemo(() => {
     const kw = searchKeyword.trim().toLowerCase();
 
-    return inbounds.filter(
+    return selfInbounds.filter(
       (i) =>
         (!nodeFilter || groupKeyOf(i) === nodeFilter) &&
         (!activeTag || (i.tags ?? []).includes(activeTag)) &&
@@ -415,16 +362,11 @@ export default function InboundPage() {
             .toLowerCase()
             .includes(kw)),
     );
-  }, [inbounds, searchKeyword, nodeFilter, activeTag]);
+  }, [selfInbounds, searchKeyword, nodeFilter, activeTag]);
 
-  // Keep imported nodes after self-hosted ones, sorted cleanly in one flat list.
   const flatFiltered = useMemo(
     () =>
       [...filtered].sort((a, b) => {
-        const ra = groupRank(groupKeyOf(a));
-        const rb = groupRank(groupKeyOf(b));
-
-        if (ra !== rb) return ra - rb;
         const ga = groupLabelOf(a).localeCompare(groupLabelOf(b), "zh-CN");
 
         if (ga !== 0) return ga;
@@ -437,14 +379,14 @@ export default function InboundPage() {
   const nodeCounts = useMemo(() => {
     const m = new Map<string, number>();
 
-    for (const i of inbounds) {
+    for (const i of selfInbounds) {
       const k = groupKeyOf(i);
 
       m.set(k, (m.get(k) ?? 0) + 1);
     }
 
     return m;
-  }, [inbounds]);
+  }, [selfInbounds]);
 
   const openCreate = () => {
     const firstKernelNode = kernels[0]?.nodeId;
@@ -463,12 +405,16 @@ export default function InboundPage() {
     setFormOpen(true);
   };
 
-  // Kernels live under 节点 → 内核.
+  // Kernels live under 服务器 → 配置 → ① 内核管理.
   const handleInstallFromForm = useCallback(
     (nodeId: number, kernelType: string) => {
       setFormOpen(false);
-      navigate("/node", {
-        state: { install: { nodeId, kernelType } } satisfies NodeHubState,
+      navigate("/gateway", {
+        state: {
+          tab: "kernels",
+          nodeId,
+          install: { nodeId, kernelType },
+        },
       });
     },
     [navigate],
@@ -616,9 +562,12 @@ export default function InboundPage() {
   };
 
   const runProbe = async () => {
+    const ids = selfInbounds.map((i) => i.id);
+
+    if (ids.length === 0) return;
     setProbing(true);
     try {
-      const res = await probeInbounds();
+      const res = await probeInbounds(ids);
 
       if (res.code !== 0) {
         toast.error(res.msg || "检测失败");
@@ -688,11 +637,7 @@ export default function InboundPage() {
     const unreachable =
       item.enabled && !kernelBad && probe !== undefined && !probe.ok;
     const running = item.enabled && !kernelBad && !unreachable;
-    const where = item.external
-      ? item.listen
-        ? `${item.listen} · 导入`
-        : EXTERNAL_LABEL
-      : `${item.nodeName} · ${KERNEL_LABELS[item.kernelType] ?? item.kernelType}`;
+    const where = `${item.nodeName} · ${KERNEL_LABELS[item.kernelType] ?? item.kernelType}`;
 
     const selected = selectMode && selectedIds.has(item.id);
     const hasProbeData = Boolean(
@@ -940,11 +885,7 @@ export default function InboundPage() {
                 <RowActionButton onPress={() => setSharing(item)}>
                   分享
                 </RowActionButton>
-                <RowActionButton
-                  onPress={() =>
-                    item.external ? setExternalEdit(item) : openEdit(item)
-                  }
-                >
+                <RowActionButton onPress={() => openEdit(item)}>
                   编辑
                 </RowActionButton>
                 <Switch
@@ -1063,11 +1004,7 @@ export default function InboundPage() {
             <RowActionButton onPress={() => setSharing(item)}>
               分享
             </RowActionButton>
-            <RowActionButton
-              onPress={() =>
-                item.external ? setExternalEdit(item) : openEdit(item)
-              }
-            >
+            <RowActionButton onPress={() => openEdit(item)}>
               编辑
             </RowActionButton>
           </div>
@@ -1086,321 +1023,287 @@ export default function InboundPage() {
     return <PageLoadingState message="正在加载..." />;
   }
 
-  const sheetItem = inbounds.find((i) => i.id === sheetFor) ?? null;
-  const tabs: Array<{ key: PageTab; label: string; badge?: React.ReactNode }> =
-    [
-      { key: "inbounds", label: "入站", badge: inbounds.length || undefined },
-      {
-        key: "sources",
-        label: "订阅源",
-        badge: sources.some((s) => s.lastError) ? (
-          <span className="text-danger">异常</span>
-        ) : (
-          sources.length || undefined
-        ),
-      },
-    ];
+  const sheetItem = selfInbounds.find((i) => i.id === sheetFor) ?? null;
 
-  const totalInboundFlow = inbounds.reduce(
+  const totalInboundFlow = selfInbounds.reduce(
     (sum, i) => sum + i.uploadBytes + i.downloadBytes,
     0,
   );
-  const enabledInboundCount = inbounds.filter((i) => i.enabled).length;
+  const enabledInboundCount = selfInbounds.filter((i) => i.enabled).length;
 
   return (
     <AnimatedPage className="px-3.5 py-3 lg:px-5 lg:py-3.5">
       <PageHeader
-        description="客户端最终连上的节点：在自己的服务器上搭建，或导入现成的"
+        description="管理自己服务器上部署的 Xray / sing-box 自建入站节点（外部出站请前往「链式代理 → 出站管理」，第三方订阅源请前往「订阅 → 外部订阅源」）"
         extra={
-          <>
-            <div className="-mb-3">
-              <PageTabs tabs={tabs} value={tab} onChange={setTab} />
-            </div>
-            <span className="hidden font-mono text-[11px] text-default-500 xl:inline">
-              启用 {enabledInboundCount}/{inbounds.length} · 累计{" "}
-              {formatTraffic(totalInboundFlow)}
-            </span>
-          </>
+          <span className="font-mono text-[11px] text-default-500">
+            入站 {enabledInboundCount}/{selfInbounds.length} 启用 · 累计{" "}
+            {formatTraffic(totalInboundFlow)}
+          </span>
         }
         title="节点"
       />
 
-      {tab === "sources" && (
-        <RemoteSourcesSection
-          sources={sources}
-          onChanged={() => loadData(false)}
-        />
-      )}
-
-      {tab === "inbounds" && (
-        <>
-          {!selectMode && (
-            <PageToolbar
-              more={[
-                {
-                  key: "import",
-                  label: "导入节点",
-                  onPress: () => setImportOpen(true),
-                },
-                {
-                  key: "batch",
-                  label: "批量操作",
-                  disabled: inbounds.length === 0,
-                  onPress: () => setSelectMode(true),
-                },
-              ]}
-              placeholder="搜索名称、服务器、协议、端口、标签"
-              primary={{
-                key: "create",
-                label: "新建入站",
-                disabled: kernels.length === 0,
-                onPress: openCreate,
-              }}
-              search={searchKeyword}
-              onSearch={setSearchKeyword}
+      <>
+        {!selectMode && (
+          <PageToolbar
+            more={[
+              {
+                key: "batch",
+                label: "批量操作",
+                disabled: selfInbounds.length === 0,
+                onPress: () => setSelectMode(true),
+              },
+            ]}
+            placeholder="搜索入站名称、服务器、协议、端口、标签"
+            primary={{
+              key: "create",
+              label: "新建入站",
+              disabled: kernels.length === 0,
+              onPress: openCreate,
+            }}
+            search={searchKeyword}
+            onSearch={setSearchKeyword}
+          >
+            <button
+              className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                probing
+                  ? "border-primary/50 bg-primary-100/90 text-primary-800 dark:bg-primary/20 dark:text-primary"
+                  : "border-border bg-content1 text-default-700 hover:border-primary/45 hover:bg-surface-subtle hover:text-foreground"
+              }`}
+              disabled={probing || selfInbounds.length === 0}
+              title="批量检测所有自建入站的连通性与延迟"
+              type="button"
+              onClick={runProbe}
             >
-              <button
-                className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
-                  probing
-                    ? "border-primary/50 bg-primary-100/90 text-primary-800 dark:bg-primary/20 dark:text-primary"
-                    : "border-border bg-content1 text-default-700 hover:border-primary/45 hover:bg-surface-subtle hover:text-foreground"
-                }`}
-                disabled={probing || inbounds.length === 0}
-                title="批量检测所有节点的连通性与延迟"
-                type="button"
-                onClick={runProbe}
-              >
-                {probing ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
-                )}
-                {probing ? "检测中..." : "一键测连通"}
-              </button>
-              {allTags.length > 0 && (
-                <div className="relative max-w-[8.5rem] shrink-0">
-                  <select
-                    aria-label="按标签筛选"
-                    className="h-8 w-full appearance-none truncate rounded-lg border border-border bg-content1 pl-2.5 pr-7 text-xs text-default-600 outline-none hover:border-primary/40 hover:text-foreground"
-                    value={activeTag}
-                    onChange={(e) => setTagFilter(e.target.value)}
-                  >
-                    <option value="">全部标签</option>
-                    {allTags.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-default-400" />
-                </div>
+              {probing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
               )}
-              <div className="inline-flex h-8 items-center rounded-lg border border-border bg-content1 p-0.5">
-                <button
-                  aria-pressed={viewMode === "table"}
-                  className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs transition-colors ${
-                    viewMode === "table"
-                      ? "bg-primary-100/90 font-medium text-primary-800 dark:bg-primary/20 dark:text-primary"
-                      : "text-default-500 hover:text-foreground"
-                  }`}
-                  title="高密度表格视图"
-                  type="button"
-                  onClick={() => setViewMode("table")}
+              {probing ? "检测中..." : "一键测连通"}
+            </button>
+            {allTags.length > 0 && (
+              <div className="relative max-w-[8.5rem] shrink-0">
+                <select
+                  aria-label="按标签筛选"
+                  className="h-8 w-full appearance-none truncate rounded-lg border border-border bg-content1 pl-2.5 pr-7 text-xs text-default-600 outline-none hover:border-primary/40 hover:text-foreground"
+                  value={activeTag}
+                  onChange={(e) => setTagFilter(e.target.value)}
                 >
-                  <Table2 className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">表格</span>
-                </button>
-                <button
-                  aria-pressed={viewMode === "card"}
-                  className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs transition-colors ${
-                    viewMode === "card"
-                      ? "bg-primary-100/90 font-medium text-primary-800 dark:bg-primary/20 dark:text-primary"
-                      : "text-default-500 hover:text-foreground"
-                  }`}
-                  title="自适应铺满卡片视图"
-                  type="button"
-                  onClick={() => setViewMode("card")}
-                >
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">卡片</span>
-                </button>
+                  <option value="">全部标签</option>
+                  {allTags.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-default-400" />
               </div>
-            </PageToolbar>
-          )}
-
-          {/* 服务器快捷筛选胶囊条（对标图二顶部节点筛选条） */}
-          {!selectMode && nodeOptions.length > 1 && (
-            <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+            )}
+            <div className="inline-flex h-8 items-center rounded-lg border border-border bg-content1 p-0.5">
               <button
+                aria-pressed={viewMode === "table"}
+                className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs transition-colors ${
+                  viewMode === "table"
+                    ? "bg-primary-100/90 font-medium text-primary-800 dark:bg-primary/20 dark:text-primary"
+                    : "text-default-500 hover:text-foreground"
+                }`}
+                title="高密度表格视图"
+                type="button"
+                onClick={() => setViewMode("table")}
+              >
+                <Table2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">表格</span>
+              </button>
+              <button
+                aria-pressed={viewMode === "card"}
+                className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs transition-colors ${
+                  viewMode === "card"
+                    ? "bg-primary-100/90 font-medium text-primary-800 dark:bg-primary/20 dark:text-primary"
+                    : "text-default-500 hover:text-foreground"
+                }`}
+                title="自适应铺满卡片视图"
+                type="button"
+                onClick={() => setViewMode("card")}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">卡片</span>
+              </button>
+            </div>
+          </PageToolbar>
+        )}
+
+        {/* 服务器快捷筛选胶囊条（对标图二顶部节点筛选条） */}
+        {!selectMode && nodeOptions.length > 1 && (
+          <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+            <button
+              className={`h-7 rounded-lg border px-2.5 text-xs transition-all ${
+                nodeFilter === ""
+                  ? "border-primary/50 bg-primary-100/90 font-medium text-primary-800 dark:bg-primary/20 dark:text-primary"
+                  : "border-border bg-content1 text-default-600 hover:border-primary/35 hover:text-foreground"
+              }`}
+              type="button"
+              onClick={() => setNodeFilter("")}
+            >
+              全部入站{" "}
+              <span className="font-mono text-[11px] opacity-75">
+                {selfInbounds.length}
+              </span>
+            </button>
+            {nodeOptions.map(([id, name]) => (
+              <button
+                key={id}
                 className={`h-7 rounded-lg border px-2.5 text-xs transition-all ${
-                  nodeFilter === ""
+                  nodeFilter === id
                     ? "border-primary/50 bg-primary-100/90 font-medium text-primary-800 dark:bg-primary/20 dark:text-primary"
                     : "border-border bg-content1 text-default-600 hover:border-primary/35 hover:text-foreground"
                 }`}
                 type="button"
-                onClick={() => setNodeFilter("")}
+                onClick={() => setNodeFilter(nodeFilter === id ? "" : id)}
               >
-                全部节点{" "}
-                <span className="font-mono text-[11px] opacity-75">
-                  {inbounds.length}
+                {name}{" "}
+                <span className="font-mono text-[11px] opacity-70">
+                  {nodeCounts.get(id) ?? 0}
                 </span>
               </button>
-              {nodeOptions.map(([id, name]) => (
-                <button
-                  key={id}
-                  className={`h-7 rounded-lg border px-2.5 text-xs transition-all ${
-                    nodeFilter === id
-                      ? "border-primary/50 bg-primary-100/90 font-medium text-primary-800 dark:bg-primary/20 dark:text-primary"
-                      : "border-border bg-content1 text-default-600 hover:border-primary/35 hover:text-foreground"
-                  }`}
-                  type="button"
-                  onClick={() => setNodeFilter(nodeFilter === id ? "" : id)}
-                >
-                  {name}{" "}
-                  <span className="font-mono text-[11px] opacity-70">
-                    {nodeCounts.get(id) ?? 0}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
+            ))}
+          </div>
+        )}
 
-          {selectMode && (
-            <div className="phone-sticky-bar sticky top-0 z-10 mb-2 flex flex-wrap items-center gap-2 border-b border-divider bg-background py-2">
-              <span className="text-sm text-default-600">
-                已选 {selectedIds.size} 个
-              </span>
-              <div className="ml-auto flex flex-wrap justify-end gap-2">
+        {selectMode && (
+          <div className="phone-sticky-bar sticky top-0 z-10 mb-2 flex flex-wrap items-center gap-2 border-b border-divider bg-background py-2">
+            <span className="text-sm text-default-600">
+              已选 {selectedIds.size} 个
+            </span>
+            <div className="ml-auto flex flex-wrap justify-end gap-2">
+              <Button
+                color="primary"
+                isDisabled={filtered.length === 0}
+                size="sm"
+                variant="flat"
+                onPress={toggleSelectAll}
+              >
+                {allFilteredSelected ? "取消全选" : "全选"}
+              </Button>
+              <Button
+                color="success"
+                isDisabled={selectedIds.size === 0 || batchToggling}
+                size="sm"
+                variant="flat"
+                onPress={() => runBatchToggle(true)}
+              >
+                启用
+              </Button>
+              <Button
+                color="warning"
+                isDisabled={selectedIds.size === 0 || batchToggling}
+                size="sm"
+                variant="flat"
+                onPress={() => runBatchToggle(false)}
+              >
+                停用
+              </Button>
+              <Button
+                isDisabled={selectedIds.size === 0}
+                size="sm"
+                variant="flat"
+                onPress={() => {
+                  const chosen = selfInbounds.filter((i) =>
+                    selectedIds.has(i.id),
+                  );
+                  // Start from the tags they all share.
+                  const shared = (chosen[0]?.tags ?? []).filter((t) =>
+                    chosen.every((i) => (i.tags ?? []).includes(t)),
+                  );
+
+                  setTagTarget({
+                    ids: chosen.map((i) => i.id),
+                    tags: shared,
+                    title: `已选 ${chosen.length} 个`,
+                  });
+                }}
+              >
+                标签
+              </Button>
+              <Button
+                color="danger"
+                isDisabled={selectedIds.size === 0}
+                size="sm"
+                variant="flat"
+                onPress={() => setBatchDeleteOpen(true)}
+              >
+                删除
+              </Button>
+              <Button size="sm" variant="light" onPress={exitSelectMode}>
+                完成
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {filtered.length === 0 ? (
+          <Card className="shadow-sm bg-default-50/50">
+            <CardBody className="text-center py-16 flex flex-col items-center justify-center gap-3">
+              <h3 className="text-lg font-medium">
+                {selfInbounds.length === 0 ? "暂无自建入站" : "没有匹配的入站"}
+              </h3>
+              <p className="text-default-500 text-sm max-w-sm">
+                {kernels.length === 0 && selfInbounds.length === 0
+                  ? "请先前往「服务器 → 配置」为服务器安装 Xray 或 sing-box 内核，再回到这里创建入站节点。"
+                  : selfInbounds.length === 0
+                    ? "点击右上角「新建入站」，选择协议模板即可快速创建（支持 443 复用与 Reality）。"
+                    : "换个关键词、服务器或标签试试。"}
+              </p>
+              {kernels.length === 0 && selfInbounds.length === 0 && (
                 <Button
                   color="primary"
-                  isDisabled={filtered.length === 0}
                   size="sm"
                   variant="flat"
-                  onPress={toggleSelectAll}
+                  onPress={() =>
+                    navigate("/gateway", {
+                      state: { tab: "kernels" },
+                    })
+                  }
                 >
-                  {allFilteredSelected ? "取消全选" : "全选"}
+                  去服务器配置安装内核
                 </Button>
-                <Button
-                  color="success"
-                  isDisabled={selectedIds.size === 0 || batchToggling}
-                  size="sm"
-                  variant="flat"
-                  onPress={() => runBatchToggle(true)}
-                >
-                  启用
-                </Button>
-                <Button
-                  color="warning"
-                  isDisabled={selectedIds.size === 0 || batchToggling}
-                  size="sm"
-                  variant="flat"
-                  onPress={() => runBatchToggle(false)}
-                >
-                  停用
-                </Button>
-                <Button
-                  isDisabled={selectedIds.size === 0}
-                  size="sm"
-                  variant="flat"
-                  onPress={() => {
-                    const chosen = inbounds.filter((i) =>
-                      selectedIds.has(i.id),
-                    );
-                    // Start from the tags they all share.
-                    const shared = (chosen[0]?.tags ?? []).filter((t) =>
-                      chosen.every((i) => (i.tags ?? []).includes(t)),
-                    );
-
-                    setTagTarget({
-                      ids: chosen.map((i) => i.id),
-                      tags: shared,
-                      title: `已选 ${chosen.length} 个`,
-                    });
-                  }}
-                >
-                  标签
-                </Button>
-                <Button
-                  color="danger"
-                  isDisabled={selectedIds.size === 0}
-                  size="sm"
-                  variant="flat"
-                  onPress={() => setBatchDeleteOpen(true)}
-                >
-                  删除
-                </Button>
-                <Button size="sm" variant="light" onPress={exitSelectMode}>
-                  完成
-                </Button>
+              )}
+            </CardBody>
+          </Card>
+        ) : viewMode === "card" ? (
+          <StaggerList className={gridClass}>
+            {flatFiltered.map((i, idx) => (
+              <StaggerItem key={i.id}>{renderInbound(i, idx)}</StaggerItem>
+            ))}
+          </StaggerList>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-border bg-content1 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+            <div className="min-w-[960px]">
+              <div
+                className={`hidden border-b border-border bg-surface-header px-3 py-2 text-[11px] font-semibold text-default-600 ${INBOUND_TABLE_GRID}`}
+              >
+                <div>状态</div>
+                <div>节点名称 / 标签</div>
+                <div>协议 / 端口</div>
+                <div>服务器 / 内核</div>
+                <div>连通性 / 延迟</div>
+                <div className="text-right">累计流量</div>
+                <div className="text-right">快捷操作</div>
               </div>
+              <StaggerList className={gridClass}>
+                {flatFiltered.map((i, idx) => (
+                  <StaggerItem key={i.id}>{renderInbound(i, idx)}</StaggerItem>
+                ))}
+              </StaggerList>
             </div>
-          )}
-
-          {filtered.length === 0 ? (
-            <Card className="shadow-sm bg-default-50/50">
-              <CardBody className="text-center py-16 flex flex-col items-center justify-center gap-3">
-                <h3 className="text-lg font-medium">
-                  {inbounds.length === 0 ? "暂无入站" : "没有匹配的入站"}
-                </h3>
-                <p className="text-default-500 text-sm max-w-sm">
-                  {kernels.length === 0 && inbounds.length === 0
-                    ? "先在服务器上安装内核，然后在这里创建 VLESS-Reality、Shadowsocks 等入站；也可以点“导入”，导入别处搭好的 ss 节点用来对接中转。"
-                    : inbounds.length === 0
-                      ? "点击“新建入站”，选择一个模板即可快速创建。"
-                      : "换个关键词、服务器或标签试试。"}
-                </p>
-                {kernels.length === 0 && inbounds.length === 0 && (
-                  <Button
-                    color="primary"
-                    size="sm"
-                    variant="flat"
-                    onPress={() =>
-                      navigate("/node", {
-                        state: { tab: "kernels" } satisfies NodeHubState,
-                      })
-                    }
-                  >
-                    去安装内核
-                  </Button>
-                )}
-              </CardBody>
-            </Card>
-          ) : viewMode === "card" ? (
-            <StaggerList className={gridClass}>
-              {flatFiltered.map((i, idx) => (
-                <StaggerItem key={i.id}>{renderInbound(i, idx)}</StaggerItem>
-              ))}
-            </StaggerList>
-          ) : (
-            <div className="overflow-x-auto rounded-xl border border-border bg-content1 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
-              <div className="min-w-[960px]">
-                <div
-                  className={`hidden border-b border-border bg-surface-header px-3 py-2 text-[11px] font-semibold text-default-600 ${INBOUND_TABLE_GRID}`}
-                >
-                  <div>状态</div>
-                  <div>节点名称 / 标签</div>
-                  <div>协议 / 端口</div>
-                  <div>服务器 / 内核</div>
-                  <div>连通性 / 延迟</div>
-                  <div className="text-right">累计流量</div>
-                  <div className="text-right">快捷操作</div>
-                </div>
-                <StaggerList className={gridClass}>
-                  {flatFiltered.map((i, idx) => (
-                    <StaggerItem key={i.id}>
-                      {renderInbound(i, idx)}
-                    </StaggerItem>
-                  ))}
-                </StaggerList>
-              </div>
-            </div>
-          )}
-        </>
-      )}
+          </div>
+        )}
+      </>
 
       <ActionSheet
         actions={
-          sheetItem?.external
+          sheetItem
             ? [
                 {
                   key: "share",
@@ -1416,12 +1319,24 @@ export default function InboundPage() {
                 {
                   key: "edit",
                   label: "编辑",
-                  onPress: () => setExternalEdit(sheetItem),
+                  onPress: () => openEdit(sheetItem),
                 },
                 {
                   key: "tags",
                   label: "标签",
                   onPress: () => openTags(sheetItem),
+                },
+                {
+                  key: "reset",
+                  label: "重置流量",
+                  onPress: () =>
+                    setConfirm({ action: "reset", item: sheetItem }),
+                },
+                {
+                  key: "regenerate",
+                  label: "换密钥",
+                  onPress: () =>
+                    setConfirm({ action: "regenerate", item: sheetItem }),
                 },
                 {
                   key: "delete",
@@ -1431,59 +1346,16 @@ export default function InboundPage() {
                     setConfirm({ action: "delete", item: sheetItem }),
                 },
               ]
-            : sheetItem
-              ? [
-                  {
-                    key: "share",
-                    label: "分享",
-                    color: "primary" as const,
-                    onPress: () => setSharing(sheetItem),
-                  },
-                  {
-                    key: "details",
-                    label: "参数",
-                    onPress: () => setDetails(sheetItem),
-                  },
-                  {
-                    key: "edit",
-                    label: "编辑",
-                    onPress: () => openEdit(sheetItem),
-                  },
-                  {
-                    key: "tags",
-                    label: "标签",
-                    onPress: () => openTags(sheetItem),
-                  },
-                  {
-                    key: "reset",
-                    label: "重置流量",
-                    onPress: () =>
-                      setConfirm({ action: "reset", item: sheetItem }),
-                  },
-                  {
-                    key: "regenerate",
-                    label: "换密钥",
-                    onPress: () =>
-                      setConfirm({ action: "regenerate", item: sheetItem }),
-                  },
-                  {
-                    key: "delete",
-                    label: "删除",
-                    color: "danger" as const,
-                    onPress: () =>
-                      setConfirm({ action: "delete", item: sheetItem }),
-                  },
-                ]
-              : []
+            : []
         }
         isOpen={Boolean(sheetItem)}
         subtitle={
           sheetItem &&
-          `${sheetItem.external ? EXTERNAL_LABEL : sheetItem.nodeName} · ${
-            sheetItem.listen === "::" || sheetItem.listen === "0.0.0.0"
-              ? ""
-              : `${sheetItem.listen}:`
-          }${sheetItem.port}`
+          `${sheetItem.nodeName} · ${
+            sheetItem.reuse443
+              ? "公网 :443 (443复用)"
+              : `${sheetItem.listen === "::" || sheetItem.listen === "0.0.0.0" ? "" : `${sheetItem.listen}:`}${sheetItem.port}`
+          }`
         }
         title={sheetItem?.name ?? ""}
         onClose={() => setSheetFor(null)}
@@ -1496,10 +1368,7 @@ export default function InboundPage() {
               </Chip>
               <TagChips tags={sheetItem.tags} />
               <Chip size="sm" variant="flat">
-                {sheetItem.external
-                  ? "导入"
-                  : (KERNEL_LABELS[sheetItem.kernelType] ??
-                    sheetItem.kernelType)}
+                {KERNEL_LABELS[sheetItem.kernelType] ?? sheetItem.kernelType}
               </Chip>
               {sheetItem.relayOnly && (
                 <Chip size="sm" variant="flat">
@@ -1524,11 +1393,6 @@ export default function InboundPage() {
                 {formatTraffic(sheetItem.downloadBytes)}
               </span>
             </div>
-            {sheetItem.external && (
-              <p className="text-xs text-default-500">
-                没有流量统计；原服务器上的配置变了，请在“编辑”里同步
-              </p>
-            )}
             {sheetItem.remark && (
               <p className="text-xs text-default-500">{sheetItem.remark}</p>
             )}
@@ -1537,33 +1401,16 @@ export default function InboundPage() {
       </ActionSheet>
 
       <ShareModal item={sharing} onClose={() => setSharing(null)} />
-      <ImportModal
-        isOpen={importOpen}
-        ssMethods={caps?.ssMethods ?? []}
-        tagSuggestions={allTags}
-        onClose={() => setImportOpen(false)}
-        onImported={() => loadData(false)}
-        onSourceAdded={() => {
-          setTab("sources");
-          loadData(false);
-        }}
-      />
       <TagsModal
         suggestions={allTags}
         target={tagTarget}
         onClose={() => setTagTarget(null)}
         onSaved={() => loadData(false)}
       />
-      <ExternalEditModal
-        item={externalEdit}
-        ssMethods={caps?.ssMethods ?? []}
-        onClose={() => setExternalEdit(null)}
-        onSaved={() => loadData(false)}
-      />
 
       <InboundFormModal
         caps={caps}
-        inbounds={inbounds}
+        inbounds={selfInbounds}
         initial={formInitial}
         isOpen={formOpen}
         kernels={kernels}

@@ -50,6 +50,7 @@ import { SubTrafficStats } from "@/components/lazy-charts";
 import {
   EmptyHint,
   PageHeader,
+  PageTabs,
   PageToolbar,
   RowActionButton,
   ToolbarButton,
@@ -61,6 +62,7 @@ import {
   useCachedState,
 } from "@/hooks/use-cached-state";
 import { QrImage, copyText, panelOrigin } from "@/pages/inbound/share";
+import { RemoteSourcesSection } from "@/pages/inbound/sources";
 import { SubClientGrid } from "@/pages/subscription/client-grid";
 import {
   EditorTabs,
@@ -336,7 +338,7 @@ function SubscriptionEditor({
     setOpts({ templates: { ...picked, [kind]: id || undefined } });
 
   const activeInbounds = useMemo(
-    () => inbounds.filter((i) => i.enabled),
+    () => inbounds.filter((i) => i.enabled && !(i.external && i.relayOnly)),
     [inbounds],
   );
 
@@ -921,6 +923,7 @@ const PAGE = "subscription";
 
 export default function SubscriptionPage() {
   const navigate = useNavigate();
+  const [subTab, setSubTab] = useState<"subs" | "sources">("subs");
   const [loading, setLoading] = useState(() => !pageCached(PAGE));
   const [subs, setSubs] = useCachedState<SubscriptionItem[]>(PAGE, "subs", []);
   const [regions, setRegions] = useCachedState<string[]>(PAGE, "regions", []);
@@ -1208,10 +1211,32 @@ export default function SubscriptionPage() {
       )
     );
 
+  const subTabs: Array<{
+    key: "subs" | "sources";
+    label: string;
+    badge?: React.ReactNode;
+  }> = [
+    { key: "subs", label: "订阅列表", badge: subs.length || undefined },
+    {
+      key: "sources",
+      label: "外部订阅源",
+      badge: sources.some((s) => s.lastError) ? (
+        <span className="text-danger">异常</span>
+      ) : (
+        sources.length || undefined
+      ),
+    },
+  ];
+
   return (
     <AnimatedPage className="space-y-3 px-3.5 py-3 lg:px-5 lg:py-3.5">
       <PageHeader
-        description="一条链接自动适配 Clash / Mihomo、sing-box、Surge、Shadowrocket 等客户端；新建时直接勾选节点并一键开启智能分流"
+        description="一条链接自动适配 Clash / Mihomo、sing-box、Surge、Shadowrocket 等客户端；也支持在「外部订阅源」拉取第三方订阅合并分发"
+        extra={
+          <div className="-mb-3">
+            <PageTabs tabs={subTabs} value={subTab} onChange={setSubTab} />
+          </div>
+        }
         title="订阅"
       />
 
@@ -1223,195 +1248,203 @@ export default function SubscriptionPage() {
         onClose={() => setTemplatesOpen(false)}
       />
 
-      <PageToolbar
-        placeholder="搜索订阅名称或备注"
-        primary={{
-          key: "create",
-          label: "新建订阅",
-          onPress: () => setDraft(draftFrom(undefined, groups, ruleGroups)),
-        }}
-        search={query}
-        onSearch={setQuery}
-      >
-        <ToolbarButton onPress={() => setTemplatesOpen(true)}>
-          <LayoutTemplate className="h-3.5 w-3.5" />
-          客户端模板
-          {templates.length > 0 && (
-            <span className="tabular-nums text-default-400">
-              {templates.length}
-            </span>
-          )}
-        </ToolbarButton>
-        <ToolbarButton onPress={() => setGroupsModalOpen(true)}>
-          <Layers className="h-3.5 w-3.5" />
-          高级节点组
-          {groups.length > 0 && (
-            <span className="tabular-nums text-default-400">
-              {groups.length}
-            </span>
-          )}
-        </ToolbarButton>
-      </PageToolbar>
-
-      {subs.length === 0 ? (
-        <EmptyHint
-          text={
-            inbounds.length === 0
-              ? "还没有节点。先在左侧「节点」页搭建或导入节点，再回到这里一键生成订阅"
-              : "点击右上角「新建订阅」，直选节点并开启分流规则，一条链接适配全部客户端"
-          }
-        />
+      {subTab === "sources" ? (
+        <RemoteSourcesSection sources={sources} onChanged={() => void load()} />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-border bg-content1 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
-          <div className="flex flex-col">
-            {shownSubs.map((s, i) => {
-              const chain = isChainSub(s);
+        <>
+          <PageToolbar
+            placeholder="搜索订阅名称或备注"
+            primary={{
+              key: "create",
+              label: "新建订阅",
+              onPress: () => setDraft(draftFrom(undefined, groups, ruleGroups)),
+            }}
+            search={query}
+            onSearch={setQuery}
+          >
+            <ToolbarButton onPress={() => setTemplatesOpen(true)}>
+              <LayoutTemplate className="h-3.5 w-3.5" />
+              客户端模板
+              {templates.length > 0 && (
+                <span className="tabular-nums text-default-400">
+                  {templates.length}
+                </span>
+              )}
+            </ToolbarButton>
+            <ToolbarButton onPress={() => setGroupsModalOpen(true)}>
+              <Layers className="h-3.5 w-3.5" />
+              高级节点组
+              {groups.length > 0 && (
+                <span className="tabular-nums text-default-400">
+                  {groups.length}
+                </span>
+              )}
+            </ToolbarButton>
+          </PageToolbar>
 
-              return (
-                <div
-                  key={s.id}
-                  className="list-row group flex cursor-pointer flex-wrap items-center gap-3 border-b border-divider px-3.5 py-3 transition-colors last:border-b-0 hover:bg-surface-subtle"
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setDetail(s)}
-                  onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return;
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setDetail(s);
-                    }
-                  }}
-                >
-                  <span
-                    className={`h-2 w-2 shrink-0 rounded-full ${s.active ? "bg-success" : s.enabled ? "bg-danger" : "bg-default-300"}`}
-                  />
+          {subs.length === 0 ? (
+            <EmptyHint
+              text={
+                inbounds.length === 0
+                  ? "还没有节点。先在左侧「节点」页搭建或导入节点，再回到这里一键生成订阅"
+                  : "点击右上角「新建订阅」，直选节点并开启分流规则，一条链接适配全部客户端"
+              }
+            />
+          ) : (
+            <div className="overflow-hidden rounded-xl border border-border bg-content1 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+              <div className="flex flex-col">
+                {shownSubs.map((s, i) => {
+                  const chain = isChainSub(s);
 
-                  <div className="min-w-[180px] flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-sm font-semibold text-foreground">
-                        {s.name}
-                      </span>
-                      {chain && (
-                        <Chip color="secondary" size="sm" variant="flat">
-                          链式订阅
-                        </Chip>
-                      )}
-                      {s.options?.rules && (
-                        <Chip color="primary" size="sm" variant="flat">
-                          智能分流
-                        </Chip>
-                      )}
-                      {stateChip(s)}
-                    </div>
-                    <div className="mt-0.5 truncate text-xs text-default-500">
-                      {s.nodeCount} 个节点
-                      {s.expireTime
-                        ? ` · ${expiryLabel(s.expireTime)}`
-                        : " · 永不过期"}
-                      {s.remark ? ` · ${s.remark}` : ""}
-                    </div>
-                    {s.trafficLimit > 0 && (
-                      <div className="mt-1.5 max-w-xs">
-                        <UsageBar s={s} track="bg-default-100" />
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="hidden w-36 shrink-0 text-right font-mono text-xs tabular-nums text-foreground sm:block">
-                    {formatTraffic(s.uploadBytes + s.downloadBytes)}
-                    <span className="text-default-400">
-                      {s.trafficLimit
-                        ? ` / ${formatTraffic(s.trafficLimit)}`
-                        : " · 不限"}
-                    </span>
-                  </div>
-
-                  <div
-                    className="ml-auto flex shrink-0 items-center gap-1.5 sm:ml-0"
-                    role="presentation"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <span className="hidden items-center transition-opacity lg:flex lg:opacity-0 lg:group-hover:opacity-100">
-                      <Button
-                        isIconOnly
-                        aria-label={`上移 ${s.name}`}
-                        className="text-default-500"
-                        isDisabled={i === 0}
-                        size="sm"
-                        title="上移"
-                        variant="light"
-                        onPress={() => void moveSub(s.id, shownSubs[i - 1].id)}
-                      >
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        isIconOnly
-                        aria-label={`下移 ${s.name}`}
-                        className="text-default-500"
-                        isDisabled={i === shownSubs.length - 1}
-                        size="sm"
-                        title="下移"
-                        variant="light"
-                        onPress={() => void moveSub(s.id, shownSubs[i + 1].id)}
-                      >
-                        <ArrowDown className="h-3.5 w-3.5" />
-                      </Button>
-                    </span>
-
-                    <RowActionButton
-                      onPress={() => copyText(url(s), "订阅链接已复制")}
-                    >
-                      <span className="inline-flex items-center gap-1 text-primary">
-                        <Copy className="h-3 w-3" />
-                        复制链接
-                      </span>
-                    </RowActionButton>
-                    <RowActionButton
-                      onPress={() => {
-                        setQrFor(null);
-                        setDetail(s);
+                  return (
+                    <div
+                      key={s.id}
+                      className="list-row group flex cursor-pointer flex-wrap items-center gap-3 border-b border-divider px-3.5 py-3 transition-colors last:border-b-0 hover:bg-surface-subtle"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setDetail(s)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setDetail(s);
+                        }
                       }}
                     >
-                      <span className="inline-flex items-center gap-1">
-                        <QrCode className="h-3 w-3" />
-                        客户端
-                      </span>
-                    </RowActionButton>
-                    <RowActionButton
-                      onPress={() =>
-                        chain
-                          ? navigate("/chain", { state: { editId: s.id } })
-                          : setDraft(draftFrom(s, groups, ruleGroups))
-                      }
-                    >
-                      <span className="inline-flex items-center gap-1">
-                        <Pencil className="h-3 w-3" />
-                        编辑
-                      </span>
-                    </RowActionButton>
-
-                    <span
-                      className="flex pl-0.5"
-                      title={
-                        s.enabled
-                          ? "已启用，点击停用订阅"
-                          : "已停用，点击启用订阅"
-                      }
-                    >
-                      <Switch
-                        aria-label={`${s.enabled ? "停用" : "启用"} ${s.name}`}
-                        isDisabled={toggling === s.id}
-                        isSelected={s.enabled}
-                        size="sm"
-                        onValueChange={() => toggle(s)}
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${s.active ? "bg-success" : s.enabled ? "bg-danger" : "bg-default-300"}`}
                       />
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+
+                      <div className="min-w-[180px] flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-sm font-semibold text-foreground">
+                            {s.name}
+                          </span>
+                          {chain && (
+                            <Chip color="secondary" size="sm" variant="flat">
+                              链式订阅
+                            </Chip>
+                          )}
+                          {s.options?.rules && (
+                            <Chip color="primary" size="sm" variant="flat">
+                              智能分流
+                            </Chip>
+                          )}
+                          {stateChip(s)}
+                        </div>
+                        <div className="mt-0.5 truncate text-xs text-default-500">
+                          {s.nodeCount} 个节点
+                          {s.expireTime
+                            ? ` · ${expiryLabel(s.expireTime)}`
+                            : " · 永不过期"}
+                          {s.remark ? ` · ${s.remark}` : ""}
+                        </div>
+                        {s.trafficLimit > 0 && (
+                          <div className="mt-1.5 max-w-xs">
+                            <UsageBar s={s} track="bg-default-100" />
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="hidden w-36 shrink-0 text-right font-mono text-xs tabular-nums text-foreground sm:block">
+                        {formatTraffic(s.uploadBytes + s.downloadBytes)}
+                        <span className="text-default-400">
+                          {s.trafficLimit
+                            ? ` / ${formatTraffic(s.trafficLimit)}`
+                            : " · 不限"}
+                        </span>
+                      </div>
+
+                      <div
+                        className="ml-auto flex shrink-0 items-center gap-1.5 sm:ml-0"
+                        role="presentation"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <span className="hidden items-center transition-opacity lg:flex lg:opacity-0 lg:group-hover:opacity-100">
+                          <Button
+                            isIconOnly
+                            aria-label={`上移 ${s.name}`}
+                            className="text-default-500"
+                            isDisabled={i === 0}
+                            size="sm"
+                            title="上移"
+                            variant="light"
+                            onPress={() =>
+                              void moveSub(s.id, shownSubs[i - 1].id)
+                            }
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            isIconOnly
+                            aria-label={`下移 ${s.name}`}
+                            className="text-default-500"
+                            isDisabled={i === shownSubs.length - 1}
+                            size="sm"
+                            title="下移"
+                            variant="light"
+                            onPress={() =>
+                              void moveSub(s.id, shownSubs[i + 1].id)
+                            }
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </Button>
+                        </span>
+
+                        <RowActionButton
+                          onPress={() => copyText(url(s), "订阅链接已复制")}
+                        >
+                          <span className="inline-flex items-center gap-1 text-primary">
+                            <Copy className="h-3 w-3" />
+                            复制链接
+                          </span>
+                        </RowActionButton>
+                        <RowActionButton
+                          onPress={() => {
+                            setQrFor(null);
+                            setDetail(s);
+                          }}
+                        >
+                          <span className="inline-flex items-center gap-1">
+                            <QrCode className="h-3 w-3" />
+                            客户端
+                          </span>
+                        </RowActionButton>
+                        <RowActionButton
+                          onPress={() =>
+                            setDraft(draftFrom(s, groups, ruleGroups))
+                          }
+                        >
+                          <span className="inline-flex items-center gap-1">
+                            <Pencil className="h-3 w-3" />
+                            编辑
+                          </span>
+                        </RowActionButton>
+
+                        <span
+                          className="flex pl-0.5"
+                          title={
+                            s.enabled
+                              ? "已启用，点击停用订阅"
+                              : "已停用，点击启用订阅"
+                          }
+                        >
+                          <Switch
+                            aria-label={`${s.enabled ? "停用" : "启用"} ${s.name}`}
+                            isDisabled={toggling === s.id}
+                            isSelected={s.enabled}
+                            size="sm"
+                            onValueChange={() => toggle(s)}
+                          />
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       {/* Detail: import into clients, QR code, traffic & reset/delete */}
