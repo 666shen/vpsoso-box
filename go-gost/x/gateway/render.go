@@ -220,6 +220,49 @@ func RenderCaddyfile(req ApplyRequest) (string, error) {
 	return b.String(), nil
 }
 
+// DecoyHTMLForTemplate returns the static HTML for a named decoy template.
+func DecoyHTMLForTemplate(name string) string {
+	switch strings.TrimSpace(name) {
+	case "cloud_status":
+		return CloudStatusDecoyHTML
+	case "minimal":
+		return MinimalDecoyHTML
+	default:
+		return DefaultDecoyHTML
+	}
+}
+
+// CloudStatusDecoyHTML is an infrastructure status page decoy template.
+const CloudStatusDecoyHTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>EdgeNet Status — All Systems Operational</title>
+<style>
+  body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:48px 20px}
+  .wrap{max-width:720px;margin:0 auto}
+  .banner{background:#10b981;color:#fff;padding:16px 20px;border-radius:10px;font-weight:600;margin-bottom:24px}
+  .row{background:#fff;border:1px solid #e2e8f0;padding:14px 18px;border-radius:8px;margin-bottom:10px;display:flex;justify-content:space-between}
+  .ok{color:#059669;font-weight:500}
+</style>
+</head>
+<body><div class="wrap">
+  <h1>EdgeNet Global Telemetry</h1>
+  <div class="banner">All Systems Operational — 99.98% 30-day uptime</div>
+  <div class="row"><span>North America Edge POP</span><span class="ok">Operational</span></div>
+  <div class="row"><span>Asia-Pacific Transit Backbone</span><span class="ok">Operational</span></div>
+  <div class="row"><span>Europe Anycast Ingress</span><span class="ok">Operational</span></div>
+  <div class="row"><span>DNS & TLS Certificate Authority</span><span class="ok">Operational</span></div>
+</div></body></html>`
+
+// MinimalDecoyHTML is a lightweight academic documentation mirror page.
+const MinimalDecoyHTML = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><title>Research Mirror</title></head>
+<body style="font-family:sans-serif;max-width:640px;margin:60px auto;color:#222">
+<h1>Static Archive Mirror</h1>
+<p>This node serves read-only scientific datasets over HTTPS (HTTP/2 &amp; TLS 1.3).</p>
+</body></html>`
+
 // DefaultDecoyHTML is a clean, realistic open-source AI model mirror landing
 // page served on Caddy :444 when probes hit an own-domain Reality fallback.
 const DefaultDecoyHTML = `<!DOCTYPE html>

@@ -128,3 +128,66 @@ func TestGatewayRouteRepositoryCRUD(t *testing.T) {
 		t.Fatalf("expected route deleted, got %+v err=%v", after, err)
 	}
 }
+
+func TestMergeUniqueUnlockTagsPreservesCustomTags(t *testing.T) {
+	got := mergeUniqueTags(
+		[]string{"美西家宽", "OpenAI-HK", "NF-Orig", "主力"},
+		[]string{"OpenAI-US", "Claude", "NF-Full", "TK-US"},
+	)
+	want := []string{"美西家宽", "主力", "OpenAI-US", "Claude", "NF-Full", "TK-US"}
+	if len(got) != len(want) {
+		t.Fatalf("expected %v, got %v", want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("tag[%d]: expected %q, got %q", i, want[i], got[i])
+		}
+	}
+}
+
+func TestUDP443Hysteria2CoexistsWithTCP443Reality(t *testing.T) {
+	h, r := openGatewayTestHandler(t)
+	now := time.Now().UnixMilli()
+
+	node := &model.Node{Name: "jp-edge", Secret: "sec-jp", ServerIP: "203.0.113.20", Status: 1}
+	if err := r.DB().Create(node).Error; err != nil {
+		t.Fatal(err)
+	}
+	sb := &model.NodeKernel{
+		NodeID: node.ID, KernelType: kernel.TypeSingbox, Version: "latest",
+		Status: "running", Enabled: 1, CreatedTime: now, UpdatedTime: now,
+	}
+	if err := r.DB().Create(sb).Error; err != nil {
+		t.Fatal(err)
+	}
+	hy2 := kernel.Inbound{
+		Protocol: kernel.ProtocolHysteria2,
+		Listen:   "::",
+		Port:     443,
+		Security: kernel.Security{
+			Type:     kernel.SecurityTLS,
+			SNI:      "hy2.vpsoso.com",
+			CertMode: kernel.CertModeFile,
+			CertFile: "/var/lib/caddy/caddy/certificates/acme/hy2.vpsoso.com/hy2.vpsoso.com.crt",
+			KeyFile:  "/var/lib/caddy/caddy/certificates/acme/hy2.vpsoso.com/hy2.vpsoso.com.key",
+		},
+	}
+	if err := kernel.Normalize(kernel.TypeSingbox, &hy2); err != nil {
+		t.Fatal(err)
+	}
+	row := model.NodeInbound{
+		KernelID: sb.ID, NodeID: node.ID, Name: "日本-Hy2-UDP443",
+		Enabled: 1, Reuse443: 1, CreatedTime: now, UpdatedTime: now,
+	}
+	if err := applyInboundToModel(hy2, &row); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CreateNodeInbound(&row); err != nil {
+		t.Fatal(err)
+	}
+
+	endpoints, _ := h.inboundEndpoints([]model.NodeInbound{row})
+	if len(endpoints) != 1 || endpoints[0].Port != 443 {
+		t.Fatalf("expected 1 UDP:443 endpoint, got %+v", endpoints)
+	}
+}

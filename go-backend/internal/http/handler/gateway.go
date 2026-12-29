@@ -574,6 +574,26 @@ func (h *Handler) gatewayApply(w http.ResponseWriter, r *http.Request) {
 	response.WriteJSON(w, response.OK(data))
 }
 
+func (h *Handler) gatewayListCerts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	var req struct {
+		NodeID int64 `json:"nodeId"`
+	}
+	if err := decodeJSON(r.Body, &req); err != nil || req.NodeID <= 0 {
+		response.WriteJSON(w, response.ErrDefault("请选择有效的服务器"))
+		return
+	}
+	res, err := h.wsServer.SendCommand(req.NodeID, "GatewayListCerts", map[string]interface{}{}, gatewayCommandTimeout)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault("获取 Caddy 证书列表失败: "+err.Error()))
+		return
+	}
+	response.WriteJSON(w, response.OK(res.Data))
+}
+
 func (h *Handler) gatewayScanNeighbors(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))

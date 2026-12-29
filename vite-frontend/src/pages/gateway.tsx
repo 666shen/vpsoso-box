@@ -88,6 +88,7 @@ export default function GatewayPage() {
   >("caddy_proxy");
   const [routePort, setRoutePort] = useState("8080");
   const [routeCF, setRouteCF] = useState(false);
+  const [routeDecoyTpl, setRouteDecoyTpl] = useState("ai_hub");
   const [routeRemark, setRouteRemark] = useState("");
   const [savingRoute, setSavingRoute] = useState(false);
 
@@ -232,6 +233,7 @@ export default function GatewayPage() {
     setRouteMode("caddy_proxy");
     setRoutePort("8080");
     setRouteCF(false);
+    setRouteDecoyTpl("ai_hub");
     setRouteRemark("");
     setRouteOpen(true);
   };
@@ -242,6 +244,7 @@ export default function GatewayPage() {
     setRouteMode(r.mode);
     setRoutePort(String(r.backendPort));
     setRouteCF(r.useCfHeaders);
+    setRouteDecoyTpl(r.decoyTemplate || "ai_hub");
     setRouteRemark(r.remark);
     setRouteOpen(true);
   };
@@ -261,6 +264,7 @@ export default function GatewayPage() {
         mode: routeMode,
         backendPort: Number(routePort) || 8080,
         useCfHeaders: routeCF,
+        decoyTemplate: routeDecoyTpl,
         remark: routeRemark.trim(),
       });
 
@@ -496,6 +500,21 @@ export default function GatewayPage() {
                       </>
                     )}
                   </div>
+                  {agent?.certs && agent.certs.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-1">
+                      {agent.certs.map((c) => (
+                        <Chip
+                          key={c.domain}
+                          color="success"
+                          size="sm"
+                          title={`可用于 sing-box Hysteria2/TUIC: ${c.certFile}`}
+                          variant="flat"
+                        >
+                          证书 {c.domain} (剩{c.daysLeft}天)
+                        </Chip>
+                      ))}
+                    </div>
+                  )}
                 </CardBody>
               </Card>
 
@@ -828,6 +847,26 @@ export default function GatewayPage() {
                 variant="bordered"
                 onChange={(e) => setRoutePort(e.target.value)}
               />
+              {routeMode === "reality_self" && (
+                <Select
+                  label="伪装站静态模板"
+                  selectedKeys={[routeDecoyTpl]}
+                  variant="bordered"
+                  onSelectionChange={(keys) =>
+                    setRouteDecoyTpl(String(Array.from(keys)[0] || "ai_hub"))
+                  }
+                >
+                  <SelectItem key="ai_hub" textValue="AI 模型镜像站">
+                    AI 模型镜像站（带 HuggingFace 302 防刷流重定向）
+                  </SelectItem>
+                  <SelectItem key="cloud_status" textValue="云服务状态页">
+                    云服务状态页（EdgeNet Status）
+                  </SelectItem>
+                  <SelectItem key="minimal" textValue="极简科研归档页">
+                    极简科研归档页（零外部链接）
+                  </SelectItem>
+                </Select>
+              )}
               {routeMode === "caddy_proxy" && (
                 <Switch isSelected={routeCF} size="sm" onValueChange={setRouteCF}>
                   <span className="text-xs">

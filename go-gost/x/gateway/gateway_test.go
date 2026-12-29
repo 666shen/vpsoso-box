@@ -1,10 +1,18 @@
 package gateway
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRenderNginxAndCaddyDualMode(t *testing.T) {
@@ -103,5 +111,49 @@ func TestManagerApplyWritesDecoyAndConfigs(t *testing.T) {
 	}
 	if _, err := os.Stat(cadPath); err != nil {
 		t.Errorf("Caddyfile not written: %v", err)
+	}
+}
+
+func TestListCaddyCertsDiscovery(t *testing.T) {
+	tmp := t.TempDir()
+	domDir := filepath.Join(tmp, "acme-v02", "hy2.vpsoso.com")
+	if err := os.MkdirAll(domDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(42),
+		Subject:      pkix.Name{CommonName: "hy2.vpsoso.com"},
+		Issuer:       pkix.Name{CommonName: "R11"},
+		DNSNames:     []string{"hy2.vpsoso.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(80 * 24 * time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crtPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	crtPath := filepath.Join(domDir, "hy2.vpsoso.com.crt")
+	keyPath := filepath.Join(domDir, "hy2.vpsoso.com.key")
+	if err := os.WriteFile(crtPath, crtPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("dummy-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	certs := ListCaddyCerts(tmp)
+	if len(certs) != 1 {
+		t.Fatalf("expected 1 cert, got %d", len(certs))
+	}
+	if certs[0].Domain != "hy2.vpsoso.com" || certs[0].CertFile != crtPath || certs[0].KeyFile != keyPath {
+		t.Errorf("unexpected cert info: %+v", certs[0])
+	}
+	if certs[0].DaysLeft < 70 {
+		t.Errorf("expected DaysLeft >= 70, got %d", certs[0].DaysLeft)
 	}
 }

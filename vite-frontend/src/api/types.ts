@@ -809,6 +809,15 @@ export interface GatewaySettingsApiItem {
   updatedTime: number;
 }
 
+export interface GatewayCertItem {
+  domain: string;
+  certFile: string;
+  keyFile: string;
+  issuer: string;
+  notAfter: number;
+  daysLeft: number;
+}
+
 export interface GatewayAgentStatus {
   nginxInstalled: boolean;
   nginxRunning: boolean;
@@ -823,6 +832,7 @@ export interface GatewayAgentStatus {
   nginxConfig?: string;
   caddyConfig?: string;
   logs?: string;
+  certs?: GatewayCertItem[];
 }
 
 export interface GatewayStatusResponse {
@@ -862,6 +872,24 @@ export interface NeighborScanResponse {
   scanned: number;
   matched: number;
   neighbors: NeighborScanResult[];
+}
+
+export interface UnlockProbeItem {
+  service: string;
+  status: "unlocked" | "partial" | "blocked" | "error";
+  region?: string;
+  detail?: string;
+  tag?: string;
+}
+
+export interface UnlockProbeResponse {
+  nodeId: number;
+  taggedCount: number;
+  report: {
+    checkedAt: number;
+    items: UnlockProbeItem[];
+    tags: string[];
+  };
 }
 
 export interface InboundShareEntry {

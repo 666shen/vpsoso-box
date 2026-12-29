@@ -21,6 +21,7 @@ import {
   Copy,
   LayoutTemplate,
   QrCode,
+  Wand2,
   X,
 } from "lucide-react";
 
@@ -68,6 +69,7 @@ import {
 import { Switch } from "@/shadcn-bridge/heroui/switch";
 import { formatTraffic } from "@/utils/traffic";
 import { SubClientGrid } from "@/pages/subscription/client-grid";
+import { ChainStudioModal } from "@/pages/subscription/chain-studio";
 import {
   TEMPLATE_SLOTS,
   TemplateGroups,
@@ -1148,6 +1150,7 @@ export default function SubscriptionPage() {
     [],
   );
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
   const loadTemplates = useCallback(async () => {
     try {
       const res = await getSubTemplates();
@@ -1472,6 +1475,13 @@ export default function SubscriptionPage() {
         onClose={() => setTemplatesOpen(false)}
       />
 
+      <ChainStudioModal
+        inbounds={inbounds}
+        isOpen={studioOpen}
+        onClose={() => setStudioOpen(false)}
+        onCreated={() => void load()}
+      />
+
       <PageToolbar
         placeholder={tab === "subs" ? "搜索订阅名称或备注" : "搜索节点组名称"}
         primary={
@@ -1490,6 +1500,10 @@ export default function SubscriptionPage() {
         search={query}
         onSearch={setQuery}
       >
+        <ToolbarButton onPress={() => setStudioOpen(true)}>
+          <Wand2 className="h-3.5 w-3.5 text-primary" />
+          链式速配与解锁体检
+        </ToolbarButton>
         <ToolbarButton onPress={() => setTemplatesOpen(true)}>
           <LayoutTemplate className="h-3.5 w-3.5" />
           模板

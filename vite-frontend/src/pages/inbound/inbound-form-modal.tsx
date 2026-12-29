@@ -31,8 +31,13 @@ import {
 import { DROP_NOTICE, savedDespiteDrop } from "./save-recovery";
 import { OutboundIPSelect } from "./outbound-ip-select";
 
-import { createInbound, scanRealityNeighbors, updateInbound } from "@/api";
-import type { NeighborScanResult } from "@/api/types";
+import {
+  createInbound,
+  listGatewayCerts,
+  scanRealityNeighbors,
+  updateInbound,
+} from "@/api";
+import type { GatewayCertItem, NeighborScanResult } from "@/api/types";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Input, Textarea } from "@/shadcn-bridge/heroui/input";
 import {
@@ -870,6 +875,30 @@ export function InboundFormModal({
                         </SelectItem>
                       </Select>
                     )}
+                    {(form.protocol === "hysteria2" ||
+                      form.protocol === "tuic") && (
+                      <Udp443AndCaddyCertBox
+                        form={form}
+                        nodeId={Number(form.nodeId) || 0}
+                        onApplyCert={(cert) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            certMode: "file",
+                            sni: cert.domain,
+                            certFile: cert.certFile,
+                            keyFile: cert.keyFile,
+                          }))
+                        }
+                        onToggleUdp443={(enabled) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            reuse443: enabled,
+                            port: enabled ? "443" : prev.port === "443" ? "" : prev.port,
+                            listen: enabled ? "::" : prev.listen,
+                          }))
+                        }
+                      />
+                    )}
                     {form.protocol === "wireguard" && (
                       <div className="space-y-2">
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1462,6 +1491,95 @@ function RealityNeighborQuickScan({
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function Udp443AndCaddyCertBox({
+  nodeId,
+  form,
+  onToggleUdp443,
+  onApplyCert,
+}: {
+  nodeId: number;
+  form: InboundForm;
+  onToggleUdp443: (enabled: boolean) => void;
+  onApplyCert: (cert: GatewayCertItem) => void;
+}) {
+  const [loading, setLoading] = useState(false);
+  const [certs, setCerts] = useState<GatewayCertItem[]>([]);
+
+  const loadCerts = async () => {
+    if (!nodeId) {
+      toast.error("请先选择服务器");
+
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await listGatewayCerts(nodeId);
+
+      if (res.code === 0 && Array.isArray(res.data)) {
+        setCerts(res.data);
+        if (res.data.length === 0) {
+          toast("该服务器尚未检测到 Caddy 签发的 HTTPS 证书（可先在「443 网关」绑定域名）");
+        } else {
+          toast.success(`读取到 ${res.data.length} 张本机 Caddy 证书，点击即可一键复用`);
+        }
+      } else {
+        toast.error(res.msg || "读取证书失败");
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2.5 rounded-lg border border-primary/30 bg-primary/5 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="text-xs font-semibold text-foreground">
+            sing-box UDP:443 复用 &amp; Caddy 证书直连
+          </p>
+          <p className="text-[11px] text-default-500">
+            Nginx 占 TCP:443，Hysteria2 / TUIC 直听 UDP:443 零冲突，且可直接复用 Caddy 签发的 Let&apos;s Encrypt 证书。
+          </p>
+        </div>
+        <Switch
+          isSelected={form.reuse443 && form.port === "443"}
+          size="sm"
+          onValueChange={onToggleUdp443}
+        >
+          <span className="text-xs font-medium">复用 UDP:443</span>
+        </Switch>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          color="primary"
+          isDisabled={!nodeId}
+          isLoading={loading}
+          size="sm"
+          variant="flat"
+          onPress={loadCerts}
+        >
+          一键读取并复用 Caddy 证书
+        </Button>
+        {certs.map((c) => (
+          <button
+            key={c.domain}
+            className="inline-flex items-center gap-1 rounded-md border border-success/40 bg-success/10 px-2 py-1 font-mono text-xs text-foreground transition hover:bg-success/20"
+            title={`证书: ${c.certFile}`}
+            type="button"
+            onClick={() => {
+              onApplyCert(c);
+              toast.success(`已复用 ${c.domain} 的 Caddy 证书`);
+            }}
+          >
+            <span>{c.domain}</span>
+            <span className="text-[10px] text-success">剩{c.daysLeft}天</span>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

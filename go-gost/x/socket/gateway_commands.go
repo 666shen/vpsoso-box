@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-gost/x/gateway"
 	"github.com/go-gost/x/scanner"
+	"github.com/go-gost/x/unlock"
 )
 
 // handleGatewayCommand dispatches native 443 Gateway (Nginx + Caddy) and
@@ -45,12 +46,20 @@ func handleGatewayCommand(cmdType string, data interface{}) (interface{}, error)
 		}
 		return m.Control(req)
 
+	case "GatewayListCerts":
+		return gateway.ListCaddyCerts(), nil
+
 	case "RealityScanNeighbors":
 		var req scanner.ScanRequest
 		_ = json.Unmarshal(raw, &req)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		return scanner.Scan(ctx, req)
+
+	case "NodeUnlockProbe":
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		return unlock.Probe(ctx), nil
 	}
 	return nil, fmt.Errorf("未知网关命令类型: %s", cmdType)
 }

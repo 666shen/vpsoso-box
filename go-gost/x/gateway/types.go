@@ -46,7 +46,8 @@ type StatusReport struct {
 	DecoyReady       bool   `json:"decoyReady"`
 	RouteCount       int    `json:"routeCount"`
 	LastError        string `json:"lastError,omitempty"`
-	NginxConfig      string `json:"nginxConfig,omitempty"`
-	CaddyConfig      string `json:"caddyConfig,omitempty"`
-	Logs             string `json:"logs,omitempty"`
+	NginxConfig      string     `json:"nginxConfig,omitempty"`
+	CaddyConfig      string     `json:"caddyConfig,omitempty"`
+	Logs             string     `json:"logs,omitempty"`
+	Certs            []CertInfo `json:"certs,omitempty"`
 }

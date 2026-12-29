@@ -1059,8 +1059,8 @@ func (w *WebSocketReporter) routeCommand(ctx context.Context, cmd CommandMessage
 		response.Type = cmd.Type + "Response"
 		response.Data, err = handleKernelCommand(cmd.Type, cmd.Data)
 
-	// VPSOSO Box 原生 443 复用网关 (Nginx + Caddy) 与 Reality 邻居扫描命令
-	case "GatewayStatus", "GatewayInstall", "GatewayApply", "GatewayControl", "RealityScanNeighbors":
+	// VPSOSO Box 原生 443 复用网关 (Nginx + Caddy)、邻居扫描与 AI/流媒体解锁检测命令
+	case "GatewayStatus", "GatewayInstall", "GatewayApply", "GatewayControl", "GatewayListCerts", "RealityScanNeighbors", "NodeUnlockProbe":
 		response.Type = cmd.Type + "Response"
 		response.Data, err = handleGatewayCommand(cmd.Type, cmd.Data)
 

@@ -809,9 +809,18 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 			}
 		}
 	}
+	isUDP443Proto := in.Protocol == kernel.ProtocolHysteria2 || in.Protocol == kernel.ProtocolTUIC
 	if reuse443 {
-		// 复用 443 时内核仅监听回环端口，对外由 Nginx 443 按 SNI 转发，防止内部端口裸露
-		in.Listen = "127.0.0.1"
+		if isUDP443Proto {
+			// sing-box UDP 协议 (Hysteria2 / TUIC) 直接监听公网 UDP:443，与 Nginx TCP:443 零冲突！
+			in.Port = 443
+			if strings.TrimSpace(in.Listen) == "" || in.Listen == "127.0.0.1" {
+				in.Listen = "::"
+			}
+		} else {
+			// TCP 协议复用 443 时内核仅监听回环端口，对外由 Nginx 443 按 SNI 转发，防止内部端口裸露
+			in.Listen = "127.0.0.1"
+		}
 	}
 
 	if in.Port == 0 {
@@ -888,7 +897,8 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 	}
 
 	var warnings []string
-	if gwWarn := h.syncInboundGatewayRoute(row.NodeID, row.ID, row.Enabled == 1, row.Reuse443 == 1, row.RealityMode, in.Security.SNI, row.Port, row.Name); gwWarn != "" {
+	// 仅 TCP 协议复用 443 时同步 Nginx SNI 路由；UDP 协议 (Hysteria2/TUIC) 直听 UDP:443 无需写入 Nginx TCP stream
+	if gwWarn := h.syncInboundGatewayRoute(row.NodeID, row.ID, row.Enabled == 1, row.Reuse443 == 1 && !isUDP443Proto, row.RealityMode, in.Security.SNI, row.Port, row.Name); gwWarn != "" {
 		warnings = append(warnings, gwWarn)
 	}
 	if update && prevAcceptProxy != row.AcceptProxyProtocol {

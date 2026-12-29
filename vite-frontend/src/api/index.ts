@@ -1509,10 +1509,22 @@ export async function fetchStatusThemePreview(
 // VPSOSO Box: Native 443 Gateway (Nginx + Caddy) & Reality Neighbor Scanner
 // =========================================================================
 import type {
+  GatewayCertItem,
   GatewayRouteApiItem,
   GatewayStatusResponse,
   NeighborScanResponse,
+  UnlockProbeResponse,
 } from "./types";
+
+export const probeNodeUnlock = (nodeId: number, applyTags = true) =>
+  Network.post<UnlockProbeResponse>(
+    "/node/unlock-probe",
+    { nodeId, applyTags },
+    { timeout: 30_000 },
+  );
+
+export const listGatewayCerts = (nodeId: number) =>
+  Network.post<GatewayCertItem[]>("/gateway/certs", { nodeId });
 
 export const getGatewayStatus = (nodeId: number, includeLogs = false) =>
   Network.post<GatewayStatusResponse>("/gateway/status", {

@@ -107,7 +107,7 @@ func (m *Manager) Install(ctx context.Context) (*StatusReport, error) {
 	}
 
 	// Ensure default decoy site exists
-	_ = ensureDecoySite("/var/www/vpsoso-decoy")
+	_ = ensureDecoySite("/var/www/vpsoso-decoy", "")
 
 	m.lastErr = ""
 	return m.statusLocked(false), nil
@@ -269,11 +269,14 @@ WantedBy=multi-user.target
 	return nil
 }
 
-func ensureDecoySite(dir string) error {
+func ensureDecoySite(dir, templateName string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	idx := filepath.Join(dir, "index.html")
+	if templateName != "" {
+		return os.WriteFile(idx, []byte(DecoyHTMLForTemplate(templateName)), 0o644)
+	}
 	if _, err := os.Stat(idx); os.IsNotExist(err) {
 		return os.WriteFile(idx, []byte(DefaultDecoyHTML), 0o644)
 	}
@@ -298,7 +301,14 @@ func (m *Manager) Apply(req ApplyRequest) (*StatusReport, error) {
 		return nil, err
 	}
 
-	if err := ensureDecoySite(req.DecoyDir); err != nil {
+	decoyTpl := ""
+	for _, r := range req.Routes {
+		if r.Mode == ModeRealitySelf && r.DecoyTemplate != "" {
+			decoyTpl = r.DecoyTemplate
+			break
+		}
+	}
+	if err := ensureDecoySite(req.DecoyDir, decoyTpl); err != nil {
 		m.lastErr = err.Error()
 		return nil, fmt.Errorf("初始化伪装站目录失败: %w", err)
 	}
@@ -444,6 +454,7 @@ func (m *Manager) statusLocked(includeLogs bool) *StatusReport {
 	if _, err := os.Stat("/var/www/vpsoso-decoy/index.html"); err == nil {
 		r.DecoyReady = true
 	}
+	r.Certs = ListCaddyCerts()
 	if b, ok := readFileBytes(m.nginxConfPath); ok {
 		r.NginxConfig = string(b)
 	}
