@@ -13,7 +13,7 @@ import {
   Rss,
   Server,
   Settings,
-  ShieldCheck,
+  SlidersHorizontal,
   Sun,
   UserRound,
 } from "lucide-react";
@@ -47,7 +47,7 @@ export default function AdminLayout({
   );
   const isMobile = useMobileBreakpoint();
 
-  // 菜单按 资产与网关 / 加速与中转 / 分发 / 系统 清晰分层，L4 中转转发 与 L7 链式代理 彻底分开
+  // 菜单按 服务器 / 中转 / 分发 / 系统 清晰分层
   const menuItems: MenuItem[] = [
     {
       path: "/dashboard",
@@ -56,14 +56,14 @@ export default function AdminLayout({
     },
     {
       path: "/node",
-      section: "资产与网关",
-      label: "服务器",
+      section: "服务器",
+      label: "服务器列表",
       icon: <Server className="h-4 w-4" strokeWidth={1.85} />,
     },
     {
       path: "/gateway",
-      label: "443 网关",
-      icon: <ShieldCheck className="h-4 w-4" strokeWidth={1.85} />,
+      label: "服务器配置",
+      icon: <SlidersHorizontal className="h-4 w-4" strokeWidth={1.85} />,
     },
     {
       path: "/inbound",
@@ -72,7 +72,7 @@ export default function AdminLayout({
     },
     {
       path: "/relay",
-      section: "加速与中转",
+      section: "中转",
       label: "中转转发",
       icon: <Link2 className="h-4 w-4" strokeWidth={1.85} />,
     },

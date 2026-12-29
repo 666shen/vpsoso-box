@@ -3,13 +3,18 @@ import type {
   GatewayStatusResponse,
   NodeApiItem,
 } from "@/api/types";
+import type { InstallRequest } from "@/pages/inbound/kernel-panel";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import {
+  ArrowRight,
   CheckCircle2,
+  Cpu,
   ExternalLink,
   FileCode2,
+  Gauge,
   Globe,
   Plus,
   RefreshCw,
@@ -36,6 +41,7 @@ import { AnimatedPage } from "@/components/animated-page";
 import {
   EmptyHint,
   PageHeader,
+  PageTabs,
   RowActionButton,
   StatusPill,
 } from "@/components/page-kit";
@@ -44,6 +50,8 @@ import {
   loadModalDraft,
   saveModalDraft,
 } from "@/hooks/use-modal-draft";
+import { KernelsTab } from "@/pages/node/kernels-tab";
+import { NodeTunePanel } from "@/pages/node/tune-modal";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import { Input } from "@/shadcn-bridge/heroui/input";
@@ -56,6 +64,14 @@ import {
 } from "@/shadcn-bridge/heroui/modal";
 import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
 import { Switch } from "@/shadcn-bridge/heroui/switch";
+
+type ConfigTab = "kernels" | "gateway" | "tune";
+
+interface ServerConfigLocationState {
+  tab?: ConfigTab;
+  nodeId?: number;
+  install?: InstallRequest;
+}
 
 const MODE_LABELS: Record<
   string,
@@ -118,9 +134,34 @@ function nodePrimaryIp(n?: NodeApiItem): string {
   return String(n.serverIpV4 || n.serverIp || "").trim();
 }
 
+/**
+ * 服务器配置：按单台服务器集中完成三大底层基建配置：
+ * - 第一行 Tab：选择目标服务器
+ * - 配置顺序提示条：① 安装内核 → ② 443 网关（可选）→ ③ TCP 调优 → 去「节点」建站
+ * - 第二行 Tab：内核管理 | 443 网关 | TCP 调优
+ */
 export default function GatewayPage() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const navState = (location.state ?? {}) as ServerConfigLocationState;
+
   const [nodes, setNodes] = useState<NodeApiItem[]>([]);
-  const [nodeId, setNodeId] = useState<number>(0);
+  const [nodeId, setNodeId] = useState<number>(navState.nodeId || 0);
+  const [subTab, setSubTab] = useState<ConfigTab>(
+    navState.install ? "kernels" : (navState.tab ?? "kernels"),
+  );
+  const [installReq, setInstallReq] = useState<InstallRequest | null>(
+    navState.install ?? null,
+  );
+
+  // Consume one-shot route state
+  useEffect(() => {
+    if (location.state) {
+      navigate(location.pathname, { replace: true });
+    }
+  }, [location.state, location.pathname, navigate]);
+
+  // 443 Gateway state
   const [loading, setLoading] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -206,8 +247,10 @@ export default function GatewayPage() {
   }, [loadNodes]);
 
   useEffect(() => {
-    if (nodeId > 0) void loadGateway(nodeId, false);
-  }, [nodeId, loadGateway]);
+    if (nodeId > 0 && subTab === "gateway") {
+      void loadGateway(nodeId, false);
+    }
+  }, [nodeId, subTab, loadGateway]);
 
   // Persist route modal draft whenever user edits while open
   useEffect(() => {
@@ -223,7 +266,7 @@ export default function GatewayPage() {
   }, [routeModalOpen, routeDraft, routeDraftKey, nodeId]);
 
   const currentNode = useMemo(
-    () => nodes.find((n) => n.id === nodeId),
+    () => nodes.find((n) => n.id === nodeId) ?? null,
     [nodes, nodeId],
   );
   const st = statusData?.agent;
@@ -389,46 +432,40 @@ export default function GatewayPage() {
     await loadGateway(nodeId, true);
   };
 
+  const configTabs: Array<{ key: ConfigTab; label: string }> = [
+    { key: "kernels", label: "① 内核管理" },
+    { key: "gateway", label: "② 443 网关" },
+    { key: "tune", label: "③ TCP 调优" },
+  ];
+
   return (
-    <AnimatedPage className="space-y-3.5 px-3.5 py-3 lg:px-5 lg:py-3.5">
+    <AnimatedPage className="space-y-3 px-3.5 py-3 lg:px-5 lg:py-3.5">
       <PageHeader
-        description="原生 Nginx (TCP 80/443 SNI) + 原生 Caddy (HTTPS :444 / ACME :81)，零 Docker 依赖，与 sing-box UDP:443 零冲突复用"
+        description="按单台服务器集中配置内核（Xray / sing-box）、443 复用网关与 TCP/BBR 调优"
         extra={
           <div className="flex items-center gap-2">
-            <a
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-content1 px-2.5 text-xs text-default-600 transition hover:border-primary/45 hover:text-primary"
-              href="https://vpsoso.com/blog/kxsw/reality_safe"
-              rel="noopener noreferrer"
-              target="_blank"
-            >
-              443 复用避坑指南
-              <ExternalLink className="h-3 w-3" />
-            </a>
             <Button
-              isDisabled={!nodeId}
-              isLoading={loading}
               size="sm"
-              startContent={<RefreshCw className="h-3.5 w-3.5" />}
-              variant="bordered"
-              onPress={() => void loadGateway(nodeId)}
+              variant="flat"
+              onPress={() => navigate("/inbound")}
             >
-              刷新
+              配置完成？去「节点」搭建 →
             </Button>
           </div>
         }
-        title="443 网关"
+        title="服务器配置"
       />
 
-      {/* 醒目顶部服务器切换条 — 一眼明确当前正在配置哪台服务器 */}
+      {/* 第一行 Tab：选择目标服务器 */}
       <div className="rounded-xl border border-border bg-content1 px-3.5 py-2.5 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-default-600">
             <Server className="h-3.5 w-3.5 text-primary" />
-            当前配置服务器：
+            选择服务器：
           </span>
           {nodes.length === 0 ? (
             <span className="text-xs text-default-400">
-              暂无服务器，请先在「服务器」页添加并上线 Agent
+              暂无服务器，请先在「服务器列表」添加并上线 Agent
             </span>
           ) : (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -470,268 +507,364 @@ export default function GatewayPage() {
         </div>
       </div>
 
-      {/* 紧凑单行网关引擎状态与操作栏 */}
-      {currentNode && (
-        <div className="rounded-xl border border-border bg-content1 p-3.5 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
-          <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-            <div className="grid flex-1 grid-cols-1 gap-2.5 md:grid-cols-2">
-              {/* Nginx Status */}
-              <div className="flex items-start justify-between gap-2 rounded-lg border border-divider/80 bg-surface-subtle/40 px-3 py-2.5">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="h-4 w-4 shrink-0 text-primary" />
-                    <span className="text-xs font-semibold text-foreground">
-                      原生 Nginx (80 / 443 SNI)
-                    </span>
-                    <StatusPill
-                      label={
-                        st?.nginxRunning
-                          ? "运行中"
-                          : st?.nginxInstalled
-                            ? "未运行"
-                            : "未安装"
-                      }
-                      status={
-                        st?.nginxRunning
-                          ? "ok"
-                          : st?.nginxInstalled
-                            ? "warn"
-                            : "off"
-                      }
-                    />
+      {/* 第二行 Tab + 推荐配置顺序引导 */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border bg-content1 px-3.5 py-2 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+        <PageTabs tabs={configTabs} value={subTab} onChange={setSubTab} />
+
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-default-500">
+          <span className="font-medium text-default-600">推荐顺序：</span>
+          <button
+            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition ${
+              subTab === "kernels"
+                ? "bg-primary/12 font-medium text-primary"
+                : "hover:text-foreground"
+            }`}
+            type="button"
+            onClick={() => setSubTab("kernels")}
+          >
+            <Cpu className="h-3 w-3" />① 装内核
+          </button>
+          <ArrowRight className="h-3 w-3 text-default-400" />
+          <button
+            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition ${
+              subTab === "gateway"
+                ? "bg-primary/12 font-medium text-primary"
+                : "hover:text-foreground"
+            }`}
+            type="button"
+            onClick={() => setSubTab("gateway")}
+          >
+            <ShieldCheck className="h-3 w-3" />② 配 443 网关（按需）
+          </button>
+          <ArrowRight className="h-3 w-3 text-default-400" />
+          <button
+            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition ${
+              subTab === "tune"
+                ? "bg-primary/12 font-medium text-primary"
+                : "hover:text-foreground"
+            }`}
+            type="button"
+            onClick={() => setSubTab("tune")}
+          >
+            <Gauge className="h-3 w-3" />③ TCP 调优
+          </button>
+          <ArrowRight className="h-3 w-3 text-default-400" />
+          <button
+            className="rounded-md px-1.5 py-0.5 text-primary hover:underline"
+            type="button"
+            onClick={() => navigate("/inbound")}
+          >
+            ④ 去搭建节点
+          </button>
+        </div>
+      </div>
+
+      {/* 内容区：Tab 1 内核管理 */}
+      {subTab === "kernels" && (
+        <KernelsTab
+          fixedNodeId={nodeId || undefined}
+          installRequest={installReq}
+          onInstallRequestHandled={() => setInstallReq(null)}
+        />
+      )}
+
+      {/* 内容区：Tab 2 443 网关 */}
+      {subTab === "gateway" && (
+        <div className="space-y-3">
+          {currentNode && (
+            <div className="rounded-xl border border-border bg-content1 p-3.5 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+              <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+                <div className="grid flex-1 grid-cols-1 gap-2.5 md:grid-cols-2">
+                  {/* Nginx Status */}
+                  <div className="flex items-start justify-between gap-2 rounded-lg border border-divider/80 bg-surface-subtle/40 px-3 py-2.5">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2">
+                        <ShieldCheck className="h-4 w-4 shrink-0 text-primary" />
+                        <span className="text-xs font-semibold text-foreground">
+                          原生 Nginx (80 / 443 SNI)
+                        </span>
+                        <StatusPill
+                          label={
+                            st?.nginxRunning
+                              ? "运行中"
+                              : st?.nginxInstalled
+                                ? "未运行"
+                                : "未安装"
+                          }
+                          status={
+                            st?.nginxRunning
+                              ? "ok"
+                              : st?.nginxInstalled
+                                ? "warn"
+                                : "off"
+                          }
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-default-500">
+                        <span className="font-mono">
+                          {cleanNginxVersion(st?.nginxVersion) || "未检测"}
+                        </span>
+                        {st?.hasStreamPreread && (
+                          <span className="inline-flex items-center gap-1 text-success">
+                            <CheckCircle2 className="h-3 w-3" />
+                            stream_ssl_preread
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-default-500">
-                    <span className="font-mono">
-                      {cleanNginxVersion(st?.nginxVersion) || "未检测"}
-                    </span>
-                    {st?.hasStreamPreread && (
-                      <span className="inline-flex items-center gap-1 text-success">
-                        <CheckCircle2 className="h-3 w-3" />
-                        stream_ssl_preread
-                      </span>
-                    )}
+
+                  {/* Caddy Status */}
+                  <div className="flex items-start justify-between gap-2 rounded-lg border border-divider/80 bg-surface-subtle/40 px-3 py-2.5">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2">
+                        <Globe className="h-4 w-4 shrink-0 text-success" />
+                        <span className="text-xs font-semibold text-foreground">
+                          原生 Caddy (:{httpsPort} / ACME :{httpPort})
+                        </span>
+                        <StatusPill
+                          label={
+                            st?.caddyRunning
+                              ? "运行中"
+                              : st?.caddyInstalled
+                                ? "未运行"
+                                : "未安装"
+                          }
+                          status={
+                            st?.caddyRunning
+                              ? "ok"
+                              : st?.caddyInstalled
+                                ? "warn"
+                                : "off"
+                          }
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-default-500">
+                        <span className="font-mono">
+                          {cleanCaddyVersion(st?.caddyVersion) || "未检测"}
+                        </span>
+                        {st?.decoyReady && (
+                          <span className="inline-flex items-center gap-1 text-success">
+                            <CheckCircle2 className="h-3 w-3" />
+                            伪装站就绪
+                          </span>
+                        )}
+                        {st?.certs &&
+                          st.certs.slice(0, 3).map((c) => (
+                            <Chip
+                              key={c.domain}
+                              color={c.daysLeft < 15 ? "warning" : "success"}
+                              size="sm"
+                              variant="flat"
+                            >
+                              {c.domain} · 剩{c.daysLeft}天
+                            </Chip>
+                          ))}
+                      </div>
+                    </div>
                   </div>
+                </div>
+
+                {/* Compact action toolbar */}
+                <div className="flex flex-wrap items-center gap-1.5 xl:justify-end">
+                  <Button
+                    color="primary"
+                    isDisabled={!nodeId || currentNode.status !== 1}
+                    isLoading={installing}
+                    size="sm"
+                    startContent={<Wrench className="h-3.5 w-3.5" />}
+                    onPress={handleInstall}
+                  >
+                    {st?.nginxInstalled && st?.caddyInstalled
+                      ? "修复网关"
+                      : "一键安装网关"}
+                  </Button>
+                  <Button
+                    isDisabled={!nodeId || currentNode.status !== 1}
+                    isLoading={applying}
+                    size="sm"
+                    startContent={<RotateCw className="h-3.5 w-3.5" />}
+                    variant="flat"
+                    onPress={handleApply}
+                  >
+                    同步配置
+                  </Button>
+                  <Button
+                    isDisabled={!nodeId || currentNode.status !== 1}
+                    size="sm"
+                    variant="bordered"
+                    onPress={() => void handleControl("all", "restart")}
+                  >
+                    重启
+                  </Button>
+                  <Button
+                    isDisabled={!nodeId}
+                    size="sm"
+                    startContent={<Settings2 className="h-3.5 w-3.5" />}
+                    variant="bordered"
+                    onPress={() => setSettingsOpen(true)}
+                  >
+                    基础参数
+                  </Button>
+                  <Button
+                    isDisabled={!nodeId}
+                    size="sm"
+                    startContent={<FileCode2 className="h-3.5 w-3.5" />}
+                    variant="bordered"
+                    onPress={openLogs}
+                  >
+                    配置与日志
+                  </Button>
+                  <Button
+                    isDisabled={!nodeId}
+                    isLoading={loading}
+                    size="sm"
+                    startContent={<RefreshCw className="h-3.5 w-3.5" />}
+                    variant="light"
+                    onPress={() => void loadGateway(nodeId)}
+                  >
+                    刷新
+                  </Button>
                 </div>
               </div>
 
-              {/* Caddy Status */}
-              <div className="flex items-start justify-between gap-2 rounded-lg border border-divider/80 bg-surface-subtle/40 px-3 py-2.5">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <Globe className="h-4 w-4 shrink-0 text-success" />
-                    <span className="text-xs font-semibold text-foreground">
-                      原生 Caddy (:{httpsPort} / ACME :{httpPort})
-                    </span>
-                    <StatusPill
-                      label={
-                        st?.caddyRunning
-                          ? "运行中"
-                          : st?.caddyInstalled
-                            ? "未运行"
-                            : "未安装"
-                      }
-                      status={
-                        st?.caddyRunning
-                          ? "ok"
-                          : st?.caddyInstalled
-                            ? "warn"
-                            : "off"
-                      }
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-default-500">
-                    <span className="font-mono">
-                      {cleanCaddyVersion(st?.caddyVersion) || "未检测"}
-                    </span>
-                    {st?.decoyReady && (
-                      <span className="inline-flex items-center gap-1 text-success">
-                        <CheckCircle2 className="h-3 w-3" />
-                        伪装站就绪
-                      </span>
-                    )}
-                    {st?.certs &&
-                      st.certs.slice(0, 3).map((c) => (
-                        <Chip
-                          key={c.domain}
-                          color={c.daysLeft < 15 ? "warning" : "success"}
-                          size="sm"
-                          variant="flat"
-                        >
-                          {c.domain} · 剩{c.daysLeft}天
-                        </Chip>
-                      ))}
-                  </div>
+              {st?.lastError && (
+                <div className="mt-2.5 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+                  最近错误：{st.lastError}
                 </div>
-              </div>
-            </div>
-
-            {/* Compact action toolbar */}
-            <div className="flex flex-wrap items-center gap-1.5 xl:justify-end">
-              <Button
-                color="primary"
-                isDisabled={!nodeId || currentNode.status !== 1}
-                isLoading={installing}
-                size="sm"
-                startContent={<Wrench className="h-3.5 w-3.5" />}
-                onPress={handleInstall}
-              >
-                {st?.nginxInstalled && st?.caddyInstalled
-                  ? "修复网关"
-                  : "一键安装网关"}
-              </Button>
-              <Button
-                isDisabled={!nodeId || currentNode.status !== 1}
-                isLoading={applying}
-                size="sm"
-                startContent={<RotateCw className="h-3.5 w-3.5" />}
-                variant="flat"
-                onPress={handleApply}
-              >
-                同步配置
-              </Button>
-              <Button
-                isDisabled={!nodeId || currentNode.status !== 1}
-                size="sm"
-                variant="bordered"
-                onPress={() => void handleControl("all", "restart")}
-              >
-                重启
-              </Button>
-              <Button
-                isDisabled={!nodeId}
-                size="sm"
-                startContent={<Settings2 className="h-3.5 w-3.5" />}
-                variant="bordered"
-                onPress={() => setSettingsOpen(true)}
-              >
-                基础参数
-              </Button>
-              <Button
-                isDisabled={!nodeId}
-                size="sm"
-                startContent={<FileCode2 className="h-3.5 w-3.5" />}
-                variant="bordered"
-                onPress={openLogs}
-              >
-                配置与日志
-              </Button>
-            </div>
-          </div>
-
-          {st?.lastError && (
-            <div className="mt-2.5 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
-              最近错误：{st.lastError}
+              )}
             </div>
           )}
+
+          {/* 443 SNI 分流与反代路由表 */}
+          <div className="overflow-hidden rounded-xl border border-border bg-content1 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-semibold text-foreground">
+                    443 SNI 分流与反代路由表
+                  </h2>
+                  <span className="rounded-full bg-default-100 px-2 py-0.5 font-mono text-[11px] text-default-600">
+                    {routes.length}
+                  </span>
+                  <a
+                    className="inline-flex items-center gap-0.5 text-[11px] text-primary hover:underline"
+                    href="https://vpsoso.com/blog/kxsw/reality_safe"
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
+                    避坑指南
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+                <p className="mt-0.5 text-[11px] text-default-500">
+                  在「节点」页开启 443 复用的 Reality
+                  节点会自动联动到这里；也可手动新增任意网站 / 面板的 HTTPS
+                  反代。
+                </p>
+              </div>
+              <Button
+                color="primary"
+                isDisabled={!nodeId}
+                size="sm"
+                startContent={<Plus className="h-3.5 w-3.5" />}
+                onPress={openNewRoute}
+              >
+                新增反代 / 443 路由
+              </Button>
+            </div>
+
+            {routes.length === 0 ? (
+              <div className="p-4">
+                <EmptyHint text="当前服务器暂无 443 路由。可在「节点」页创建开启 443 复用的 Reality 节点，或点击右上角手动新增反代域名。" />
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[660px] border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border bg-surface-header text-[11px] font-semibold text-default-600">
+                      <th className="px-4 py-2">域名 (SNI)</th>
+                      <th className="px-4 py-2">分流模式</th>
+                      <th className="px-4 py-2">本地后端</th>
+                      <th className="px-4 py-2">备注 / 来源</th>
+                      <th className="px-4 py-2 text-right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-divider">
+                    {routes.map((r) => {
+                      const meta =
+                        MODE_LABELS[r.mode] ?? MODE_LABELS.caddy_proxy;
+
+                      return (
+                        <tr
+                          key={r.id}
+                          className="transition-colors hover:bg-surface-subtle"
+                        >
+                          <td className="px-4 py-2.5 font-mono font-medium text-foreground">
+                            <div className="flex items-center gap-1.5">
+                              <Globe className="h-3.5 w-3.5 shrink-0 text-default-400" />
+                              <span>{r.domain}</span>
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <Chip color={meta.color} size="sm" variant="flat">
+                              {meta.label}
+                            </Chip>
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-default-600">
+                            127.0.0.1:{r.backendPort}
+                            {r.mode === "reality_self" && (
+                              <span className="ml-1.5 text-[11px] text-default-400">
+                                (回落 :{httpsPort})
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-default-500">
+                            {r.remark ||
+                              (r.inboundId ? "节点自动联动" : "手动配置")}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <RowActionButton onPress={() => openEditRoute(r)}>
+                                编辑
+                              </RowActionButton>
+                              <RowActionButton
+                                onPress={() => void handleDeleteRoute(r)}
+                              >
+                                <span className="inline-flex items-center gap-1 text-danger">
+                                  <Trash2 className="h-3 w-3" />
+                                  删除
+                                </span>
+                              </RowActionButton>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
-      {/* 443 SNI 分流与反代路由表（紧凑左对齐表头 + 右对齐按钮） */}
-      <div className="overflow-hidden rounded-xl border border-border bg-content1 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-foreground">
-                443 SNI 分流与反代路由表
-              </h2>
-              <span className="rounded-full bg-default-100 px-2 py-0.5 font-mono text-[11px] text-default-600">
-                {routes.length}
-              </span>
-              {currentNode && (
-                <span className="text-xs text-default-400">
-                  · {currentNode.name}
-                </span>
-              )}
-            </div>
-            <p className="mt-0.5 text-[11px] text-default-500">
-              在「节点」页开启 443 复用的 Reality
-              节点会自动联动到这里；也可手动新增任意网站 / 面板的 HTTPS 反代。
-            </p>
-          </div>
-          <Button
-            color="primary"
-            isDisabled={!nodeId}
-            size="sm"
-            startContent={<Plus className="h-3.5 w-3.5" />}
-            onPress={openNewRoute}
-          >
-            新增反代 / 443 路由
-          </Button>
-        </div>
+      {/* 内容区：Tab 3 TCP 调优 */}
+      {subTab === "tune" && (
+        <NodeTunePanel
+          node={
+            currentNode
+              ? {
+                  id: currentNode.id,
+                  name: currentNode.name,
+                  status: currentNode.status,
+                }
+              : null
+          }
+        />
+      )}
 
-        {routes.length === 0 ? (
-          <div className="p-4">
-            <EmptyHint text="当前服务器暂无 443 路由。可在「节点」页创建开启 443 复用的 Reality 节点，或点击右上角手动新增反代域名。" />
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[660px] border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b border-border bg-surface-header text-[11px] font-semibold text-default-600">
-                  <th className="px-4 py-2">域名 (SNI)</th>
-                  <th className="px-4 py-2">分流模式</th>
-                  <th className="px-4 py-2">本地后端</th>
-                  <th className="px-4 py-2">备注 / 来源</th>
-                  <th className="px-4 py-2 text-right">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-divider">
-                {routes.map((r) => {
-                  const meta = MODE_LABELS[r.mode] ?? MODE_LABELS.caddy_proxy;
-
-                  return (
-                    <tr
-                      key={r.id}
-                      className="transition-colors hover:bg-surface-subtle"
-                    >
-                      <td className="px-4 py-2.5 font-mono font-medium text-foreground">
-                        <div className="flex items-center gap-1.5">
-                          <Globe className="h-3.5 w-3.5 shrink-0 text-default-400" />
-                          <span>{r.domain}</span>
-                        </div>
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <Chip color={meta.color} size="sm" variant="flat">
-                          {meta.label}
-                        </Chip>
-                      </td>
-                      <td className="px-4 py-2.5 font-mono text-default-600">
-                        127.0.0.1:{r.backendPort}
-                        {r.mode === "reality_self" && (
-                          <span className="ml-1.5 text-[11px] text-default-400">
-                            (回落 :{httpsPort})
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5 text-default-500">
-                        {r.remark ||
-                          (r.inboundId ? "节点自动联动" : "手动配置")}
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <RowActionButton onPress={() => openEditRoute(r)}>
-                            编辑
-                          </RowActionButton>
-                          <RowActionButton
-                            onPress={() => void handleDeleteRoute(r)}
-                          >
-                            <span className="inline-flex items-center gap-1 text-danger">
-                              <Trash2 className="h-3 w-3" />
-                              删除
-                            </span>
-                          </RowActionButton>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* Add / Edit Route Modal (non-dismissable outside + draft persistence) */}
+      {/* Add / Edit Route Modal */}
       <Modal
         isOpen={routeModalOpen}
         size="lg"

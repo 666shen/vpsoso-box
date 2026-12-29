@@ -11,11 +11,13 @@ import { getKernelCapabilities, getKernelList, getNodeList } from "@/api";
 import { PageLoadingState } from "@/components/page-state";
 import { type InstallRequest, KernelPanel } from "@/pages/inbound/kernel-panel";
 
-/** The kernels installed on each node, under 节点 → 内核. */
+/** The kernels installed on each node (scoped to fixedNodeId when embedded in 服务器配置). */
 export function KernelsTab({
+  fixedNodeId,
   installRequest,
   onInstallRequestHandled,
 }: {
+  fixedNodeId?: number;
   installRequest: InstallRequest | null;
   onInstallRequestHandled: () => void;
 }) {
@@ -60,6 +62,7 @@ export function KernelsTab({
   return (
     <KernelPanel
       caps={caps}
+      fixedNodeId={fixedNodeId}
       installRequest={installRequest}
       kernels={kernels}
       nodes={nodes}

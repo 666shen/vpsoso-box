@@ -48,6 +48,7 @@ interface Props {
   caps: KernelCapabilitiesApiData | null;
   kernels: KernelApiItem[];
   nodes: NodeApiItem[];
+  fixedNodeId?: number;
   installRequest: InstallRequest | null;
   onInstallRequestHandled: () => void;
   onChanged: () => void;
@@ -71,12 +72,21 @@ export function KernelPanel({
   caps,
   kernels,
   nodes,
+  fixedNodeId,
   installRequest,
   onInstallRequestHandled,
   onChanged,
 }: Props) {
   const [sheetFor, setSheetFor] = useState<number | null>(null);
-  const [selectedNodeId, setSelectedNodeId] = useState<number | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<number | null>(
+    fixedNodeId ?? null,
+  );
+
+  useEffect(() => {
+    if (fixedNodeId !== undefined) {
+      setSelectedNodeId(fixedNodeId || null);
+    }
+  }, [fixedNodeId]);
   const [typeFilter, setTypeFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
   const [releases, setReleases] = useState<{
@@ -117,8 +127,10 @@ export function KernelPanel({
   };
 
   const openInstall = (nodeId?: number, kernelType = "xray") => {
+    const resolvedNodeId = nodeId ?? fixedNodeId;
+
     setInstallForm({
-      nodeId: nodeId ? String(nodeId) : "",
+      nodeId: resolvedNodeId ? String(resolvedNodeId) : "",
       kernelType,
       version:
         caps?.kernels.find((k) => k.type === kernelType)?.versions?.[0] ??
@@ -294,8 +306,8 @@ export function KernelPanel({
 
   return (
     <div className="space-y-3">
-      {/* 紧凑自适应服务器微卡条（对标图二顶部节点概览，点击即筛选下方内核） */}
-      {nodeGroups.length > 0 && (
+      {/* 紧凑自适应服务器微卡条（在独立服务器配置页中隐藏，因顶部已有服务器选择栏） */}
+      {!fixedNodeId && nodeGroups.length > 0 && (
         <div className="grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(220px,1fr))]">
           {nodeGroups.map((g) => {
             const nodeId = g.items[0].nodeId;

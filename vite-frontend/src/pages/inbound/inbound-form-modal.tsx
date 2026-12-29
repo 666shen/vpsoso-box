@@ -20,6 +20,7 @@ import {
   TRANSPORT_LABELS,
   type InboundForm,
   applyPreset,
+  buildAutoInboundName,
   isAutoName,
   passwordProtocols,
   presetsFor,
@@ -132,6 +133,40 @@ export function InboundFormModal({
   const shareV4 = nodeFamilyIP(selectedNode, false);
   const shareV6 = nodeFamilyIP(selectedNode, true);
   const prevOpenRef = useRef(false);
+  const nameManuallyEditedRef = useRef(false);
+  const lastAutoNameRef = useRef("");
+
+  // Auto-generate clean inbound name from server name + protocol/security when creating
+  useEffect(() => {
+    if (!isOpen || isEdit) return;
+    const autoName = buildAutoInboundName(
+      selectedNode?.name,
+      form.protocol,
+      form.transportType,
+      form.securityType,
+    );
+
+    if (!autoName) return;
+    if (
+      !nameManuallyEditedRef.current &&
+      (!form.name.trim() ||
+        isAutoName(form.name) ||
+        form.name === lastAutoNameRef.current)
+    ) {
+      if (form.name !== autoName) {
+        lastAutoNameRef.current = autoName;
+        setForm((prev) => ({ ...prev, name: autoName }));
+      }
+    }
+  }, [
+    isOpen,
+    isEdit,
+    selectedNode?.name,
+    form.protocol,
+    form.transportType,
+    form.securityType,
+    form.name,
+  ]);
 
   // Reset when the parent opens the modal with a different item, restoring any unsaved draft.
   if (initialKey !== initial) {
@@ -619,10 +654,15 @@ export function InboundFormModal({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <Input
                     label="名称"
-                    placeholder="例如：东京-Reality"
+                    placeholder="例如：66yun-Reality"
                     value={form.name}
                     variant="bordered"
-                    onChange={(e) => set("name", e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+
+                      nameManuallyEditedRef.current = val.trim() !== "";
+                      set("name", val);
+                    }}
                   />
                   <Input
                     label="端口"
@@ -1316,6 +1356,7 @@ export function InboundFormModal({
 
                         {form.realityMode === "neighbor" && (
                           <RealityNeighborModalTrigger
+                            agentVersion={String(selectedNode?.version ?? "")}
                             nodeId={Number(form.nodeId) || 0}
                             nodeIp={shareV4}
                             nodeName={selectedNode?.name || ""}
@@ -1681,13 +1722,16 @@ export function InboundFormModal({
   );
 }
 
-function ipToSubnet(ip: string, mask: 24 | 22 = 24): string {
+function ipToSubnet(ip: string, mask: 24 | 22 | 21 = 24): string {
   const parts = ip.trim().split(".");
 
   if (parts.length !== 4) return "";
   const octets = parts.map((p) => Number(p));
 
   if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return "";
+  if (mask === 21) {
+    return `${octets[0]}.${octets[1]}.${octets[2] & 248}.0/21`;
+  }
   if (mask === 22) {
     return `${octets[0]}.${octets[1]}.${octets[2] & 252}.0/22`;
   }
@@ -1695,15 +1739,26 @@ function ipToSubnet(ip: string, mask: 24 | 22 = 24): string {
   return `${octets[0]}.${octets[1]}.${octets[2]}.0/24`;
 }
 
+function isLegacyScannerAgent(version: string): boolean {
+  const m = (version || "").match(/(\d+)\.(\d+)\.(\d+)/);
+
+  if (!m) return false;
+  const [maj, min, pat] = [Number(m[1]), Number(m[2]), Number(m[3])];
+
+  return maj === 0 && min === 1 && pat < 4;
+}
+
 function RealityNeighborModalTrigger({
   nodeId,
   nodeName,
   nodeIp,
+  agentVersion,
   onPick,
 }: {
   nodeId: number;
   nodeName: string;
   nodeIp: string;
+  agentVersion?: string;
   onPick: (domain: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -1715,6 +1770,8 @@ function RealityNeighborModalTrigger({
 
   const default24 = useMemo(() => ipToSubnet(nodeIp, 24), [nodeIp]);
   const default22 = useMemo(() => ipToSubnet(nodeIp, 22), [nodeIp]);
+  const default21 = useMemo(() => ipToSubnet(nodeIp, 21), [nodeIp]);
+  const legacyAgent = isLegacyScannerAgent(agentVersion || "");
 
   const runScan = async (overrideTarget?: string) => {
     if (!nodeId) {
@@ -1729,14 +1786,19 @@ function RealityNeighborModalTrigger({
           .map((s) => s.trim())
           .filter(Boolean)
       : [];
+    const maxHosts = raw.endsWith("/21")
+      ? 2048
+      : raw.endsWith("/22")
+        ? 1024
+        : 254;
 
     setScanning(true);
     try {
       const res = await scanRealityNeighbors({
         nodeId,
         targets,
-        topN: 25,
-        maxHosts: raw.endsWith("/22") ? 1024 : 254,
+        topN: 30,
+        maxHosts,
       });
 
       if (res.code === 0 && res.data) {
@@ -1747,11 +1809,11 @@ function RealityNeighborModalTrigger({
         setResults(list);
         if (list.length === 0) {
           toast(
-            "该网段未扫到通过 DNS 归属校验的真实建站邻居，可点「扩大扫 /22」或改用「手动填域名」",
+            "该网段未扫到 DNS 严格落在本段的真实建站邻居，可点「扫 /22」或「扫 /21」扩大范围",
           );
         } else {
           toast.success(
-            `已验证 ${list.length} 个同机房真实 TLS 1.3 邻居，点击即可选用`,
+            `已严格验证 ${list.length} 个本网段真实 TLS 1.3 邻居，点击即可选用`,
           );
         }
       } else {
@@ -1819,15 +1881,25 @@ function RealityNeighborModalTrigger({
                     {nodeName || `服务器 #${nodeId}`}
                   </h3>
                   <p className="mt-0.5 text-xs font-normal text-default-500">
-                    已开启 DNS 归属校验：自动过滤他人 Reality
-                    节点伪造的苹果/微软/Cloudflare 证书及 DDNS
-                    垃圾域名，只保留同机房真实建站邻居
+                    4 步严格过滤（同 reality.py）：① 网段抓证书 → ② 校验 DNS A
+                    记录严格落在本网段（彻底剔除 CDN 与伪造证书）→ ③ 真实 SNI
+                    TLS 1.3 + H2 握手 → ④ 识别网站业务类型
                   </p>
                 </div>
               </ModalHeader>
               <ModalBody className="space-y-3">
+                {legacyAgent && (
+                  <div className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-800 dark:text-warning-300">
+                    ⚠️ 当前服务器 Agent 版本为{" "}
+                    <strong className="font-mono">{agentVersion}</strong>
+                    （旧版扫描器未包含严格 DNS 归属校验，可能混入 CDN
+                    或他人伪造证书）。请先前往「服务器列表 → 更多 → 升级
+                    Agent」更新至最新版后再扫描！
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-end gap-2">
-                  <div className="min-w-[220px] flex-1">
+                  <div className="min-w-[200px] flex-1">
                     <Input
                       label="扫描网段（已自动填充当前服务器 IP 所在网段）"
                       placeholder={default24 || "例如：216.167.113.0/24"}
@@ -1858,7 +1930,19 @@ function RealityNeighborModalTrigger({
                         void runScan(default22);
                       }}
                     >
-                      扩大扫 /22
+                      扫 /22
+                    </Button>
+                  )}
+                  {default21 && (
+                    <Button
+                      size="sm"
+                      variant="bordered"
+                      onPress={() => {
+                        setTargetInput(default21);
+                        void runScan(default21);
+                      }}
+                    >
+                      扫 /21
                     </Button>
                   )}
                   <Button
@@ -1879,8 +1963,11 @@ function RealityNeighborModalTrigger({
                       <strong className="font-mono text-foreground">
                         {scannedSubnet}
                       </strong>
-                      {" · "}已探测 {scannedCount} 个 IP{" · "}通过真实性校验{" "}
-                      <strong className="text-success">{results.length}</strong>{" "}
+                      {" · "}已探测 {scannedCount} 个 IP{" · "}
+                      通过严格网段 DNS + TLS 1.3 校验{" "}
+                      <strong className="text-success">
+                        {results.length}
+                      </strong>{" "}
                       个
                     </span>
                   </div>
@@ -1888,27 +1975,29 @@ function RealityNeighborModalTrigger({
 
                 {scanning ? (
                   <div className="py-10 text-center text-xs text-default-500">
-                    正在由 {nodeName || "目标服务器"} 并发探测 TLS 1.3 + H2 +
-                    DNS 归属校验，约需 3~8 秒...
+                    正在由 {nodeName || "目标服务器"} 执行 4 步校验（证书抓包 →
+                    严格网段 DNS 反查 → SNI TLS 1.3 握手 →
+                    网站类型探测），请稍候...
                   </div>
                 ) : results.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-divider py-8 text-center text-xs text-default-500">
-                    当前网段暂未发现通过 DNS 归属校验的真实建站邻居（纯 VPS
+                    当前网段暂未发现 DNS 严格归属本段的真实建站邻居（纯 VPS /24
                     网段较常见）。
                     <br />
-                    建议点击上方「扩大扫 /22」，或切回「① 自己建伪装域名」/「③
+                    建议点击上方「扫 /22」或「扫
+                    /21」扩大同机房搜索范围，或使用「① 自己建伪装域名」/「③
                     手动填域名」。
                   </div>
                 ) : (
-                  <div className="max-h-80 overflow-y-auto rounded-xl border border-divider">
-                    <table className="w-full text-left text-xs">
+                  <div className="max-h-80 overflow-x-auto overflow-y-auto rounded-xl border border-divider">
+                    <table className="w-full min-w-[680px] text-left text-xs">
                       <thead className="sticky top-0 border-b border-divider bg-surface-header text-[11px] font-semibold text-default-600">
                         <tr>
                           <th className="px-3 py-2">真实邻居域名</th>
-                          <th className="px-3 py-2">邻居 IP</th>
+                          <th className="px-3 py-2">网站类型</th>
+                          <th className="px-3 py-2">归属 IP</th>
                           <th className="px-3 py-2">ALPN</th>
                           <th className="px-3 py-2">延迟</th>
-                          <th className="px-3 py-2">证书签发商</th>
                           <th className="px-3 py-2 text-right">操作</th>
                         </tr>
                       </thead>
@@ -1921,6 +2010,9 @@ function RealityNeighborModalTrigger({
                             <td className="px-3 py-2 font-mono font-medium text-foreground">
                               {r.domain}
                             </td>
+                            <td className="max-w-[180px] truncate px-3 py-2 text-default-600">
+                              {r.siteType || r.issuer || "-"}
+                            </td>
                             <td className="px-3 py-2 font-mono text-[11px] text-default-500">
                               {r.ip}
                             </td>
@@ -1931,9 +2023,6 @@ function RealityNeighborModalTrigger({
                             </td>
                             <td className="px-3 py-2 font-mono text-success">
                               {r.latencyMs}ms
-                            </td>
-                            <td className="max-w-[160px] truncate px-3 py-2 text-default-500">
-                              {r.issuer || "-"}
                             </td>
                             <td className="px-3 py-2 text-right">
                               <Button

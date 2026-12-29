@@ -52,7 +52,6 @@ import {
   SelectionBar,
 } from "@/components/page-kit";
 import { getRemoteSyncErrorMessage } from "@/pages/node/display";
-import { NodeTuneModal } from "@/pages/node/tune-modal";
 import { NodeBillingModal } from "@/pages/node/billing-modal";
 import { copyWithToast } from "@/utils/clipboard";
 import {
@@ -187,7 +186,6 @@ export default function NodePage({
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [rollbackModalOpen, setRollbackModalOpen] = useState(false);
-  const [tuneNode, setTuneNode] = useState<Node | null>(null);
   const [billingNode, setBillingNode] = useState<Node | null>(null);
   // The 分组 chip picked above the list ("" = all, "\u0000" = no group).
   const [groupFilter, setGroupFilter] = useState("");
@@ -1961,12 +1959,6 @@ export default function NodePage({
                         onPress: () => openInstallSelector(node),
                       },
                       {
-                        key: "tune",
-                        label: "调优",
-                        disabled: !online,
-                        onPress: () => setTuneNode(node),
-                      },
-                      {
                         key: "edit",
                         label: "编辑",
                         onPress: () => handleEdit(node),
@@ -2076,7 +2068,6 @@ export default function NodePage({
         submitLoading={submitLoading}
       />
 
-      <NodeTuneModal node={tuneNode} onClose={() => setTuneNode(null)} />
       <NodeBillingModal
         node={billingNode}
         onClose={() => setBillingNode(null)}

@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -13,17 +16,17 @@ import (
 
 // ScanRequest configures a Reality neighbor TLS 1.3 scan run directly on the target VPS.
 type ScanRequest struct {
-	// Targets can be CIDRs (e.g. "1.2.3.0/24"), IPs, or host:port strings.
+	// Targets can be CIDRs (e.g. "216.167.113.0/24" or "/21"), IPs, or host:port strings.
 	// If empty, the scanner auto-detects the VPS's own public IPv4 /24 subnet.
 	Targets     []string `json:"targets,omitempty"`
 	Port        int      `json:"port,omitempty"`        // default 443
-	Concurrency int      `json:"concurrency,omitempty"` // default 40
-	TimeoutMs   int      `json:"timeoutMs,omitempty"`   // default 2000
-	TopN        int      `json:"topN,omitempty"`        // default 15
-	MaxHosts    int      `json:"maxHosts,omitempty"`    // default 254, max 512
+	Concurrency int      `json:"concurrency,omitempty"` // default 80
+	TimeoutMs   int      `json:"timeoutMs,omitempty"`   // default 1500
+	TopN        int      `json:"topN,omitempty"`        // default 25
+	MaxHosts    int      `json:"maxHosts,omitempty"`    // default 254, max 2048 (/21)
 }
 
-// NeighborResult represents one Reality-eligible TLS 1.3 neighbor domain.
+// NeighborResult represents one verified Reality-eligible TLS 1.3 neighbor domain.
 type NeighborResult struct {
 	IP         string   `json:"ip"`
 	Domain     string   `json:"domain"`
@@ -31,6 +34,7 @@ type NeighborResult struct {
 	Issuer     string   `json:"issuer"`
 	TLSVersion string   `json:"tlsVersion"`
 	ALPN       string   `json:"alpn"`
+	SiteType   string   `json:"siteType,omitempty"`
 	LatencyMs  int64    `json:"latencyMs"`
 	Score      int      `json:"score"`
 }
@@ -43,21 +47,32 @@ type ScanResponse struct {
 	Neighbors []NeighborResult `json:"neighbors"`
 }
 
-// Scan concurrently probes targets for Reality-compatible TLS 1.3 + X25519 + H2 neighbors.
+var (
+	reHTMLTitle  = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	reHTMLDesc   = regexp.MustCompile(`(?is)<meta[^>]+name=["']description["'][^>]+content=["'](.*?)["']`)
+	reWhitespace = regexp.MustCompile(`\s+`)
+)
+
+// Scan executes a 4-stage pipeline modeled on reality.py:
+//  1. Harvest all candidate certificate domains across the target IP/CIDR range.
+//  2. Strictly verify each domain's DNS A record resolves INSIDE the target CIDR
+//     (eliminates 100% of CDN domains and stolen Reality certs like icloud/python/cloudflare).
+//  3. Perform a real SNI TLS 1.3 + X25519 + H2 handshake against domain:443.
+//  4. Concurrently classify each qualified website's business type (title/meta).
 func Scan(ctx context.Context, req ScanRequest) (*ScanResponse, error) {
 	if req.Port <= 0 {
 		req.Port = 443
 	}
-	if req.Concurrency <= 0 || req.Concurrency > 100 {
-		req.Concurrency = 40
+	if req.Concurrency <= 0 || req.Concurrency > 150 {
+		req.Concurrency = 80
 	}
 	if req.TimeoutMs <= 0 || req.TimeoutMs > 10000 {
-		req.TimeoutMs = 2000
+		req.TimeoutMs = 1500
 	}
-	if req.TopN <= 0 || req.TopN > 50 {
-		req.TopN = 15
+	if req.TopN <= 0 || req.TopN > 60 {
+		req.TopN = 25
 	}
-	if req.MaxHosts <= 0 || req.MaxHosts > 1024 {
+	if req.MaxHosts <= 0 || req.MaxHosts > 2048 {
 		req.MaxHosts = 254
 	}
 
@@ -66,7 +81,7 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResponse, error) {
 	targets := req.Targets
 	if len(targets) == 0 {
 		if localIP == nil {
-			return nil, fmt.Errorf("无法自动探测本机公网网段，请手动输入网段或候选域名")
+			return nil, fmt.Errorf("无法自动探测本机公网网段，请手动输入网段或 IP")
 		}
 		cidr := fmt.Sprintf("%d.%d.%d.0/24", localIP[0], localIP[1], localIP[2])
 		subnetLabel = cidr
@@ -75,20 +90,67 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResponse, error) {
 		subnetLabel = strings.Join(targets, ", ")
 	}
 
-	addrs := expandTargets(targets, req.Port, req.MaxHosts, localIP)
+	addrs, allowedNets := expandTargets(targets, req.Port, req.MaxHosts, localIP)
 	if len(addrs) == 0 {
 		return &ScanResponse{Subnet: subnetLabel, Neighbors: []NeighborResult{}}, nil
 	}
 
 	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
-	sem := make(chan struct{}, req.Concurrency)
-	var (
-		wg      sync.WaitGroup
-		mu      sync.Mutex
-		byDom   = make(map[string]NeighborResult)
-		matched int
-	)
 
+	// Non-CIDR direct endpoint scan (used for single-host / unit-test probes)
+	if len(allowedNets) == 0 {
+		return scanDirectTargets(ctx, subnetLabel, addrs, timeout, req.Concurrency, req.TopN), nil
+	}
+
+	// Stage 1: Harvest candidate certificate domains from all IPs in the CIDR(s).
+	domainToIP := harvestCertDomains(ctx, addrs, timeout, req.Concurrency)
+	if len(domainToIP) == 0 {
+		return &ScanResponse{Subnet: subnetLabel, Scanned: len(addrs), Neighbors: []NeighborResult{}}, nil
+	}
+
+	// Stage 2: Strict DNS A-record check — domain MUST resolve inside the target CIDR(s).
+	verifiedDomains := filterDomainsInSubnets(ctx, domainToIP, allowedNets, 50)
+	if len(verifiedDomains) == 0 {
+		return &ScanResponse{Subnet: subnetLabel, Scanned: len(addrs), Neighbors: []NeighborResult{}}, nil
+	}
+
+	// Stage 3: Real SNI TLS 1.3 + X25519 + H2 handshake verification against domain:port.
+	qualified := verifyDomainsTLS13(ctx, verifiedDomains, req.Port, 2500*time.Millisecond, 30)
+	if len(qualified) == 0 {
+		return &ScanResponse{Subnet: subnetLabel, Scanned: len(addrs), Neighbors: []NeighborResult{}}, nil
+	}
+
+	sort.Slice(qualified, func(i, j int) bool {
+		if qualified[i].Score != qualified[j].Score {
+			return qualified[i].Score > qualified[j].Score
+		}
+		if qualified[i].LatencyMs != qualified[j].LatencyMs {
+			return qualified[i].LatencyMs < qualified[j].LatencyMs
+		}
+		return qualified[i].Domain < qualified[j].Domain
+	})
+	if len(qualified) > req.TopN {
+		qualified = qualified[:req.TopN]
+	}
+
+	// Stage 4: Classify website business types concurrently (title/meta/signatures).
+	annotateWebsiteTypes(ctx, qualified, 25)
+
+	return &ScanResponse{
+		Subnet:    subnetLabel,
+		Scanned:   len(addrs),
+		Matched:   len(qualified),
+		Neighbors: qualified,
+	}, nil
+}
+
+func harvestCertDomains(ctx context.Context, addrs []string, timeout time.Duration, concurrency int) map[string]string {
+	sem := make(chan struct{}, concurrency)
+	var (
+		wg         sync.WaitGroup
+		mu         sync.Mutex
+		domainToIP = make(map[string]string)
+	)
 	for _, addr := range addrs {
 		if ctx.Err() != nil {
 			break
@@ -99,7 +161,235 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResponse, error) {
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			res, ok := probeTLS13(ctx, targetAddr, timeout)
+			host, _, err := net.SplitHostPort(targetAddr)
+			if err != nil {
+				return
+			}
+			domains := extractCertDomainsFromAddr(ctx, targetAddr, timeout)
+			if len(domains) == 0 {
+				return
+			}
+			mu.Lock()
+			for _, d := range domains {
+				if _, exists := domainToIP[d]; !exists {
+					domainToIP[d] = host
+				}
+			}
+			mu.Unlock()
+		}(addr)
+	}
+	wg.Wait()
+	return domainToIP
+}
+
+func extractCertDomainsFromAddr(ctx context.Context, addr string, timeout time.Duration) []string {
+	dialer := &net.Dialer{Timeout: timeout}
+	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(timeout))
+
+	tlsConn := tls.Client(rawConn, &tls.Config{
+		InsecureSkipVerify: true,
+		MinVersion:         tls.VersionTLS12,
+		NextProtos:         []string{"h2", "http/1.1"},
+	})
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		return nil
+	}
+	state := tlsConn.ConnectionState()
+	if len(state.PeerCertificates) == 0 {
+		return nil
+	}
+	leaf := state.PeerCertificates[0]
+	now := time.Now()
+	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+		return nil
+	}
+	_, all := pickCleanDomains(leaf.DNSNames, leaf.Subject.CommonName)
+	return all
+}
+
+func filterDomainsInSubnets(ctx context.Context, domainToIP map[string]string, nets []*net.IPNet, concurrency int) map[string]string {
+	sem := make(chan struct{}, concurrency)
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		verified = make(map[string]string)
+	)
+	for dom := range domainToIP {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(domain string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			dnsCtx, cancel := context.WithTimeout(ctx, 1800*time.Millisecond)
+			defer cancel()
+			addrs, err := net.DefaultResolver.LookupIPAddr(dnsCtx, domain)
+			if err != nil || len(addrs) == 0 {
+				return
+			}
+			for _, a := range addrs {
+				ip4 := a.IP.To4()
+				if ip4 == nil {
+					continue
+				}
+				for _, n := range nets {
+					if n.Contains(ip4) {
+						mu.Lock()
+						verified[domain] = ip4.String()
+						mu.Unlock()
+						return
+					}
+				}
+			}
+		}(dom)
+	}
+	wg.Wait()
+	return verified
+}
+
+func verifyDomainsTLS13(ctx context.Context, verified map[string]string, port int, timeout time.Duration, concurrency int) []NeighborResult {
+	sem := make(chan struct{}, concurrency)
+	var (
+		wg  sync.WaitGroup
+		mu  sync.Mutex
+		out []NeighborResult
+	)
+	for dom, resolvedIP := range verified {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(domain, ipStr string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			addr := net.JoinHostPort(ipStr, fmt.Sprintf("%d", port))
+			res, ok := probeTLS13WithSNI(ctx, addr, domain, ipStr, timeout)
+			if !ok {
+				return
+			}
+			mu.Lock()
+			out = append(out, res)
+			mu.Unlock()
+		}(dom, resolvedIP)
+	}
+	wg.Wait()
+	return out
+}
+
+func probeTLS13WithSNI(ctx context.Context, dialAddr, sni, ipStr string, timeout time.Duration) (NeighborResult, bool) {
+	dialer := &net.Dialer{Timeout: timeout}
+	start := time.Now()
+	rawConn, err := dialer.DialContext(ctx, "tcp", dialAddr)
+	if err != nil {
+		return NeighborResult{}, false
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(timeout))
+
+	tlsCfg := &tls.Config{
+		InsecureSkipVerify: true, // Explicit expiry & domain checks below
+		MinVersion:         tls.VersionTLS13,
+		CurvePreferences:   []tls.CurveID{tls.X25519},
+		NextProtos:         []string{"h2", "http/1.1"},
+	}
+	if sni != "" {
+		tlsCfg.ServerName = sni
+	}
+
+	tlsConn := tls.Client(rawConn, tlsCfg)
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		return NeighborResult{}, false
+	}
+	latency := time.Since(start).Milliseconds()
+
+	state := tlsConn.ConnectionState()
+	if state.Version != tls.VersionTLS13 || len(state.PeerCertificates) == 0 {
+		return NeighborResult{}, false
+	}
+	leaf := state.PeerCertificates[0]
+	now := time.Now()
+	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+		return NeighborResult{}, false
+	}
+
+	primary, sans := pickCleanDomains(leaf.DNSNames, leaf.Subject.CommonName)
+	domain := sni
+	if domain == "" {
+		domain = primary
+	}
+	if domain == "" {
+		return NeighborResult{}, false
+	}
+	// When probing with explicit SNI, make sure the peer cert actually covers that domain
+	if sni != "" && leaf.VerifyHostname(sni) != nil {
+		return NeighborResult{}, false
+	}
+
+	issuer := leaf.Issuer.CommonName
+	if issuer == "" && len(leaf.Issuer.Organization) > 0 {
+		issuer = leaf.Issuer.Organization[0]
+	}
+
+	score := 60
+	alpn := state.NegotiatedProtocol
+	if alpn == "h2" {
+		score += 30
+	}
+	if latency < 20 {
+		score += 10
+	} else if latency < 60 {
+		score += 5
+	}
+
+	return NeighborResult{
+		IP:         ipStr,
+		Domain:     domain,
+		SANs:       sans,
+		Issuer:     issuer,
+		TLSVersion: "TLS 1.3",
+		ALPN:       alpn,
+		LatencyMs:  latency,
+		Score:      score,
+	}, true
+}
+
+func scanDirectTargets(ctx context.Context, subnetLabel string, addrs []string, timeout time.Duration, concurrency, topN int) *ScanResponse {
+	sem := make(chan struct{}, concurrency)
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		byDom   = make(map[string]NeighborResult)
+		matched int
+	)
+	for _, addr := range addrs {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(targetAddr string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			host, _, err := net.SplitHostPort(targetAddr)
+			if err != nil {
+				return
+			}
+			sni := ""
+			if net.ParseIP(host) == nil {
+				sni = host
+			}
+			res, ok := probeTLS13WithSNI(ctx, targetAddr, sni, host, timeout)
 			if !ok {
 				return
 			}
@@ -127,111 +417,116 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResponse, error) {
 		}
 		return list[i].Domain < list[j].Domain
 	})
-	if len(list) > req.TopN {
-		list = list[:req.TopN]
+	if len(list) > topN {
+		list = list[:topN]
 	}
-
 	return &ScanResponse{
 		Subnet:    subnetLabel,
 		Scanned:   len(addrs),
 		Matched:   matched,
 		Neighbors: list,
-	}, nil
+	}
 }
 
-func probeTLS13(ctx context.Context, addr string, timeout time.Duration) (NeighborResult, bool) {
-	host, _, err := net.SplitHostPort(addr)
+func annotateWebsiteTypes(ctx context.Context, list []NeighborResult, concurrency int) {
+	client := &http.Client{
+		Timeout: 2500 * time.Millisecond,
+		Transport: &http.Transport{
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+			DisableKeepAlives: true,
+		},
+	}
+	sem := make(chan struct{}, concurrency)
+	var wg sync.WaitGroup
+	for i := range list {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			list[idx].SiteType = inspectWebsiteType(ctx, client, list[idx].Domain)
+		}(i)
+	}
+	wg.Wait()
+}
+
+func inspectWebsiteType(ctx context.Context, client *http.Client, domain string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+domain, nil)
 	if err != nil {
-		return NeighborResult{}, false
+		return "未知类型"
 	}
-
-	dialer := &net.Dialer{Timeout: timeout}
-	start := time.Now()
-	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+	resp, err := client.Do(req)
 	if err != nil {
-		return NeighborResult{}, false
+		return "无法直连 / 超时"
 	}
-	defer rawConn.Close()
-	_ = rawConn.SetDeadline(time.Now().Add(timeout))
+	defer resp.Body.Close()
 
-	tlsCfg := &tls.Config{
-		InsecureSkipVerify: true, // We inspect peer cert validity and SANs explicitly below
-		MinVersion:         tls.VersionTLS13,
-		CurvePreferences:   []tls.CurveID{tls.X25519},
-		NextProtos:         []string{"h2", "http/1.1"},
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Sprintf("鉴权/禁止访问 (%d)", resp.StatusCode)
 	}
-	if net.ParseIP(host) == nil {
-		tlsCfg.ServerName = host
+	if resp.StatusCode >= 400 {
+		return fmt.Sprintf("HTTP 状态 (%d)", resp.StatusCode)
 	}
-
-	tlsConn := tls.Client(rawConn, tlsCfg)
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		return NeighborResult{}, false
-	}
-	latency := time.Since(start).Milliseconds()
-
-	state := tlsConn.ConnectionState()
-	if state.Version != tls.VersionTLS13 || len(state.PeerCertificates) == 0 {
-		return NeighborResult{}, false
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
+		return "API / 接口服务"
 	}
 
-	leaf := state.PeerCertificates[0]
-	now := time.Now()
-	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
-		return NeighborResult{}, false
-	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 45*1024))
+	html := string(raw)
+	htmlLower := strings.ToLower(html)
 
-	primary, sans := pickCleanDomains(leaf.DNSNames, leaf.Subject.CommonName)
-	if primary == "" {
-		return NeighborResult{}, false
+	title := ""
+	if m := reHTMLTitle.FindStringSubmatch(html); len(m) > 1 {
+		title = strings.TrimSpace(reWhitespace.ReplaceAllString(m[1], " "))
 	}
+	desc := ""
+	if m := reHTMLDesc.FindStringSubmatch(html); len(m) > 1 {
+		desc = strings.ToLower(strings.TrimSpace(m[1]))
+	}
+	combined := strings.ToLower(title) + " " + desc
 
-	// Filter out fake/stolen certificates served by other Reality proxy servers
-	// in the same VPS subnet (e.g. a neighbor VPS forwarding handshakes to
-	// icloud.com / cloudflare.com / python.org). For public IPv4 targets, verify
-	// that the domain's DNS actually resolves to the scanned IP or same /16.
-	if scannedIP := net.ParseIP(host).To4(); scannedIP != nil && !scannedIP.IsLoopback() && !scannedIP.IsPrivate() {
-		if !verifyDomainBelongsToSubnet(ctx, primary, scannedIP) {
-			return NeighborResult{}, false
+	for _, k := range []string{"design", "studio", "rendering", "architecture", "interior", "创意", "设计", "建筑"} {
+		if strings.Contains(combined, k) {
+			return "设计 / 工作室展示站"
 		}
 	}
-
-	issuer := leaf.Issuer.CommonName
-	if issuer == "" && len(leaf.Issuer.Organization) > 0 {
-		issuer = leaf.Issuer.Organization[0]
+	for _, k := range []string{"blog", "wiki", "docs", "documentation", "笔记", "博客", "个人"} {
+		if strings.Contains(combined, k) {
+			return "博客 / 文档站"
+		}
 	}
-
-	score := 60
-	alpn := state.NegotiatedProtocol
-	if alpn == "h2" {
-		score += 30
+	for _, sig := range []string{"wp-content", "typecho", "hexo", "hugo"} {
+		if strings.Contains(htmlLower, sig) {
+			return "博客 / 文档站"
+		}
 	}
-	if latency < 20 {
-		score += 10
-	} else if latency < 60 {
-		score += 5
+	for _, sig := range []string{"welcome to nginx", "apache2 ubuntu default page", "iis windows server", "test page"} {
+		if strings.Contains(htmlLower, sig) {
+			return "服务器默认页 / 空站"
+		}
 	}
-
-	return NeighborResult{
-		IP:         host,
-		Domain:     primary,
-		SANs:       sans,
-		Issuer:     issuer,
-		TLSVersion: "TLS 1.3",
-		ALPN:       alpn,
-		LatencyMs:  latency,
-		Score:      score,
-	}, true
+	if title != "" {
+		runes := []rune(title)
+		if len(runes) > 18 {
+			title = string(runes[:18]) + "…"
+		}
+		return "业务站 (" + title + ")"
+	}
+	return "企业门户 / 业务站"
 }
 
 func isJunkNeighborDomain(d string) bool {
-	badSuffixes := []string{
-		".local", ".internal", ".localhost", ".arpa",
-		".duckdns.org", ".no-ip.org", ".no-ip.biz", ".ddns.net",
-		".freeddns.org", ".dynv6.net", ".hopto.org", ".zapto.org",
+	badDomains := []string{
+		"local", "internal", "localhost", "arpa",
+		"duckdns.org", "no-ip.org", "no-ip.biz", "ddns.net",
+		"freeddns.org", "dynv6.net", "hopto.org", "zapto.org",
 	}
-	for _, s := range badSuffixes {
-		if strings.HasSuffix(d, s) {
+	for _, s := range badDomains {
+		if d == s || strings.HasSuffix(d, "."+s) {
 			return true
 		}
 	}
@@ -244,32 +539,13 @@ func isJunkNeighborDomain(d string) bool {
 	return false
 }
 
-func verifyDomainBelongsToSubnet(ctx context.Context, domain string, scannedIP net.IP) bool {
-	dnsCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-	addrs, err := net.DefaultResolver.LookupIPAddr(dnsCtx, domain)
-	if err != nil || len(addrs) == 0 {
-		return false
-	}
-	for _, a := range addrs {
-		ip4 := a.IP.To4()
-		if ip4 == nil {
-			continue
-		}
-		// Exact IP match or same /16 datacenter block
-		if ip4[0] == scannedIP[0] && ip4[1] == scannedIP[1] {
-			return true
-		}
-	}
-	return false
-}
-
 func pickCleanDomains(dnsNames []string, cn string) (string, []string) {
 	var clean []string
 	seen := make(map[string]bool)
 	add := func(d string) {
 		d = strings.ToLower(strings.TrimSpace(d))
-		if d == "" || strings.HasPrefix(d, "*.") || !strings.Contains(d, ".") || strings.Contains(d, " ") {
+		d = strings.TrimPrefix(d, "*.")
+		if d == "" || !strings.Contains(d, ".") || strings.Contains(d, " ") || strings.Contains(d, "*") {
 			return
 		}
 		if net.ParseIP(d) != nil || isJunkNeighborDomain(d) {
@@ -287,14 +563,13 @@ func pickCleanDomains(dnsNames []string, cn string) (string, []string) {
 	if len(clean) == 0 {
 		return "", nil
 	}
-	if len(clean) > 5 {
-		clean = clean[:5]
+	if len(clean) > 8 {
+		clean = clean[:8]
 	}
 	return clean[0], clean
 }
 
 func detectLocalPublicIP() (net.IP, error) {
-	// Fast non-sending UDP dial to discover the default outbound IPv4 address
 	conn, err := net.DialTimeout("udp4", "1.1.1.1:53", 500*time.Millisecond)
 	if err != nil {
 		return nil, err
@@ -311,8 +586,9 @@ func detectLocalPublicIP() (net.IP, error) {
 	return ip4, nil
 }
 
-func expandTargets(targets []string, defaultPort, maxHosts int, excludeIP net.IP) []string {
+func expandTargets(targets []string, defaultPort, maxHosts int, excludeIP net.IP) ([]string, []*net.IPNet) {
 	var out []string
+	var nets []*net.IPNet
 	seen := make(map[string]bool)
 	excludeStr := ""
 	if excludeIP != nil {
@@ -340,6 +616,7 @@ func expandTargets(targets []string, defaultPort, maxHosts int, excludeIP net.IP
 			if ip4 == nil {
 				continue
 			}
+			nets = append(nets, ipNet)
 			cur := make(net.IP, len(ip4))
 			copy(cur, ip4.Mask(ipNet.Mask))
 			for incIP(cur); ipNet.Contains(cur) && len(out) < maxHosts; incIP(cur) {
@@ -353,13 +630,34 @@ func expandTargets(targets []string, defaultPort, maxHosts int, excludeIP net.IP
 			}
 			continue
 		}
+		// Bare public IPv4 without mask (like reality.py input) -> auto-expand to /24
+		if ip := net.ParseIP(t); ip != nil {
+			if ip4 := ip.To4(); ip4 != nil && !ip4.IsLoopback() {
+				_, ipNet, err := net.ParseCIDR(fmt.Sprintf("%d.%d.%d.0/24", ip4[0], ip4[1], ip4[2]))
+				if err == nil {
+					nets = append(nets, ipNet)
+					cur := make(net.IP, 4)
+					copy(cur, ipNet.IP.To4())
+					for incIP(cur); ipNet.Contains(cur) && len(out) < maxHosts; incIP(cur) {
+						if cur[3] == 255 || cur[3] == 0 {
+							continue
+						}
+						if excludeStr != "" && cur.String() == excludeStr {
+							continue
+						}
+						push(net.JoinHostPort(cur.String(), fmt.Sprintf("%d", defaultPort)))
+					}
+					continue
+				}
+			}
+		}
 		if _, _, err := net.SplitHostPort(t); err == nil {
 			push(t)
 		} else {
 			push(net.JoinHostPort(t, fmt.Sprintf("%d", defaultPort)))
 		}
 	}
-	return out
+	return out, nets
 }
 
 func incIP(ip net.IP) {

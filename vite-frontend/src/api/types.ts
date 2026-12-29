@@ -863,6 +863,7 @@ export interface NeighborScanResult {
   issuer: string;
   tlsVersion: string;
   alpn: string;
+  siteType?: string;
   latencyMs: number;
   score: number;
 }

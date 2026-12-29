@@ -432,6 +432,58 @@ export function applyPreset(
   };
 }
 
+/** Generates a clean default inbound name from server name + protocol/security. */
+export function buildAutoInboundName(
+  nodeName: string | undefined,
+  protocol: string,
+  transportType: string,
+  securityType: string,
+): string {
+  const p = (protocol || "").toLowerCase();
+  const t = (transportType || "").toLowerCase();
+  const s = (securityType || "").toLowerCase();
+
+  let tag = p.toUpperCase() || "Node";
+
+  if (p === "vless") {
+    if (s === "reality") {
+      tag = t === "xhttp" ? "XHTTP-Reality" : "Reality";
+    } else if (t === "ws") {
+      tag = "VLESS-WS";
+    } else if (t === "xhttp") {
+      tag = "VLESS-XHTTP";
+    } else {
+      tag = "VLESS";
+    }
+  } else if (p === "hysteria2") {
+    tag = "Hysteria2";
+  } else if (p === "tuic") {
+    tag = "TUIC";
+  } else if (p === "shadowsocks") {
+    tag = s === "shadowtls" ? "SS-ShadowTLS" : "SS";
+  } else if (p === "trojan") {
+    tag = "Trojan";
+  } else if (p === "vmess") {
+    tag = t === "ws" ? "VMess-WS" : "VMess";
+  } else if (p === "anytls") {
+    tag = "AnyTLS";
+  } else if (p === "naive") {
+    tag = "Naive";
+  } else if (p === "wireguard") {
+    tag = "WireGuard";
+  } else if (p === "snell") {
+    tag = s === "shadowtls" ? "Snell-ShadowTLS" : "Snell";
+  } else if (p === "socks") {
+    tag = "SOCKS5";
+  } else if (p === "http") {
+    tag = "HTTP";
+  }
+
+  const host = (nodeName || "").trim();
+
+  return host ? `${host}-${tag}` : tag;
+}
+
 export function formFromItem(item: InboundApiItem): InboundForm {
   return {
     id: item.id,

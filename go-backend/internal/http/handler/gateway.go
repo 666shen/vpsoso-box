@@ -15,7 +15,7 @@ import (
 const (
 	gatewayInstallTimeout = 5 * time.Minute
 	gatewayCommandTimeout = 30 * time.Second
-	neighborScanTimeout   = 35 * time.Second
+	neighborScanTimeout   = 90 * time.Second
 )
 
 var (

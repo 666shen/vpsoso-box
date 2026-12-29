@@ -3,107 +3,59 @@ import type { InstallRequest } from "@/pages/inbound/kernel-panel";
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { getStoredValue, setStoredValue } from "@/utils/identity-storage";
 import { AnimatedPage } from "@/components/animated-page";
-import { PageHeader, PageTabs } from "@/components/page-kit";
+import { PageHeader } from "@/components/page-kit";
 import NodePage from "@/pages/node";
-import { KernelsTab } from "@/pages/node/kernels-tab";
 import { NodeMonitorDetail } from "@/pages/monitor";
-
-type NodeTab = "nodes" | "kernels";
 
 /** Where other pages send someone to install a kernel (route state). */
 export interface NodeHubState {
-  tab?: NodeTab;
+  tab?: "nodes" | "kernels";
   install?: InstallRequest;
 }
 
-const TAB_KEY = "flyx_node_tab";
-
-function readTab(): NodeTab {
-  try {
-    const t = getStoredValue(localStorage, TAB_KEY);
-
-    return t === "kernels" ? t : "nodes";
-  } catch {
-    return "nodes"; // remembering the tab is only a convenience
-  }
-}
-
-/** Servers and the kernels installed on them. */
+/** 服务器列表: pure server inventory, agent management, and live monitoring. */
 export default function NodeHubPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const state = (location.state ?? {}) as NodeHubState;
-  const [tab, setTabState] = useState<NodeTab>(
-    state.install ? "kernels" : (state.tab ?? readTab()),
-  );
-  const [install, setInstall] = useState<InstallRequest | null>(
-    state.install ?? null,
-  );
-  // A node's 监控 replaces the list; the list stays mounted underneath.
   const [monitorNode, setMonitorNode] = useState<number | null>(null);
 
-  const setTab = (t: NodeTab) => {
-    setTabState(t);
-    setMonitorNode(null);
-    try {
-      setStoredValue(localStorage, TAB_KEY, t);
-    } catch {
-      // ignore
-    }
-  };
-
-  // The request is consumed once; a reload must not reopen the dialog.
+  // Any legacy navigation requesting the kernels tab or kernel install redirects
+  // straight into the unified「服务器配置」page.
   useEffect(() => {
-    if (location.state) navigate(location.pathname, { replace: true });
-  }, [location.state, location.pathname, navigate]);
+    if (state.install || state.tab === "kernels") {
+      navigate("/gateway", {
+        replace: true,
+        state: {
+          tab: "kernels",
+          nodeId: state.install?.nodeId,
+          install: state.install,
+        },
+      });
+    }
+  }, [state.install, state.tab, navigate]);
 
   return (
     <AnimatedPage className="px-3.5 py-3 lg:px-5 lg:py-3.5">
       <PageHeader
-        description={
-          tab === "kernels"
-            ? "服务器上安装的 Xray / sing-box / Snell 等内核，节点（入站）跑在内核上"
-            : "装了 agent 的服务器：实时状态、监控和管理都在这里"
-        }
-        extra={
-          <div className="-mb-3">
-            <PageTabs
-              tabs={[
-                { key: "nodes", label: "服务器" },
-                { key: "kernels", label: "内核" },
-              ]}
-              value={tab}
-              onChange={setTab}
-            />
-          </div>
-        }
-        title="服务器"
+        description="装了 vpsoso-box-agent 的服务器清单：实时状态、监控与管理；内核、443 网关与 TCP 调优统一在「服务器配置」中完成"
+        title="服务器列表"
       />
-      {tab === "kernels" ? (
-        <KernelsTab
-          installRequest={install}
-          onInstallRequestHandled={() => setInstall(null)}
+      {monitorNode !== null && (
+        <NodeMonitorDetail
+          key={monitorNode}
+          nodeId={monitorNode}
+          onBack={() => setMonitorNode(null)}
         />
-      ) : (
-        <>
-          {monitorNode !== null && (
-            <NodeMonitorDetail
-              key={monitorNode}
-              nodeId={monitorNode}
-              onBack={() => setMonitorNode(null)}
-            />
-          )}
-          <div className={monitorNode !== null ? "hidden" : ""}>
-            <NodePage
-              embedded
-              active={monitorNode === null}
-              onOpenMonitor={setMonitorNode}
-            />
-          </div>
-        </>
       )}
+      <div className={monitorNode !== null ? "hidden" : ""}>
+        <NodePage
+          embedded
+          active={monitorNode === null}
+          onOpenMonitor={setMonitorNode}
+        />
+      </div>
     </AnimatedPage>
   );
 }
