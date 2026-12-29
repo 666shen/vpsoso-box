@@ -41,7 +41,7 @@ func renderXray(inbounds []Inbound) (string, error) {
 	}
 	cfg["outbounds"] = outbounds
 	if len(rules) > 0 {
-		cfg["routing"] = obj{"rules": rules}
+		cfg["routing"] = obj{"domainStrategy": "IPIfNonMatch", "rules": rules}
 	}
 	if err := applyOutboundIPPolicies(TypeXray, cfg, inbounds, false); err != nil {
 		return "", err

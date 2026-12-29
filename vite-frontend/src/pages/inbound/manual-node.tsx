@@ -16,7 +16,8 @@ export type ManualProtocol =
   | "hysteria2"
   | "tuic"
   | "anytls"
-  | "socks5";
+  | "socks5"
+  | "http";
 
 type Security = "none" | "tls" | "reality";
 type Network = "tcp" | "ws" | "grpc";
@@ -49,13 +50,14 @@ export interface ManualNode {
 
 export const MANUAL_PROTOCOLS: Array<[ManualProtocol, string]> = [
   ["ss", "Shadowsocks"],
+  ["socks5", "SOCKS5"],
+  ["http", "HTTP 代理"],
   ["vless", "VLESS"],
   ["vmess", "VMess"],
   ["trojan", "Trojan"],
   ["hysteria2", "Hysteria2"],
   ["tuic", "TUIC v5"],
   ["anytls", "AnyTLS"],
-  ["socks5", "SOCKS5"],
 ];
 
 const FALLBACK_SS_METHODS = [
@@ -158,7 +160,12 @@ export function manualNodeLink(n: ManualNode): {
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     return { error: "端口应为 1–65535" };
   if (usesUUID(n.protocol) && !n.uuid.trim()) return { error: "请填写 UUID" };
-  if (usesPassword(n.protocol) && n.protocol !== "socks5" && !n.password)
+  if (
+    usesPassword(n.protocol) &&
+    n.protocol !== "socks5" &&
+    n.protocol !== "http" &&
+    !n.password
+  )
     return { error: "请填写密码" };
   if (n.protocol === "vless" && n.security === "reality" && !n.publicKey.trim())
     return { error: "Reality 需要填写公钥" };
@@ -259,6 +266,14 @@ export function manualNodeLink(n: ManualNode): {
           : "";
 
       return { link: `socks5://${auth}${addr}${tag}` };
+    }
+    case "http": {
+      const auth =
+        n.username || n.password
+          ? `${enc(n.username)}:${enc(n.password)}@`
+          : "";
+
+      return { link: `http://${auth}${addr}${tag}` };
     }
   }
 }
@@ -377,14 +392,21 @@ export function ManualNodeFields({
           onChange={(e) => set({ uuid: e.target.value })}
         />
       )}
-      {n.protocol === "socks5" && field("username", "用户名（可选）")}
+      {(n.protocol === "socks5" || n.protocol === "http") &&
+        field("username", "用户名（可选）")}
       {usesPassword(n.protocol) &&
-        field("password", n.protocol === "socks5" ? "密码（可选）" : "密码", {
-          description:
-            n.protocol === "ss" && n.method.startsWith("2022-")
-              ? "SS2022 的密码是 Base64 密钥，长度要和加密方式匹配"
-              : undefined,
-        })}
+        field(
+          "password",
+          n.protocol === "socks5" || n.protocol === "http"
+            ? "密码（可选）"
+            : "密码",
+          {
+            description:
+              n.protocol === "ss" && n.method.startsWith("2022-")
+                ? "SS2022 的密码是 Base64 密钥，长度要和加密方式匹配"
+                : undefined,
+          },
+        )}
       {n.protocol === "vmess" &&
         field("alterId", "alterId", { type: "number", placeholder: "0" })}
       {n.protocol === "vless" && (

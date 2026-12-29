@@ -1230,6 +1230,31 @@ export const updateInboundSplit = (data: {
     | "prefer_ipv4"
     | "prefer_ipv6";
 }) => Network.post("/inbound/split", data);
+export interface InboundChainTestResult {
+  inboundId: number;
+  inboundName: string;
+  nodeName: string;
+  nodeOnline: boolean;
+  kernelType: string;
+  kernelStatus: string;
+  kernelLastError?: string;
+  inboundEndpoint?: string;
+  inboundReachable?: boolean;
+  inboundSkipped?: boolean;
+  inboundLatencyMs?: number;
+  inboundError?: string;
+  outboundId?: number;
+  outboundName?: string;
+  outboundEndpoint?: string;
+  compatError?: string;
+  outboundReachable?: boolean;
+  outboundLatencyMs?: number;
+  outboundError?: string;
+}
+export const testInboundChain = (data: {
+  inboundId: number;
+  outboundId?: number;
+}) => Network.post<InboundChainTestResult>("/inbound/chain/test", data);
 export const toggleInbound = (id: number, enabled: boolean) =>
   Network.post("/inbound/toggle", { id, enabled });
 export const resetInboundTraffic = (id: number) =>

@@ -162,7 +162,9 @@ func parseURI(line string) (Proxy, error) {
 		return parseUserURI("anytls", rest)
 	case "socks", "socks5":
 		return parseSocksURI(rest)
-	case "http", "https":
+	case "http":
+		return parseHTTPURI(rest)
+	case "https":
 		return nil, errors.New("http(s):// 是订阅地址，请单独粘贴在输入框里")
 	}
 	return nil, fmt.Errorf("暂不支持 %s:// 链接", scheme)
@@ -472,6 +474,22 @@ func parseSocksURI(rest string) (Proxy, error) {
 		if decoded, derr := decodeBase64Loose(user); derr == nil && strings.Contains(string(decoded), ":") {
 			user = string(decoded)
 		}
+		u, pw, _ := strings.Cut(user, ":")
+		u, _ = url.PathUnescape(u)
+		pw, _ = url.PathUnescape(pw)
+		p.set("username", u)
+		p.set("password", pw)
+	}
+	return p, nil
+}
+
+func parseHTTPURI(rest string) (Proxy, error) {
+	user, host, port, _, name, err := splitURI(rest)
+	if err != nil {
+		return nil, errors.New("http(s):// 是订阅地址，请单独粘贴在输入框里；HTTP 代理格式为 http://账号:密码@IP:端口#名称")
+	}
+	p := Proxy{"type": "http", "name": name, "server": host, "port": port}
+	if user != "" {
 		u, pw, _ := strings.Cut(user, ":")
 		u, _ = url.PathUnescape(u)
 		pw, _ = url.PathUnescape(pw)

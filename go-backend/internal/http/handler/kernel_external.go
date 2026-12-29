@@ -72,7 +72,7 @@ func (h *Handler) inboundImport(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("请粘贴分享链接、订阅内容或订阅地址"))
 		return
 	}
-	if isSubscriptionURL(text) {
+	if isSubscriptionURL(text) && !isHTTPProxyURI(text) {
 		body, err := h.fetchSubscription(r.Context(), text)
 		if err != nil {
 			response.WriteJSON(w, response.ErrDefault("获取订阅失败："+err.Error()))
@@ -159,6 +159,20 @@ func isSubscriptionURL(text string) bool {
 	}
 	u, err := url.Parse(text)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// isHTTPProxyURI identifies an inline HTTP proxy link (e.g. http://user:pass@ip:port
+// or http://ip:port#name) so inboundImport parses it as a proxy node instead of
+// fetching it as a remote subscription URL.
+func isHTTPProxyURI(text string) bool {
+	u, err := url.Parse(text)
+	if err != nil || u.Scheme != "http" || u.Host == "" {
+		return false
+	}
+	if u.User != nil {
+		return true
+	}
+	return u.Fragment != "" && (u.Path == "" || u.Path == "/") && u.RawQuery == "" && u.Port() != ""
 }
 
 // fetchSubscription downloads a subscription. The Mihomo user agent makes

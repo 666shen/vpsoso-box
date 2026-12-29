@@ -457,3 +457,116 @@ func (h *Handler) inboundSplitSave(w http.ResponseWriter, r *http.Request) {
 	}
 	response.WriteJSON(w, response.OKEmpty())
 }
+
+// inboundChainTest runs a live 3-hop diagnostic for a server-side chain:
+// 1. Inbound server kernel status & last error
+// 2. Panel -> Inbound public endpoint reachability
+// 3. Kernel protocol compatibility + real TCP ping FROM Inbound server Agent -> Outbound target
+func (h *Handler) inboundChainTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	var req struct {
+		InboundID  int64 `json:"inboundId"`
+		OutboundID int64 `json:"outboundId"`
+	}
+	if err := decodeJSON(r.Body, &req); err != nil {
+		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
+		return
+	}
+	inRow, err := h.repo.GetNodeInbound(req.InboundID)
+	if err != nil || inRow == nil || isExternalInbound(inRow) {
+		response.WriteJSON(w, response.ErrDefault("入站节点不存在"))
+		return
+	}
+	k, err := h.repo.GetNodeKernel(inRow.KernelID)
+	if err != nil || k == nil {
+		response.WriteJSON(w, response.ErrDefault("入站内核不存在"))
+		return
+	}
+	node, _ := h.repo.GetNodeByID(inRow.NodeID)
+	nodeOnline := node != nil && node.Status == 1
+
+	out := map[string]interface{}{
+		"inboundId":       inRow.ID,
+		"inboundName":     inRow.Name,
+		"nodeName":        "",
+		"nodeOnline":      nodeOnline,
+		"kernelType":      k.KernelType,
+		"kernelStatus":    kernelStatusOnNode(k.Status, node),
+		"kernelLastError": k.LastError,
+	}
+	if node != nil {
+		out["nodeName"] = node.Name
+	}
+
+	// Step 1: Check inbound public port reachability from panel
+	inHost, inPort := reachProbeEndpoint(inRow, func(row *model.NodeInbound) (string, bool) {
+		return inboundShareAddress(row, node), nodeOnline && k.Status == kernelStatusRunning
+	})
+	if inHost != "" && inPort > 0 {
+		out["inboundEndpoint"] = net.JoinHostPort(inHost, fmt.Sprintf("%d", inPort))
+		probe, _ := probeInboundAt(r.Context(), inHost, inPort)
+		out["inboundReachable"] = probe.OK
+		out["inboundLatencyMs"] = probe.LatencyMs
+		out["inboundError"] = probe.Error
+	} else {
+		out["inboundReachable"] = true
+		out["inboundSkipped"] = true
+	}
+
+	// Step 2: Check outbound compatibility & direct TCP reachability from inbound server
+	targetID := req.OutboundID
+	if targetID <= 0 {
+		targetID = inRow.OutboundID
+	}
+	if targetID > 0 {
+		target, err := h.repo.GetNodeInbound(targetID)
+		if err != nil || target == nil {
+			out["outboundReachable"] = false
+			out["outboundError"] = "目标出站节点不存在"
+			response.WriteJSON(w, response.OK(out))
+			return
+		}
+		out["outboundId"] = target.ID
+		out["outboundName"] = target.Name
+		ep, err := h.chainEndpoint(target, inRow.NodeID)
+		if err != nil {
+			out["outboundReachable"] = false
+			out["outboundError"] = err.Error()
+			response.WriteJSON(w, response.OK(out))
+			return
+		}
+		out["outboundEndpoint"] = net.JoinHostPort(ep.Host, fmt.Sprintf("%d", ep.Port))
+		if err := kernel.CheckChainWith(k.KernelType, ep, kernelCaps(k.Version)); err != nil {
+			out["compatError"] = err.Error()
+		}
+		if !nodeOnline {
+			out["outboundReachable"] = false
+			out["outboundError"] = "入站服务器离线，无法发起出站连通测试"
+		} else {
+			data, err := nodeLatencyPing(h, inRow.NodeID, ep.Host, ep.Port)
+			if err != nil {
+				out["outboundReachable"] = false
+				out["outboundError"] = "服务器无法探测出站：" + err.Error()
+			} else if !asBool(data["success"], false) {
+				errMsg := strings.TrimSpace(asString(data["errorMessage"]))
+				if errMsg == "" {
+					errMsg = "TCP 握手超时或被拒绝（请检查落地端口防火墙 / IP 白名单）"
+				}
+				out["outboundReachable"] = false
+				out["outboundError"] = errMsg
+			} else {
+				ms := int64(asFloat(data["averageTime"], 0) + 0.5)
+				if ms < 1 {
+					ms = 1
+				}
+				out["outboundReachable"] = true
+				out["outboundLatencyMs"] = ms
+			}
+		}
+	}
+
+	response.WriteJSON(w, response.OK(out))
+}
