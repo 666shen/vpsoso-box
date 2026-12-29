@@ -52,6 +52,7 @@ install_panel() {
 JWT_SECRET=${jwt_secret}
 FRONTEND_PORT=${FRONTEND_PORT}
 BACKEND_PORT=${BACKEND_PORT}
+FLYX_VERSION=latest
 VPSOSO_DEFAULT_PANEL_ADDR=${pub_ip:+${pub_ip}:${BACKEND_PORT}}
 EOF
     fi
@@ -59,7 +60,7 @@ EOF
     cat <<'EOF' >"${COMPOSE_FILE}"
 services:
   backend:
-    image: ghcr.io/666shen/vpsoso-box-backend:latest
+    image: ghcr.io/666shen/vpsoso-box-backend:${FLYX_VERSION:-latest}
     container_name: vpsoso-box-backend
     restart: unless-stopped
     env_file:
@@ -67,13 +68,18 @@ services:
     environment:
       - SERVER_ADDR=:6365
       - DB_PATH=/app/data/vpsoso-box.db
+      - PANEL_DEPLOY_DIR=/opt/vpsoso-box
+      - PANEL_BACKEND_CONTAINER=vpsoso-box-backend
+      - FLYX_VERSION=${FLYX_VERSION:-latest}
     volumes:
       - ./data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./:/opt/vpsoso-box
     ports:
       - "${BACKEND_PORT:-6365}:6365"
 
   frontend:
-    image: ghcr.io/666shen/vpsoso-box-frontend:latest
+    image: ghcr.io/666shen/vpsoso-box-frontend:${FLYX_VERSION:-latest}
     container_name: vpsoso-box-frontend
     restart: unless-stopped
     depends_on:

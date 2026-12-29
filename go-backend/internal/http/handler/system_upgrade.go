@@ -21,8 +21,8 @@ import (
 const (
 	panelDeployDirEnv                 = "PANEL_DEPLOY_DIR"
 	panelBackendContainerEnv          = "PANEL_BACKEND_CONTAINER"
-	defaultPanelDeployDir             = "/opt/flyx-panel"
-	defaultPanelBackendName           = "flyx-panel-backend"
+	defaultPanelDeployDir             = "/opt/vpsoso-box"
+	defaultPanelBackendName           = "vpsoso-box-backend"
 	dockerSocketPath                  = "/var/run/docker.sock"
 	maxSystemUpgradeComposeAssetBytes = 1 << 20
 	systemUpgradeMessage              = "升级 helper 已启动，面板服务将短暂重启"
@@ -751,10 +751,14 @@ func (h *Handler) systemUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	composeAsset := exec.selectComposeAsset(composeData)
-	newCompose, err := h.downloadReleaseAsset(version, composeAsset)
-	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
-		return
+	isVpsosoCompose := bytes.Contains(composeData, []byte("vpsoso-box-backend"))
+	var newCompose []byte
+	if !isVpsosoCompose {
+		newCompose, err = h.downloadReleaseAsset(version, composeAsset)
+		if err != nil {
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
 	}
 	if _, err := exec.backupFile(composePath); err != nil {
 		response.WriteJSON(w, response.Err(-2, "备份compose失败: "+err.Error()))
@@ -764,12 +768,14 @@ func (h *Handler) systemUpgrade(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, "备份.env失败: "+err.Error()))
 		return
 	}
-	if err := exec.replaceCompose(composePath, newCompose); err != nil {
-		if restoreErr := exec.restoreUpgradeBackups(composePath, envPath); restoreErr != nil {
-			err = fmt.Errorf("%v; 回滚失败: %v", err, restoreErr)
+	if !isVpsosoCompose {
+		if err := exec.replaceCompose(composePath, newCompose); err != nil {
+			if restoreErr := exec.restoreUpgradeBackups(composePath, envPath); restoreErr != nil {
+				err = fmt.Errorf("%v; 回滚失败: %v", err, restoreErr)
+			}
+			response.WriteJSON(w, response.Err(-2, "替换compose失败: "+err.Error()))
+			return
 		}
-		response.WriteJSON(w, response.Err(-2, "替换compose失败: "+err.Error()))
-		return
 	}
 	if err := exec.updateEnvVersion(envPath, version); err != nil {
 		if restoreErr := exec.restoreUpgradeBackups(composePath, envPath); restoreErr != nil {
@@ -784,7 +790,7 @@ func (h *Handler) systemUpgrade(w http.ResponseWriter, r *http.Request) {
 		exec.registryUser, exec.registryToken = owner, token
 	}
 	exec.hostDeployDir = exec.detectHostDeployDir(r.Context())
-	helperName := fmt.Sprintf("flyx-upgrade-helper-%d", time.Now().Unix())
+	helperName := fmt.Sprintf("vpsoso-upgrade-helper-%d", time.Now().Unix())
 	helperContainer, err := exec.startHelper(r.Context(), imageID, helperName)
 	if err != nil {
 		if restoreErr := exec.restoreUpgradeBackups(composePath, envPath); restoreErr != nil {
