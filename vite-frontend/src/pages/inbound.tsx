@@ -59,7 +59,6 @@ import { LatencyCell } from "@/components/latency-cell";
 import { RouteModal } from "@/components/route-modal";
 import { LatencyTrendModal } from "@/components/lazy-charts";
 import { ActionSheet } from "@/components/action-sheet";
-import { SplitModal } from "@/pages/inbound/split-modal";
 import {
   EXTERNAL_LABEL,
   ExternalEditModal,
@@ -67,7 +66,6 @@ import {
 } from "@/pages/inbound/external";
 import { InboundFormModal } from "@/pages/inbound/inbound-form-modal";
 import { type NodeHubState } from "@/pages/node-hub";
-import { RelayModal } from "@/pages/inbound/relay-modal";
 import { RemoteSourcesSection } from "@/pages/inbound/sources";
 import { ShareModal, copyText } from "@/pages/inbound/share";
 import { TagChips, TagsModal, collectTags } from "@/pages/inbound/tags";
@@ -280,8 +278,6 @@ export default function InboundPage() {
   );
   const [details, setDetails] = useState<InboundApiItem | null>(null);
   const [sharing, setSharing] = useState<InboundApiItem | null>(null);
-  const [relaying, setRelaying] = useState<InboundApiItem | null>(null);
-  const [splitting, setSplitting] = useState<InboundApiItem | null>(null);
   const [confirm, setConfirm] = useState<{
     action: ConfirmAction;
     item: InboundApiItem;
@@ -678,7 +674,7 @@ export default function InboundPage() {
   };
 
   const INBOUND_TABLE_GRID =
-    "lg:grid lg:grid-cols-[78px_minmax(195px,1.25fr)_minmax(190px,1.05fr)_minmax(130px,0.75fr)_minmax(180px,0.95fr)_88px_196px] lg:items-center lg:gap-2";
+    "lg:grid lg:grid-cols-[74px_minmax(145px,1fr)_minmax(240px,1.65fr)_minmax(125px,0.85fr)_minmax(150px,0.9fr)_92px_156px] lg:items-center lg:gap-3";
   const gridClass =
     viewMode === "card"
       ? "grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(300px,1fr))]"
@@ -944,9 +940,6 @@ export default function InboundPage() {
                 <RowActionButton onPress={() => setSharing(item)}>
                   分享
                 </RowActionButton>
-                <RowActionButton onPress={() => setRelaying(item)}>
-                  中转
-                </RowActionButton>
                 <RowActionButton
                   onPress={() =>
                     item.external ? setExternalEdit(item) : openEdit(item)
@@ -1030,8 +1023,11 @@ export default function InboundPage() {
 
         {/* Col 3: Protocol & Port */}
         <div className="hidden min-w-0 lg:block">
-          <span className="inline-block max-w-full truncate rounded border border-secondary/20 bg-secondary-100/80 px-1.5 py-0.5 font-mono text-[11px] text-secondary-700 dark:bg-secondary/20 dark:text-secondary-600">
-            {describeInbound(item)} :{item.port}
+          <span
+            className="inline-block max-w-full truncate rounded border border-secondary/20 bg-secondary-100/80 px-2 py-0.5 font-mono text-[11px] text-secondary-700 dark:bg-secondary/20 dark:text-secondary-600"
+            title={`${describeInbound(item)} :${item.reuse443 ? 443 : item.port}`}
+          >
+            {describeInbound(item)} :{item.reuse443 ? 443 : item.port}
           </span>
         </div>
 
@@ -1042,7 +1038,7 @@ export default function InboundPage() {
 
         {/* Col 5: Connectivity / Latency */}
         <div
-          className="hidden items-center justify-end lg:flex"
+          className="hidden items-center justify-start lg:flex"
           role="presentation"
           onClick={(e) => e.stopPropagation()}
         >
@@ -1059,16 +1055,13 @@ export default function InboundPage() {
 
         {/* Col 7: Quick Actions + Switch */}
         <div
-          className={`ml-auto flex shrink-0 items-center justify-end gap-1 lg:ml-0 ${selectMode ? "hidden" : ""}`}
+          className={`ml-auto flex shrink-0 items-center justify-end gap-1.5 lg:ml-0 ${selectMode ? "hidden" : ""}`}
           role="presentation"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="hidden items-center gap-1 sm:flex">
             <RowActionButton onPress={() => setSharing(item)}>
               分享
-            </RowActionButton>
-            <RowActionButton onPress={() => setRelaying(item)}>
-              中转
             </RowActionButton>
             <RowActionButton
               onPress={() =>
@@ -1388,7 +1381,7 @@ export default function InboundPage() {
                   <div>节点名称 / 标签</div>
                   <div>协议 / 端口</div>
                   <div>服务器 / 内核</div>
-                  <div className="text-right">连通性 / 延迟</div>
+                  <div>连通性 / 延迟</div>
                   <div className="text-right">累计流量</div>
                   <div className="text-right">快捷操作</div>
                 </div>
@@ -1414,12 +1407,6 @@ export default function InboundPage() {
                   label: "分享",
                   color: "primary" as const,
                   onPress: () => setSharing(sheetItem),
-                },
-                {
-                  key: "relay",
-                  label: "中转",
-                  color: "secondary" as const,
-                  onPress: () => setRelaying(sheetItem),
                 },
                 {
                   key: "details",
@@ -1452,22 +1439,6 @@ export default function InboundPage() {
                     color: "primary" as const,
                     onPress: () => setSharing(sheetItem),
                   },
-                  {
-                    key: "relay",
-                    label: "中转",
-                    color: "secondary" as const,
-                    onPress: () => setRelaying(sheetItem),
-                  },
-                  ...(sheetItem.kernelType === "snell"
-                    ? []
-                    : [
-                        {
-                          key: "split",
-                          label: "出站",
-                          color: "success" as const,
-                          onPress: () => setSplitting(sheetItem),
-                        },
-                      ]),
                   {
                     key: "details",
                     label: "参数",
@@ -1566,13 +1537,6 @@ export default function InboundPage() {
       </ActionSheet>
 
       <ShareModal item={sharing} onClose={() => setSharing(null)} />
-      <SplitModal
-        categories={caps?.splitCategories ?? []}
-        inbounds={inbounds}
-        item={splitting}
-        onClose={() => setSplitting(null)}
-        onSaved={() => loadData(false)}
-      />
       <ImportModal
         isOpen={importOpen}
         ssMethods={caps?.ssMethods ?? []}
@@ -1595,11 +1559,6 @@ export default function InboundPage() {
         ssMethods={caps?.ssMethods ?? []}
         onClose={() => setExternalEdit(null)}
         onSaved={() => loadData(false)}
-      />
-      <RelayModal
-        item={relaying}
-        onChanged={() => loadData(false)}
-        onClose={() => setRelaying(null)}
       />
 
       <InboundFormModal

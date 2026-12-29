@@ -4,47 +4,53 @@ import type {
   RemoteSourceItem,
   SubPipeline,
   SubPreview,
+  SubRuleGroup,
   SubTemplate,
   SubTemplateSlot,
-  SubPreviewItem,
-  SubRuleGroup,
   SubscriptionDraft,
   SubscriptionItem,
 } from "@/api";
 import type { InboundApiItem } from "@/api/types";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import {
   ArrowDown,
   ArrowUp,
   Copy,
+  Download,
+  GitBranch,
+  Layers,
   LayoutTemplate,
+  Pencil,
   QrCode,
-  Wand2,
-  X,
+  Server,
 } from "lucide-react";
 
 import {
+  deleteNodeGroup,
   deleteSubscription,
   getInboundList,
   getNodeGroups,
+  getRemoteSources,
+  getSubTemplates,
+  getSubscriptions,
   orderNodeGroups,
   orderSubscriptions,
-  getRemoteSources,
-  getSubscriptions,
-  getSubTemplates,
   previewSubscription,
   resetSubscription,
   resetSubscriptionTraffic,
+  saveNodeGroup,
   saveSubscription,
 } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
+import { SubTrafficStats } from "@/components/lazy-charts";
 import {
   EmptyHint,
   PageHeader,
-  PageTabs,
   PageToolbar,
+  RowActionButton,
   ToolbarButton,
 } from "@/components/page-kit";
 import { PageLoadingState } from "@/components/page-state";
@@ -54,11 +60,30 @@ import {
   useCachedState,
 } from "@/hooks/use-cached-state";
 import { QrImage, copyText, panelOrigin } from "@/pages/inbound/share";
+import { SubClientGrid } from "@/pages/subscription/client-grid";
+import {
+  EditorTabs,
+  QuickPickRow,
+  Section,
+  Segmented,
+  ToggleRow,
+} from "@/pages/subscription/controls";
+import {
+  EMPTY_GROUP_OPTIONS,
+  NodeGroupEditor,
+  NodeGroupList,
+  groupDraftFrom,
+} from "@/pages/subscription/node-groups";
+import {
+  TEMPLATE_SLOTS,
+  TemplateGroups,
+  TemplatesModal,
+  slotLabel,
+} from "@/pages/subscription/templates";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import { Input } from "@/shadcn-bridge/heroui/input";
-import { SubTrafficStats } from "@/components/lazy-charts";
 import {
   Modal,
   ModalBody,
@@ -68,27 +93,6 @@ import {
 } from "@/shadcn-bridge/heroui/modal";
 import { Switch } from "@/shadcn-bridge/heroui/switch";
 import { formatTraffic } from "@/utils/traffic";
-import { SubClientGrid } from "@/pages/subscription/client-grid";
-import { ChainStudioModal } from "@/pages/subscription/chain-studio";
-import {
-  TEMPLATE_SLOTS,
-  TemplateGroups,
-  TemplatesModal,
-  slotLabel,
-} from "@/pages/subscription/templates";
-import {
-  EditorTabs,
-  QuickPickRow,
-  Section,
-  Segmented,
-  ToggleRow,
-} from "@/pages/subscription/controls";
-import {
-  NodeGroupEditor,
-  NodeGroupList,
-  groupDraftFrom,
-  groupSourceText,
-} from "@/pages/subscription/node-groups";
 
 const modalBase = "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden";
 
@@ -122,6 +126,19 @@ const EMPTY_PIPELINE: SubPipeline = {
   infoNodes: false,
 };
 
+function isChainSub(s: SubscriptionItem): boolean {
+  const o = s.options;
+
+  if (!o) return false;
+
+  return Boolean(
+    (o.chainRelayNames && o.chainRelayNames.length > 0) ||
+      (o.chainLandingNames && o.chainLandingNames.length > 0) ||
+      (o.chainRelay && o.chainRelay.trim()) ||
+      (o.chainLanding && o.chainLanding.trim()),
+  );
+}
+
 function toDateInput(ms: number): string {
   if (!ms) return "";
   const d = new Date(ms);
@@ -130,7 +147,6 @@ function toDateInput(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-/** The end of the chosen local day, so a link stays valid through it. */
 function fromDateInput(value: string): number {
   if (!value) return 0;
   const [y, m, d] = value.split("-").map(Number);
@@ -147,7 +163,6 @@ function expiryLabel(ms: number): string {
   return `${toDateInput(ms)} 到期 · 剩 ${days} 天`;
 }
 
-/** How much of its traffic limit a subscription has used. */
 function UsageBar({ s, track }: { s: SubscriptionItem; track: string }) {
   const used = s.uploadBytes + s.downloadBytes;
   const pct = s.trafficLimit ? Math.min(100, (used / s.trafficLimit) * 100) : 0;
@@ -164,14 +179,19 @@ function UsageBar({ s, track }: { s: SubscriptionItem; track: string }) {
   );
 }
 
-type EditorPage = "basic" | "nodes" | "rules" | "preview";
-
-type ChainRole = "" | "landing" | "relay";
+type EditorStep = "nodes" | "rules" | "quota";
 
 interface Draft extends SubscriptionDraft {
   expire: string;
-  /** Traffic limit typed in GB ("" = unlimited). */
   limitGB: string;
+  // Direct node selection state (seamlessly synced to a backing NodeGroup on save)
+  nodeMode: "all" | "pick";
+  pickedInboundIds: number[];
+  pickedSourceIds: number[];
+  addFlag: boolean;
+  dedupe: boolean;
+  /** Preserves original dedicated group id if editing a subscription with its own group. */
+  dedicatedGroupId?: number;
 }
 
 const GB = 1024 ** 3;
@@ -185,31 +205,19 @@ function gbText(bytes: number): string {
 
 function draftFrom(
   s?: SubscriptionItem,
-  sources: RemoteSourceItem[] = [],
   groups: NodeGroupItem[] = [],
+  ruleGroups: SubRuleGroup[] = [],
 ): Draft {
   if (!s) {
-    const ids = (role: string) =>
-      sources.filter((x) => x.role === role).map((x) => x.id);
-    const relays = ids("relay");
-    // A group with every node is the natural start; else the first one.
-    const start = groups.find((g) => g.sourceAll) ?? groups[0];
-
     return {
       name: "",
-      // New subscriptions get their own credentials, so any of them can
-      // expire, be capped or cut off; older own-credential ones keep working.
       kind: "share",
-      groupIds: start ? [start.id] : [],
-      // Sources marked as relays (an airport in front of the own nodes)
-      // set up the chain: they relay, the own nodes and landing sources
-      // are the exits.
+      groupIds: [],
       options: {
         ...EMPTY_PIPELINE,
-        chainRelaySources: relays,
-        chainLandingSources: ids("landing"),
-        chainLandingOwn: relays.length > 0,
-        chainHideRelays: true,
+        rules: true,
+        regionGroups: true,
+        ruleGroups: ruleGroups.map((g) => g.key),
       },
       expireTime: 0,
       expire: "",
@@ -218,8 +226,30 @@ function draftFrom(
       trafficLimit: 0,
       limitGB: "",
       resetDay: 0,
+      nodeMode: "all",
+      pickedInboundIds: [],
+      pickedSourceIds: [],
+      addFlag: true,
+      dedupe: true,
     };
   }
+
+  const linkedGroups = (s.groupIds ?? [])
+    .map((id) => groups.find((g) => g.id === id))
+    .filter((g): g is NodeGroupItem => Boolean(g));
+  const primary = linkedGroups[0];
+  const isDedicated =
+    linkedGroups.length === 1 &&
+    primary &&
+    primary.subscriptions.every((ref) => ref.id === s.id);
+  const allMode =
+    linkedGroups.length === 0 || linkedGroups.some((g) => g.sourceAll);
+  const pickedInboundIds = Array.from(
+    new Set(linkedGroups.flatMap((g) => g.inboundIds ?? [])),
+  );
+  const pickedSourceIds = Array.from(
+    new Set(linkedGroups.flatMap((g) => g.sourceIds ?? [])),
+  );
 
   return {
     id: s.id,
@@ -234,208 +264,140 @@ function draftFrom(
     trafficLimit: s.trafficLimit,
     limitGB: gbText(s.trafficLimit),
     resetDay: s.resetDay,
+    nodeMode: allMode ? "all" : "pick",
+    pickedInboundIds,
+    pickedSourceIds,
+    addFlag: Boolean(primary?.options?.addFlag),
+    dedupe: Boolean(primary?.options?.dedupe),
+    dedicatedGroupId: isDedicated ? primary.id : undefined,
   };
 }
 
-/** The API payload: the backend rejects unknown fields like `expire`. */
-function toPayload(d: Draft): SubscriptionDraft {
-  const { expire, limitGB, ...rest } = d;
-  const gb = Number(limitGB);
+function toSubPayload(d: Draft, groupIds: number[]): SubscriptionDraft {
+  const gb = Number(d.limitGB);
 
   return {
-    ...rest,
+    ...(d.id ? { id: d.id } : {}),
+    name: d.name,
     kind: "share",
-    expireTime: fromDateInput(expire),
+    groupIds,
+    options: d.options,
+    expireTime: fromDateInput(d.expire),
+    enabled: d.enabled,
+    remark: d.remark,
     trafficLimit: gb > 0 ? Math.round(gb * GB) : 0,
     resetDay: d.resetDay,
   };
 }
 
-function Editor({
+function SubscriptionEditor({
   draft,
   setDraft,
-  groups,
+  inbounds,
   sources,
   ruleGroups,
   templates,
   saving,
   onSave,
   onClose,
+  onGoChain,
 }: {
   draft: Draft;
   setDraft: (d: Draft) => void;
-  groups: NodeGroupItem[];
+  inbounds: InboundApiItem[];
   sources: RemoteSourceItem[];
   ruleGroups: SubRuleGroup[];
   templates: SubTemplate[];
   saving: boolean;
   onSave: () => void;
   onClose: () => void;
+  onGoChain: () => void;
 }) {
+  const [step, setStep] = useState<EditorStep>("nodes");
+  const [nodeSearch, setNodeSearch] = useState("");
   const [preview, setPreview] = useState<SubPreview | null>(null);
   const [previewKind, setPreviewKind] = useState<SubTemplateSlot | null>(null);
-  // Nodes to pick the chain from; loaded when the chain page opens and kept
-  // while roles are picked (picking changes options, which drops preview).
-  const [chainNodes, setChainNodes] = useState<SubPreviewItem[] | null>(null);
   const [previewing, setPreviewing] = useState(false);
-  const [page, setPage] = useState<EditorPage>("basic");
+
   const o = draft.options;
-  const setOpts = (patch: Partial<SubPipeline>) => {
-    setDraft({ ...draft, options: { ...o, ...patch } });
-    setPreview(null);
-  };
   const set = (patch: Partial<Draft>) => {
     setDraft({ ...draft, ...patch });
     setPreview(null);
   };
-
-  const setGroupIds = (groupIds: number[]) => {
-    set({ groupIds });
-    // The chain picks among the groups' nodes.
-    setChainNodes(null);
+  const setOpts = (patch: Partial<SubPipeline>) => {
+    setDraft({ ...draft, options: { ...o, ...patch } });
+    setPreview(null);
   };
-  const groupById = useMemo(
-    () => new Map(groups.map((g) => [g.id, g])),
-    [groups],
+
+  const picked = o.templates ?? {};
+  const templateOn = Object.values(picked).some(Boolean);
+  const setTemplate = (kind: SubTemplateSlot, id: number) =>
+    setOpts({ templates: { ...picked, [kind]: id || undefined } });
+
+  const activeInbounds = useMemo(
+    () => inbounds.filter((i) => i.enabled),
+    [inbounds],
   );
-  const pickedGroups = draft.groupIds
-    .map((id) => groupById.get(id))
-    .filter((g): g is NodeGroupItem => Boolean(g));
-  const moveGroup = (i: number, delta: -1 | 1) => {
-    const ids = [...draft.groupIds];
 
-    [ids[i], ids[i + delta]] = [ids[i + delta], ids[i]];
-    setGroupIds(ids);
+  const filteredInbounds = useMemo(() => {
+    const q = nodeSearch.trim().toLowerCase();
+
+    if (!q) return activeInbounds;
+
+    return activeInbounds.filter((i) =>
+      `${i.name} ${i.nodeName} ${i.protocol}`.toLowerCase().includes(q),
+    );
+  }, [activeInbounds, nodeSearch]);
+
+  const toggleInbound = (id: number) => {
+    const next = draft.pickedInboundIds.includes(id)
+      ? draft.pickedInboundIds.filter((x) => x !== id)
+      : [...draft.pickedInboundIds, id];
+
+    set({ pickedInboundIds: next });
   };
+
+  const toggleSource = (id: number) => {
+    const next = draft.pickedSourceIds.includes(id)
+      ? draft.pickedSourceIds.filter((x) => x !== id)
+      : [...draft.pickedSourceIds, id];
+
+    set({ pickedSourceIds: next });
+  };
+
+  const selectedCountLabel =
+    draft.nodeMode === "all"
+      ? `全部 (${activeInbounds.length})`
+      : `${draft.pickedInboundIds.length + draft.pickedSourceIds.length}`;
 
   const runPreview = async () => {
-    // The chain editor lists the nodes dropping would hide too, so they
-    // can be picked back in.
-    const forChain = page === "rules" && o.chainDropUnused;
-
+    if (draft.groupIds.length === 0) return;
     setPreviewing(true);
     try {
       const res = await previewSubscription(
-        toPayload(
-          forChain
-            ? { ...draft, options: { ...o, chainDropUnused: false } }
-            : draft,
-        ),
+        toSubPayload(draft, draft.groupIds),
       );
 
-      if (res.code !== 0) {
+      if (res.code === 0 && res.data) {
+        setPreview(res.data);
+      } else {
         toast.error(res.msg || "预览失败");
-
-        return;
       }
-      if (!forChain) setPreview(res.data);
-      if (page === "rules") setChainNodes(res.data.items);
     } finally {
       setPreviewing(false);
     }
   };
 
-  // The preview, and the rules page (for the chain node list), load by
-  // themselves when opened.
   useEffect(() => {
-    if (page === "preview" && !preview && !previewing) void runPreview();
-    if (page === "rules" && !chainNodes && !previewing) void runPreview();
-  }, [page, preview, chainNodes]);
-
-  const sourceFilter = (id: number) => o.chainSourceFilters?.[id] ?? "";
-  // The role a node gets from its source (narrowed by the source's name
-  // filter) or being self-built, before any per-node choice.
-  const groupRole = (n: SubPreviewItem): ChainRole => {
-    if (n.sourceId) {
-      const match = nameMatcher(sourceFilter(n.sourceId));
-
-      if (match && !match(n.original)) return "";
-      if (o.chainLandingSources.includes(n.sourceId)) return "landing";
-      if (o.chainRelaySources.includes(n.sourceId)) return "relay";
+    if (
+      step === "quota" &&
+      !preview &&
+      !previewing &&
+      draft.groupIds.length > 0
+    ) {
+      void runPreview();
     }
-
-    return n.own && o.chainLandingOwn ? "landing" : "";
-  };
-  const pickedRole = (original: string): ChainRole | null =>
-    o.chainLandingNames.includes(original)
-      ? "landing"
-      : o.chainRelayNames.includes(original)
-        ? "relay"
-        : o.chainNoneNames.includes(original)
-          ? ""
-          : null;
-  const chainRole = (n: SubPreviewItem): ChainRole =>
-    pickedRole(n.original) ?? groupRole(n);
-  // A choice equal to what the source gives follows the source again.
-  const setChainRole = (n: SubPreviewItem, role: ChainRole) => {
-    const without = (list: string[]) => list.filter((x) => x !== n.original);
-    const own = role !== groupRole(n);
-
-    setOpts({
-      chainLandingNames:
-        own && role === "landing"
-          ? [...without(o.chainLandingNames), n.original]
-          : without(o.chainLandingNames),
-      chainRelayNames:
-        own && role === "relay"
-          ? [...without(o.chainRelayNames), n.original]
-          : without(o.chainRelayNames),
-      chainNoneNames:
-        own && role === ""
-          ? [...without(o.chainNoneNames), n.original]
-          : without(o.chainNoneNames),
-      // Picking replaces the older name expressions.
-      chainLanding: "",
-      chainRelay: "",
-    });
-  };
-  const setSourceRole = (id: number, role: ChainRole) => {
-    const without = (list: number[]) => list.filter((x) => x !== id);
-
-    const filters = { ...o.chainSourceFilters };
-
-    if (!role) delete filters[id];
-    setOpts({
-      chainLandingSources:
-        role === "landing"
-          ? [...without(o.chainLandingSources), id]
-          : without(o.chainLandingSources),
-      chainRelaySources:
-        role === "relay"
-          ? [...without(o.chainRelaySources), id]
-          : without(o.chainRelaySources),
-      chainSourceFilters: filters,
-      chainLanding: "",
-      chainRelay: "",
-    });
-  };
-  // Sources with nodes in the picked groups, and any already in the chain.
-  const chainSources = sources.filter(
-    (src) =>
-      o.chainLandingSources.includes(src.id) ||
-      o.chainRelaySources.includes(src.id) ||
-      chainNodes?.some((n) => n.sourceId === src.id),
-  );
-  const picked = o.templates ?? {};
-  const templateOn = Object.values(picked).some(Boolean);
-  const setTemplate = (kind: SubTemplateSlot, id: number) =>
-    setOpts({ templates: { ...picked, [kind]: id || undefined } });
-  const chainPicked =
-    o.chainLandingNames.length > 0 ||
-    o.chainRelayNames.length > 0 ||
-    o.chainLandingSources.length > 0 ||
-    o.chainRelaySources.length > 0 ||
-    o.chainLandingOwn;
-  const chainCount = (role: ChainRole) =>
-    chainNodes?.filter((n) => chainRole(n) === role).length ?? 0;
-  const chainOn = chainNodes
-    ? chainCount("landing") > 0 && chainCount("relay") > 0
-    : chainPicked
-      ? (o.chainLandingNames.length > 0 ||
-          o.chainLandingSources.length > 0 ||
-          o.chainLandingOwn) &&
-        (o.chainRelayNames.length > 0 || o.chainRelaySources.length > 0)
-      : Boolean(o.chainLanding && o.chainRelay);
+  }, [step, preview, draft.groupIds.length]);
 
   return (
     <>
@@ -444,242 +406,256 @@ function Editor({
           {draft.id ? "编辑订阅" : "新建订阅"}
         </h2>
       </ModalHeader>
-      {/* A steady height, so switching pages doesn't resize the dialog. */}
-      <ModalBody className="min-h-[min(65vh,34rem)] space-y-4">
+      <ModalBody className="min-h-[min(64vh,34rem)] space-y-4">
         <div className="sticky top-0 z-10">
           <EditorTabs
             tabs={[
-              { key: "basic", label: "基本" },
-              {
-                key: "nodes",
-                label: "节点",
-                badge: draft.groupIds.length || "",
-              },
+              { key: "nodes", label: "① 选节点", badge: selectedCountLabel },
               {
                 key: "rules",
-                label: "规则",
-                badge: o.rules || chainOn || templateOn ? "开" : "",
+                label: "② 分流规则",
+                badge: o.rules || templateOn ? "已开" : "",
               },
-              {
-                key: "preview",
-                label: "预览",
-                badge: preview ? preview.items.length : "",
-              },
+              { key: "quota", label: "③ 配额与预览" },
             ]}
-            value={page}
-            onChange={setPage}
+            value={step}
+            onChange={(v) => setStep(v as EditorStep)}
           />
         </div>
 
-        {page === "basic" && (
+        {step === "nodes" && (
           <div className="space-y-4">
-            <Section title="基本">
-              <Input
-                label="名称"
-                placeholder="例如 我的手机 / 小明"
-                value={draft.name}
-                variant="bordered"
-                onChange={(e) => set({ name: e.target.value })}
-              />
-              <p className="text-xs text-default-500">
-                有独立的 UUID /
-                密码：停用、到期或流量用完后从服务器上删除，已导入的配置也连不上
-              </p>
-              <div className="space-y-1">
-                <label className="text-sm font-medium" htmlFor="sub-expire">
-                  到期日期
-                </label>
-                <QuickPickRow
-                  picks={[30, 90, 365].map((d) => ({
-                    label: d === 365 ? "1年" : `${d}天`,
-                    onPick: () =>
-                      set({ expire: toDateInput(Date.now() + d * 86400000) }),
-                  }))}
-                >
-                  {/* appearance-none: iOS otherwise draws the date field
-                      taller than a text field. */}
-                  <input
-                    className="block h-10 w-full appearance-none rounded-lg border border-divider bg-background px-2 text-left text-sm"
-                    id="sub-expire"
-                    type="date"
-                    value={draft.expire}
-                    onChange={(e) => set({ expire: e.target.value })}
-                  />
-                </QuickPickRow>
-                <p className="text-xs text-default-500">
-                  {draft.expire ? "到期当天 23:59 后断开" : "留空表示永不过期"}
-                </p>
-              </div>
-              <div className="space-y-1">
-                <label className="text-sm font-medium" htmlFor="sub-limit">
-                  流量上限
-                </label>
-                <QuickPickRow
-                  picks={[50, 100, 500].map((g) => ({
-                    label: `${g}G`,
-                    onPick: () => set({ limitGB: String(g) }),
-                  }))}
-                >
-                  <input
-                    className="block h-10 w-full rounded-lg border border-divider bg-background px-2 pr-9 text-sm"
-                    id="sub-limit"
-                    inputMode="decimal"
-                    placeholder="不限"
-                    value={draft.limitGB}
-                    onChange={(e) =>
-                      set({ limitGB: e.target.value.replace(/[^\d.]/g, "") })
-                    }
-                  />
-                  <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-xs text-default-500">
-                    GB
-                  </span>
-                </QuickPickRow>
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <label className="text-sm" htmlFor="sub-reset-day">
-                    每月重置
-                  </label>
-                  <select
-                    className="h-10 rounded-lg border border-divider bg-background px-2 text-sm"
-                    id="sub-reset-day"
-                    value={draft.resetDay}
-                    onChange={(e) => set({ resetDay: Number(e.target.value) })}
-                  >
-                    <option value={0}>不重置</option>
-                    {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => (
-                      <option key={d} value={d}>
-                        每月 {d} 号
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <p className="text-xs text-default-500">
-                  上传 +
-                  下载合计，用完自动断开；在服务器上按用户统计，仅支持多用户协议
-                </p>
-              </div>
-            </Section>
             <Input
-              label="备注"
-              placeholder="可选"
-              value={draft.remark}
+              label="订阅名称"
+              placeholder="例如：我的主力订阅 / 手机专用"
+              value={draft.name}
               variant="bordered"
-              onChange={(e) => set({ remark: e.target.value })}
+              onChange={(e) => set({ name: e.target.value })}
             />
-            <ToggleRow
-              hint="在节点列表最前面加两个占位节点，名字显示到期日期和剩余流量，给不显示订阅信息的客户端看；它们连不上，不要选。停用、到期或流量用完后，订阅只返回一个写明原因的占位节点（不受这个开关影响）"
-              id="sub-info-nodes"
-              label="在节点列表显示到期和流量"
-              value={!!o.infoNodes}
-              onChange={(infoNodes) => setOpts({ infoNodes })}
-            />
-          </div>
-        )}
 
-        {page === "nodes" && (
-          <div className="space-y-4">
             <Section
-              hint="订阅按顺序列出所选节点组的节点；筛选、改名在「节点组」里设置，多个订阅可以共用"
-              title="节点组"
+              hint="每个订阅拥有独立链接与凭据；可直接勾选全部节点，或自由挑选自建/导入节点"
+              title="包含的节点"
             >
-              {pickedGroups.length > 0 && (
-                <div className="divide-y divide-divider rounded-lg border border-divider">
-                  {pickedGroups.map((g, i) => (
-                    <div
-                      key={g.id}
-                      className="flex items-center gap-2 px-3 py-2"
-                    >
-                      <span className="w-5 shrink-0 text-xs text-default-400">
-                        {i + 1}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm">{g.name}</div>
-                        <div className="truncate text-xs text-default-400">
-                          {g.nodeCount} 个节点 · {groupSourceText(g)}
-                        </div>
-                      </div>
-                      <Button
-                        isIconOnly
-                        aria-label={`上移 ${g.name}`}
-                        isDisabled={i === 0}
+              <Segmented
+                options={[
+                  ["all", `全部节点 (${activeInbounds.length})`],
+                  ["pick", "自选节点"],
+                ]}
+                value={draft.nodeMode}
+                onChange={(v) => set({ nodeMode: v as "all" | "pick" })}
+              />
+
+              {draft.nodeMode === "pick" && (
+                <div className="space-y-2.5 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-[180px] flex-1">
+                      <Input
+                        placeholder="搜索节点名称、服务器或协议..."
                         size="sm"
-                        variant="light"
-                        onPress={() => moveGroup(i, -1)}
-                      >
-                        <ArrowUp className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        isIconOnly
-                        aria-label={`下移 ${g.name}`}
-                        isDisabled={i === pickedGroups.length - 1}
-                        size="sm"
-                        variant="light"
-                        onPress={() => moveGroup(i, 1)}
-                      >
-                        <ArrowDown className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        isIconOnly
-                        aria-label={`移除 ${g.name}`}
-                        size="sm"
-                        variant="light"
-                        onPress={() =>
-                          setGroupIds(draft.groupIds.filter((x) => x !== g.id))
+                        value={nodeSearch}
+                        variant="bordered"
+                        onChange={(e) => setNodeSearch(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex items-center gap-2 text-xs">
+                      <button
+                        className="text-primary hover:underline"
+                        type="button"
+                        onClick={() =>
+                          set({
+                            pickedInboundIds: activeInbounds.map((i) => i.id),
+                          })
                         }
                       >
-                        <X className="h-4 w-4" />
-                      </Button>
+                        全选节点
+                      </button>
+                      <button
+                        className="text-default-500 hover:underline"
+                        type="button"
+                        onClick={() =>
+                          set({ pickedInboundIds: [], pickedSourceIds: [] })
+                        }
+                      >
+                        清空
+                      </button>
                     </div>
-                  ))}
+                  </div>
+
+                  <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-lg border border-divider p-2">
+                    {filteredInbounds.map((item) => {
+                      const checked = draft.pickedInboundIds.includes(item.id);
+
+                      return (
+                        <button
+                          key={item.id}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition ${
+                            checked
+                              ? "border-primary bg-primary/10"
+                              : "border-transparent hover:bg-default-100/70"
+                          }`}
+                          type="button"
+                          onClick={() => toggleInbound(item.id)}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-medium text-foreground">
+                              {item.name}
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-1.5 text-[10px]">
+                              {item.external ? (
+                                <span className="inline-flex items-center gap-0.5 rounded bg-warning/15 px-1.5 py-0.5 text-warning-800 dark:text-warning">
+                                  <Download className="h-2.5 w-2.5" />
+                                  外部导入
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-0.5 rounded bg-primary/10 px-1.5 py-0.5 text-primary">
+                                  <Server className="h-2.5 w-2.5" />
+                                  自建 · {item.nodeName}
+                                </span>
+                              )}
+                              <span className="font-mono text-default-400">
+                                {item.protocol.toUpperCase()}
+                              </span>
+                            </div>
+                          </div>
+                          <Checkbox
+                            isSelected={checked}
+                            onValueChange={() => toggleInbound(item.id)}
+                          />
+                        </button>
+                      );
+                    })}
+                    {filteredInbounds.length === 0 && (
+                      <p className="py-6 text-center text-xs text-default-400">
+                        暂无可选节点，请先在左侧「节点」页创建或导入
+                      </p>
+                    )}
+                  </div>
+
+                  {sources.length > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="text-xs font-medium text-default-600">
+                        外部订阅源（可选）
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {sources.map((src) => {
+                          const on = draft.pickedSourceIds.includes(src.id);
+
+                          return (
+                            <button
+                              key={src.id}
+                              className={`rounded-lg border px-2.5 py-1 text-xs transition ${
+                                on
+                                  ? "border-primary bg-primary/10 font-medium text-primary"
+                                  : "border-divider text-default-600 hover:border-primary/40"
+                              }`}
+                              type="button"
+                              onClick={() => toggleSource(src.id)}
+                            >
+                              {src.name} ({src.nodeCount})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
-              {groups.length === 0 ? (
-                <p className="text-xs text-default-500">
-                  还没有节点组，先在订阅页上方切到「节点组」新建一个
-                </p>
-              ) : (
-                groups.some((g) => !draft.groupIds.includes(g.id)) && (
-                  <div className="space-y-1">
-                    <p className="text-xs text-default-500">
-                      {pickedGroups.length ? "再加入" : "选择节点组"}
-                    </p>
-                    {groups
-                      .filter((g) => !draft.groupIds.includes(g.id))
-                      .map((g) => (
-                        <Checkbox
-                          key={g.id}
-                          className="w-full"
-                          isSelected={false}
-                          onValueChange={() =>
-                            setGroupIds([...draft.groupIds, g.id])
-                          }
-                        >
-                          <span className="text-sm">{g.name}</span>
-                          <span className="ml-1 text-xs text-default-400">
-                            {g.nodeCount} 个节点 · {groupSourceText(g)}
-                          </span>
-                        </Checkbox>
-                      ))}
-                  </div>
-                )
-              )}
-              {pickedGroups.length > 1 && (
-                <p className="text-xs text-default-500">
-                  几个组里有同一个节点时它会出现多次，可以在节点组里用筛选区分
-                </p>
-              )}
+            </Section>
+
+            <Section title="节点整理">
+              <ToggleRow
+                hint="根据节点地区自动在名称前加上国旗 Emoji（如 🇺🇸 / 🇭🇰）"
+                id="sub-add-flag"
+                label="自动添加地区国旗"
+                value={draft.addFlag}
+                onChange={(addFlag) => set({ addFlag })}
+              />
+              <ToggleRow
+                hint="自动去除地址与端口完全相同的重复节点"
+                id="sub-dedupe"
+                label="自动去重"
+                value={draft.dedupe}
+                onChange={(dedupe) => set({ dedupe })}
+              />
             </Section>
           </div>
         )}
 
-        {page === "rules" && (
+        {step === "rules" && (
           <div className="space-y-4">
             <Section
-              hint="用自己的 Mihomo / sing-box / Surge 配置当骨架：规则、策略组、DNS 按模板来，面板只放节点进去；没选模板的客户端用下面的内置规则"
-              title="订阅模板"
+              hint="为 Mihomo / Clash Verge、sing-box (1.12+)、Surge、Shadowrocket、Loon、Quantumult X 自动下发分流规则；国内直连、境外与 AI/流媒体按需分流"
+              title="智能分流规则"
+            >
+              <ToggleRow
+                hint="推荐开启：自动生成国内直连 + 境外代理 + 下方勾选的策略分组"
+                id="sub-rules"
+                label="开启智能分流规则"
+                value={o.rules}
+                onChange={(rules) =>
+                  setOpts(
+                    rules && !o.rules && o.ruleGroups.length === 0
+                      ? { rules, ruleGroups: ruleGroups.map((g) => g.key) }
+                      : { rules },
+                  )
+                }
+              />
+              <ToggleRow
+                disabled={o.rules}
+                hint={
+                  o.rules
+                    ? "开启智能分流后已自动包含地区自动测速分组"
+                    : "在客户端内按地区自动生成测速选择组"
+                }
+                id="sub-groups"
+                label="按地区自动分组"
+                value={o.rules || o.regionGroups}
+                onChange={(regionGroups) => setOpts({ regionGroups })}
+              />
+
+              {o.rules && (
+                <div className="space-y-1.5 pt-1">
+                  <p className="text-xs font-medium text-foreground">
+                    启用的分流策略组
+                  </p>
+                  <p className="text-xs text-default-500">
+                    AI 服务默认美国，微软 / 苹果 /
+                    游戏默认直连，广告拦截默认拦截
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 pt-1 sm:grid-cols-3">
+                    {ruleGroups.map((g) => (
+                      <Checkbox
+                        key={g.key}
+                        isSelected={o.ruleGroups.includes(g.key)}
+                        onValueChange={(on) =>
+                          setOpts({
+                            ruleGroups: on
+                              ? [...o.ruleGroups, g.key]
+                              : o.ruleGroups.filter((x) => x !== g.key),
+                          })
+                        }
+                      >
+                        <span className="text-sm">{g.name}</span>
+                      </Checkbox>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </Section>
+
+            <Section
+              collapsible
+              defaultOpen={templateOn}
+              summary={
+                templateOn ? "已指定自定义模板" : "未启用（使用内置分流）"
+              }
+              title="高级：使用自定义客户端模板"
             >
               {templates.length === 0 ? (
                 <p className="text-xs text-default-500">
-                  还没有模板，在订阅页右上角「模板」里添加
+                  还没有自定义模板，可在订阅页右上角「模板」中添加 Mihomo /
+                  sing-box / Surge 骨架模板。
                 </p>
               ) : (
                 <div className="space-y-2">
@@ -717,375 +693,194 @@ function Editor({
                       </div>
                     );
                   })}
-                  <p className="text-xs text-default-500">
-                    Stash、Shadowrocket 用 Mihomo 格式的模板（可以和 Mihomo
-                    共用），面板会把 include-all / filter
-                    展开成节点列表；Loon、Quantumult X
-                    暂不支持模板，照旧用内置规则
-                  </p>
                 </div>
               )}
             </Section>
-            <Section
-              hint={`给 mihomo、sing-box（1.12 及以上）、Surge、Shadowrocket、Loon、Quantumult X 加上分流规则；后三个会改为下发完整配置。Stash 和通用链接只有节点${
-                templateOn
-                  ? `。${TEMPLATE_SLOTS.filter(([k]) => picked[k])
-                      .map(([, l]) => l)
-                      .join("、")} 已用模板，这里的设置对它们不生效`
-                  : ""
-              }`}
-              title={templateOn ? "内置分组与规则" : "分组与规则"}
-            >
-              <ToggleRow
-                hint="国内直连、境外走代理，另加下面勾选的分组"
-                id="sub-rules"
-                label="开启分流规则"
-                value={o.rules}
-                onChange={(rules) =>
-                  setOpts(
-                    rules && !o.rules && o.ruleGroups.length === 0
-                      ? { rules, ruleGroups: ruleGroups.map((g) => g.key) }
-                      : { rules },
-                  )
-                }
-              />
-              <ToggleRow
-                disabled={o.rules}
-                hint={
-                  o.rules
-                    ? "开启分流后已自动包含，无需单独打开"
-                    : "mihomo / sing-box / Surge 里每个地区一个自动测速组"
-                }
-                id="sub-groups"
-                label="按地区分组"
-                value={o.rules || o.regionGroups}
-                onChange={(regionGroups) => setOpts({ regionGroups })}
-              />
-              {o.rules && (
-                <div className="space-y-1.5">
-                  <p className="text-xs font-medium">分组</p>
-                  <p className="text-xs text-default-500">
-                    每组可在客户端里单独选节点：AI
-                    服务默认美国，微软、苹果、游戏默认直连，广告拦截默认拦截
-                  </p>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    {ruleGroups.map((g) => (
-                      <Checkbox
-                        key={g.key}
-                        isSelected={o.ruleGroups.includes(g.key)}
-                        onValueChange={(on) =>
-                          setOpts({
-                            ruleGroups: on
-                              ? [...o.ruleGroups, g.key]
-                              : o.ruleGroups.filter((x) => x !== g.key),
-                          })
-                        }
-                      >
-                        <span className="text-sm">{g.name}</span>
-                      </Checkbox>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </Section>
-            <Section
-              collapsible
-              defaultOpen={false}
-              summary={
-                !chainOn
-                  ? "未开启"
-                  : chainNodes
-                    ? `已开启 · 落地 ${chainCount("landing")} 个 · 中转 ${chainCount("relay")} 个`
-                    : "已开启"
-              }
-              title="链式代理"
-            >
-              <div className="border-l-2 border-divider py-1 pl-3">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`text-xs font-medium ${chainOn ? "text-success" : "text-default-500"}`}
-                  >
-                    {chainOn ? "已开启" : "未开启"}
-                  </span>
-                </div>
-                <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-                  {["客户端", "中转节点", "落地节点", "网站"].map((s, i) => (
-                    <span key={s} className="flex items-center gap-2">
-                      {i > 0 && <span className="text-default-400">→</span>}
-                      <span
-                        className={
-                          s === "中转节点" || s === "落地节点"
-                            ? "font-medium text-foreground"
-                            : "text-default-500"
-                        }
-                      >
-                        {s}
-                      </span>
-                    </span>
-                  ))}
-                </div>
-                <p className="mt-3 text-xs leading-relaxed text-default-500">
-                  网站看到的是落地节点的
-                  IP。客户端里会多出「落地节点」「中转节点」两个组，分别选出口和中转。落地和中转都至少选一个才生效；通用分享链接（Base64）无法表达链式
-                </p>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-primary/35 bg-primary/5 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center gap-2 text-default-600">
+                <GitBranch className="h-4 w-4 shrink-0 text-primary" />
+                <span>
+                  需要「前置线路机 →
+                  落地家宽」链式代理订阅？请前往左侧「链式代理」专属工作台配置。
+                </span>
               </div>
-
-              {o.chainLanding && o.chainRelay && (
-                <p className="rounded-lg bg-warning-50 px-3 py-2 text-xs text-warning-700 dark:bg-warning-500/10">
-                  现在用的是旧的关键词方式（落地：{o.chainLanding}，中转：
-                  {o.chainRelay}）。在下面勾选节点后会改用勾选的节点
-                </p>
-              )}
-
-              <div className="space-y-3">
-                <p className="text-xs font-medium">按来源</p>
-                <ToggleRow
-                  hint="自己面板上的节点（含它们的中转线路）都作为出口"
-                  id="chain-landing-own"
-                  label="自建节点都作为落地"
-                  value={o.chainLandingOwn}
-                  onChange={(chainLandingOwn) => {
-                    setOpts({
-                      chainLandingOwn,
-                      chainLanding: "",
-                      chainRelay: "",
-                    });
-                  }}
-                />
-                {chainSources.length > 0 && (
-                  <div className="divide-y divide-divider rounded-lg border border-divider">
-                    {chainSources.map((src) => {
-                      const role: ChainRole = o.chainLandingSources.includes(
-                        src.id,
-                      )
-                        ? "landing"
-                        : o.chainRelaySources.includes(src.id)
-                          ? "relay"
-                          : "";
-
-                      const filter = sourceFilter(src.id);
-                      const ofSource =
-                        chainNodes?.filter((n) => n.sourceId === src.id) ?? [];
-                      const match = nameMatcher(filter);
-                      const matched = match
-                        ? ofSource.filter((n) => match(n.original)).length
-                        : ofSource.length;
-
-                      return (
-                        <div key={src.id} className="space-y-2 px-3 py-2">
-                          <div className="flex items-center gap-3">
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate text-sm">{src.name}</div>
-                              <div className="truncate text-xs text-default-400">
-                                {role && filter && chainNodes
-                                  ? `匹配 ${matched} / ${ofSource.length} 个节点`
-                                  : `${src.nodeCount} 个节点`}
-                              </div>
-                            </div>
-                            <ChainRoleButtons
-                              value={role}
-                              onChange={(r) => setSourceRole(src.id, r)}
-                            />
-                          </div>
-                          {role && (
-                            <Input
-                              aria-label={`${src.name} 名称筛选`}
-                              placeholder="名称筛选，如 香港|日本；留空用全部"
-                              size="sm"
-                              value={filter}
-                              variant="bordered"
-                              onChange={(e) =>
-                                setOpts({
-                                  chainSourceFilters: {
-                                    ...o.chainSourceFilters,
-                                    [src.id]: e.target.value,
-                                  },
-                                })
-                              }
-                            />
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-                <ToggleRow
-                  hint="中转节点只出现在「中转节点」组里，不混进节点选择、自动选择和地区组"
-                  id="chain-hide-relays"
-                  label="中转节点不单独列出"
-                  value={o.chainHideRelays}
-                  onChange={(chainHideRelays) => setOpts({ chainHideRelays })}
-                />
-                {(o.chainLandingSources.length > 0 ||
-                  o.chainRelaySources.length > 0) && (
-                  <ToggleRow
-                    hint="链式代理里的订阅源，没筛选上（或单独设成不用）的节点不放进订阅；不影响其他来源"
-                    id="chain-drop-unused"
-                    label="没用上的节点不放进订阅"
-                    value={o.chainDropUnused}
-                    onChange={(chainDropUnused) => setOpts({ chainDropUnused })}
-                  />
-                )}
-              </div>
-
-              <div className="space-y-2">
-                <p className="text-xs font-medium">按节点</p>
-                <p className="text-xs text-default-500">
-                  单独调整某个节点，优先于来源设置；用的是处理前的原名，改名不影响
-                </p>
-                {!chainNodes ? (
-                  <p className="py-6 text-center text-xs text-default-500">
-                    正在加载节点…
-                  </p>
-                ) : chainNodes.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-default-500">
-                    所选节点组里还没有节点
-                  </p>
-                ) : (
-                  <div className="max-h-80 divide-y divide-divider overflow-y-auto rounded-lg border border-divider">
-                    {chainNodes.map((n, i) => {
-                      const role = chainRole(n);
-                      const overridden = pickedRole(n.original) !== null;
-
-                      return (
-                        <div
-                          key={`${n.original}-${i}`}
-                          className="flex items-center gap-3 px-3 py-2"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-sm">{n.original}</div>
-                            <div className="truncate text-xs text-default-400">
-                              {[
-                                overridden && "单独设置",
-                                n.region,
-                                n.protocol,
-                                n.line === "relay" ? "中转线路" : "直连",
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </div>
-                          </div>
-                          <ChainRoleButtons
-                            value={role}
-                            onChange={(r) => setChainRole(n, r)}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </Section>
+              <Button
+                color="primary"
+                size="sm"
+                variant="flat"
+                onPress={() => {
+                  onClose();
+                  onGoChain();
+                }}
+              >
+                去链式代理 →
+              </Button>
+            </div>
           </div>
         )}
 
-        {page === "preview" && (
+        {step === "quota" && (
           <div className="space-y-4">
-            <Section title="预览">
-              {previewing && !preview && (
-                <p className="py-6 text-center text-xs text-default-500">
-                  正在生成…
+            <Section title="有效期与流量限额">
+              <div className="space-y-1">
+                <label className="text-sm font-medium" htmlFor="sub-expire">
+                  到期日期
+                </label>
+                <QuickPickRow
+                  picks={[30, 90, 365].map((d) => ({
+                    label: d === 365 ? "1年" : `${d}天`,
+                    onPick: () =>
+                      set({ expire: toDateInput(Date.now() + d * 86400000) }),
+                  }))}
+                >
+                  <input
+                    className="block h-10 w-full appearance-none rounded-lg border border-divider bg-background px-2 text-left text-sm"
+                    id="sub-expire"
+                    type="date"
+                    value={draft.expire}
+                    onChange={(e) => set({ expire: e.target.value })}
+                  />
+                </QuickPickRow>
+                <p className="text-xs text-default-500">
+                  {draft.expire
+                    ? "到期当天 23:59 自动断开"
+                    : "留空表示永不过期"}
                 </p>
-              )}
-              {preview && (
-                <>
-                  <p className="text-xs text-default-500">
-                    共 {preview.items.length} 个节点
-                    {preview.dropped > 0 && `，过滤掉 ${preview.dropped} 个`}
-                    <button
-                      className="ml-2 text-primary"
-                      type="button"
-                      onClick={runPreview}
-                    >
-                      刷新
-                    </button>
-                  </p>
-                  {preview.inactiveRelays &&
-                    preview.inactiveRelays.length > 0 && (
-                      <p className="text-xs text-warning">
-                        另有 {preview.inactiveRelays.length}{" "}
-                        条中转未包含在订阅中：
-                        {preview.inactiveRelays
-                          .map((r) => `${r.name}（${r.reason}）`)
-                          .join("、")}
-                        。在中转页恢复转发后会自动加入
-                      </p>
-                    )}
-                  <div className="max-h-96 overflow-y-auto rounded-lg border border-divider">
-                    {preview.items.length === 0 ? (
-                      <p className="p-3 text-xs text-default-500">没有节点</p>
-                    ) : (
-                      preview.items.map((p, i) => (
-                        <div
-                          key={`${p.original}-${i}`}
-                          className="flex items-center gap-2 border-b border-divider px-3 py-1.5 text-xs last:border-b-0"
-                        >
-                          <span className="min-w-0 flex-1 truncate">
-                            {p.name}
-                            {p.name !== p.original && (
-                              <span className="text-default-400">
-                                {" "}
-                                ← {p.original}
-                              </span>
-                            )}
-                          </span>
-                          {p.chain && (
-                            <span
-                              className={`shrink-0 rounded-full px-1.5 py-0.5 ${p.chain === "landing" ? "bg-warning-100 text-warning-700 dark:bg-warning-500/20" : "bg-secondary-100 text-secondary-700 dark:bg-secondary-500/20"}`}
-                            >
-                              {p.chain === "landing" ? "落地" : "中转"}
-                            </span>
-                          )}
-                          <span className="shrink-0 text-default-500">
-                            {p.line === "relay" ? "中转" : "直连"}
-                          </span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </>
-              )}
-            </Section>
-            {preview?.templates &&
-              Object.keys(preview.templates).length > 0 &&
-              (() => {
-                const kinds = TEMPLATE_SLOTS.filter(
-                  ([k]) => preview.templates?.[k],
-                ).map(([k, l]) => [k, l] as [SubTemplateSlot, string]);
-                const kind =
-                  previewKind && preview.templates[previewKind]
-                    ? previewKind
-                    : kinds[0][0];
-                const view = preview.templates[kind]!;
+              </div>
 
-                return (
-                  <Section
-                    hint="按模板里的写法，每个策略组会收到哪些节点；空组在客户端里没有节点可选"
-                    title="模板策略组"
+              <div className="space-y-1">
+                <label className="text-sm font-medium" htmlFor="sub-limit">
+                  流量上限
+                </label>
+                <QuickPickRow
+                  picks={[50, 100, 500].map((g) => ({
+                    label: `${g}G`,
+                    onPick: () => set({ limitGB: String(g) }),
+                  }))}
+                >
+                  <input
+                    className="block h-10 w-full rounded-lg border border-divider bg-background px-2 pr-9 text-sm"
+                    id="sub-limit"
+                    inputMode="decimal"
+                    placeholder="不限"
+                    value={draft.limitGB}
+                    onChange={(e) =>
+                      set({ limitGB: e.target.value.replace(/[^\d.]/g, "") })
+                    }
+                  />
+                  <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-xs text-default-500">
+                    GB
+                  </span>
+                </QuickPickRow>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <label className="text-sm" htmlFor="sub-reset-day">
+                    每月重置日
+                  </label>
+                  <select
+                    className="h-9 rounded-lg border border-divider bg-background px-2 text-sm"
+                    id="sub-reset-day"
+                    value={draft.resetDay}
+                    onChange={(e) => set({ resetDay: Number(e.target.value) })}
                   >
-                    {kinds.length > 1 && (
-                      <Segmented
-                        options={kinds}
-                        value={kind}
-                        onChange={setPreviewKind}
-                      />
-                    )}
-                    <p className="text-xs text-default-500">
-                      {slotLabel(kind)} · 「{view.name}」
-                    </p>
-                    {view.error ? (
-                      <p className="rounded-lg bg-danger-50 px-3 py-2 text-xs text-danger dark:bg-danger-500/10">
-                        模板出错：{view.error}
-                      </p>
-                    ) : (
-                      <TemplateGroups
-                        groups={view.groups ?? []}
-                        warnings={view.warnings}
-                      />
-                    )}
-                  </Section>
-                );
-              })()}
+                    <option value={0}>不自动重置</option>
+                    {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => (
+                      <option key={d} value={d}>
+                        每月 {d} 号
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <Input
+                label="备注（可选）"
+                placeholder="例如：给家人手机用"
+                value={draft.remark}
+                variant="bordered"
+                onChange={(e) => set({ remark: e.target.value })}
+              />
+
+              <ToggleRow
+                hint="在客户端节点列表最前面显示到期日期与剩余流量提示节点"
+                id="sub-info-nodes"
+                label="在节点列表显示到期和流量"
+                value={!!o.infoNodes}
+                onChange={(infoNodes) => setOpts({ infoNodes })}
+              />
+            </Section>
+
+            <Section title="当前订阅节点预览">
+              {draft.groupIds.length === 0 ? (
+                <p className="text-xs text-default-500">
+                  新建订阅将在保存时按「① 选节点」中的选择自动生成节点清单（
+                  {draft.nodeMode === "all"
+                    ? `当前全部 ${activeInbounds.length} 个启用节点`
+                    : `已选 ${draft.pickedInboundIds.length} 个节点 + ${draft.pickedSourceIds.length} 个订阅源`}
+                  ）。
+                </p>
+              ) : previewing ? (
+                <p className="py-4 text-center text-xs text-default-400">
+                  正在生成节点预览...
+                </p>
+              ) : preview ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs text-default-500">
+                    <span>共 {preview.items.length} 个下发节点</span>
+                    <button
+                      className="text-primary hover:underline"
+                      type="button"
+                      onClick={() => void runPreview()}
+                    >
+                      刷新预览
+                    </button>
+                  </div>
+                  <div className="max-h-48 divide-y divide-divider overflow-y-auto rounded-lg border border-divider text-xs">
+                    {preview.items.map((item, idx) => (
+                      <div
+                        key={`${item.name}-${idx}`}
+                        className="flex items-center justify-between gap-2 px-3 py-1.5"
+                      >
+                        <span className="truncate font-medium text-foreground">
+                          {item.name}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] text-default-400">
+                          {item.protocol.toUpperCase()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  {Object.keys(preview.templates ?? {}).length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          Object.keys(
+                            preview.templates ?? {},
+                          ) as SubTemplateSlot[]
+                        ).map((k) => (
+                          <Button
+                            key={k}
+                            size="sm"
+                            variant={previewKind === k ? "flat" : "bordered"}
+                            onPress={() =>
+                              setPreviewKind(previewKind === k ? null : k)
+                            }
+                          >
+                            {slotLabel(k)} 策略组
+                          </Button>
+                        ))}
+                      </div>
+                      {previewKind && preview.templates?.[previewKind] && (
+                        <TemplateGroups
+                          groups={preview.templates[previewKind].groups ?? []}
+                          warnings={preview.templates[previewKind].warnings}
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </Section>
           </div>
         )}
       </ModalBody>
@@ -1094,7 +889,7 @@ function Editor({
           取消
         </Button>
         <Button color="primary" isLoading={saving} onPress={onSave}>
-          保存
+          {draft.id ? "保存订阅" : "创建订阅"}
         </Button>
       </ModalFooter>
     </>
@@ -1104,7 +899,7 @@ function Editor({
 const PAGE = "subscription";
 
 export default function SubscriptionPage() {
-  // A revisit shows the last data at once and reloads in the background.
+  const navigate = useNavigate();
   const [loading, setLoading] = useState(() => !pageCached(PAGE));
   const [subs, setSubs] = useCachedState<SubscriptionItem[]>(PAGE, "subs", []);
   const [regions, setRegions] = useCachedState<string[]>(PAGE, "regions", []);
@@ -1129,18 +924,13 @@ export default function SubscriptionPage() {
     [],
   );
   const [groupDraft, setGroupDraft] = useState<NodeGroupDraft | null>(null);
-  const [tab, setTab] = useState<"subs" | "groups">("subs");
+  const [groupsModalOpen, setGroupsModalOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
   const [detail, setDetail] = useState<SubscriptionItem | null>(null);
   const [detailTab, setDetailTab] = useState<"import" | "traffic">("import");
-  // The subscription whose QR code is open in the detail dialog.
   const [qrFor, setQrFor] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (!detail) setDetailTab("import");
-  }, [detail]);
   const [confirm, setConfirm] = useState<"reset" | "delete" | null>(null);
   const [toggling, setToggling] = useState<number | null>(null);
   const [resettingTraffic, setResettingTraffic] = useState(false);
@@ -1150,7 +940,11 @@ export default function SubscriptionPage() {
     [],
   );
   const [templatesOpen, setTemplatesOpen] = useState(false);
-  const [studioOpen, setStudioOpen] = useState(false);
+
+  useEffect(() => {
+    if (!detail) setDetailTab("import");
+  }, [detail]);
+
   const loadTemplates = useCallback(async () => {
     try {
       const res = await getSubTemplates();
@@ -1158,6 +952,7 @@ export default function SubscriptionPage() {
       if (res.code === 0) setTemplates(res.data ?? []);
     } catch {}
   }, []);
+
   const load = useCallback(async () => {
     try {
       const [subRes, inRes, srcRes, groupRes] = await Promise.all([
@@ -1185,7 +980,7 @@ export default function SubscriptionPage() {
   }, []);
 
   useEffect(() => {
-    load();
+    void load();
     void loadTemplates();
   }, [load, loadTemplates]);
 
@@ -1199,9 +994,55 @@ export default function SubscriptionPage() {
 
   const save = async () => {
     if (!draft) return;
+    const trimmed = draft.name.trim();
+
+    if (!trimmed) {
+      toast.error("请填写订阅名称");
+
+      return;
+    }
+    if (
+      draft.nodeMode === "pick" &&
+      draft.pickedInboundIds.length === 0 &&
+      draft.pickedSourceIds.length === 0
+    ) {
+      toast.error(
+        "自选模式下请至少勾选 1 个节点或订阅源，或切换为「全部节点」",
+      );
+
+      return;
+    }
+
     setSaving(true);
     try {
-      const res = await saveSubscription(toPayload(draft));
+      // Automatically create or update the backing NodeGroup so users never
+      // have to juggle a separate "Node Groups" tab for normal subscriptions.
+      const existingGroup = draft.dedicatedGroupId
+        ? groups.find((g) => g.id === draft.dedicatedGroupId)
+        : undefined;
+      const grpRes = await saveNodeGroup({
+        ...(existingGroup ? { id: existingGroup.id } : {}),
+        name: existingGroup?.name || `订阅·${trimmed}`,
+        sourceAll: draft.nodeMode === "all",
+        inboundIds: draft.nodeMode === "all" ? [] : draft.pickedInboundIds,
+        sourceIds: draft.nodeMode === "all" ? [] : draft.pickedSourceIds,
+        options: {
+          ...EMPTY_GROUP_OPTIONS,
+          ...(existingGroup?.options ?? {}),
+          addFlag: draft.addFlag,
+          dedupe: draft.dedupe,
+        },
+      });
+
+      if (grpRes.code !== 0 || !grpRes.data?.id) {
+        toast.error(grpRes.msg || "保存节点选择失败");
+
+        return;
+      }
+
+      const res = await saveSubscription(
+        toSubPayload({ ...draft, name: trimmed }, [grpRes.data.id]),
+      );
 
       if (res.code !== 0) {
         toast.error(res.msg || "保存失败");
@@ -1210,7 +1051,7 @@ export default function SubscriptionPage() {
       }
       showResult(
         res.msg,
-        draft.id ? "已保存" : "已创建，复制链接导入客户端即可",
+        draft.id ? "订阅已保存" : "订阅已创建，点击「复制链接」即可导入客户端",
       );
       setDraft(null);
       await load();
@@ -1223,7 +1064,10 @@ export default function SubscriptionPage() {
     setToggling(s.id);
     try {
       const res = await saveSubscription(
-        toPayload({ ...draftFrom(s), enabled: !s.enabled }),
+        toSubPayload(
+          { ...draftFrom(s, groups, ruleGroups), enabled: !s.enabled },
+          s.groupIds ?? [],
+        ),
       );
 
       if (res.code !== 0) toast.error(res.msg || "操作失败");
@@ -1234,7 +1078,6 @@ export default function SubscriptionPage() {
     }
   };
 
-  /** Swaps two groups by id, so it works on a search-filtered list too. */
   const moveGroup = async (a: number, b: number) => {
     const next = [...groups];
     const i = next.findIndex((g) => g.id === a);
@@ -1251,7 +1094,6 @@ export default function SubscriptionPage() {
     }
   };
 
-  /** Swaps two subscriptions by id, so it works on a search-filtered list too. */
   const moveSub = async (a: number, b: number) => {
     const next = [...subs];
     const i = next.findIndex((s) => s.id === a);
@@ -1301,6 +1143,18 @@ export default function SubscriptionPage() {
 
         return;
       }
+      // Clean up auto-created dedicated group on delete
+      if (confirm === "delete" && detail.groupIds?.length === 1) {
+        const g = groups.find((x) => x.id === detail.groupIds[0]);
+
+        if (
+          g &&
+          (g.name.startsWith("订阅·") || g.name.startsWith("链式·")) &&
+          g.subscriptions.filter((ref) => ref.id !== detail.id).length === 0
+        ) {
+          await deleteNodeGroup(g.id).catch(() => {});
+        }
+      }
       showResult(
         res.msg,
         confirm === "reset" ? "已重置，旧链接立即失效" : "已删除",
@@ -1315,19 +1169,11 @@ export default function SubscriptionPage() {
 
   if (loading) return <PageLoadingState message="正在加载..." />;
 
-  const groupName = new Map(groups.map((g) => [g.id, g.name]));
   const q = query.trim().toLowerCase();
   const shownSubs = q
     ? subs.filter((s) => `${s.name} ${s.remark}`.toLowerCase().includes(q))
     : subs;
-  const shownGroups = q
-    ? groups.filter((g) => g.name.toLowerCase().includes(q))
-    : groups;
-  const sourceText = (s: SubscriptionItem) =>
-    (s.groupIds ?? [])
-      .map((id) => groupName.get(id))
-      .filter(Boolean)
-      .join("、") || "未选节点组";
+
   const stateChip = (s: SubscriptionItem) =>
     !s.enabled ? (
       <Chip size="sm" variant="flat">
@@ -1340,130 +1186,11 @@ export default function SubscriptionPage() {
         </Chip>
       )
     );
-  const actions = (s: SubscriptionItem) => (
-    <>
-      <Button
-        isIconOnly
-        aria-label={`复制 ${s.name} 的订阅链接`}
-        className="text-default-500"
-        size="sm"
-        title="复制订阅链接"
-        variant="light"
-        onPress={() => copyText(url(s), "订阅链接已复制")}
-      >
-        <Copy className="h-4 w-4" />
-      </Button>
-      {/* Off: the link stops working and its nodes are cut off. */}
-      <span
-        className="flex"
-        title={s.enabled ? "已启用，点击停用订阅" : "已停用，点击启用订阅"}
-      >
-        <Switch
-          aria-label={`${s.enabled ? "停用" : "启用"} ${s.name}`}
-          isDisabled={toggling === s.id}
-          isSelected={s.enabled}
-          size="sm"
-          onValueChange={() => toggle(s)}
-        />
-      </span>
-    </>
-  );
-  const row = (s: SubscriptionItem, i: number) => (
-    <div
-      key={s.id}
-      className="list-row group flex cursor-pointer items-center gap-3 border-b border-divider px-2 py-3 transition-colors hover:bg-default-50"
-      role="button"
-      tabIndex={0}
-      onClick={() => setDetail(s)}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          setDetail(s);
-        }
-      }}
-    >
-      <span
-        className={`h-1.5 w-1.5 shrink-0 rounded-full ${s.active ? "bg-success" : s.enabled ? "bg-danger" : "bg-default-300"}`}
-      />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <span className="truncate">{s.name}</span>
-          {stateChip(s)}
-        </div>
-        <div className="truncate text-xs text-default-400">
-          {s.nodeCount} 个节点 · {sourceText(s)}
-          {s.expireTime ? ` · ${expiryLabel(s.expireTime)}` : ""}
-          {s.remark ? ` · ${s.remark}` : ""}
-        </div>
-        {s.trafficLimit > 0 && (
-          <div className="mt-1.5 max-w-xs">
-            <UsageBar s={s} track="bg-default-100" />
-          </div>
-        )}
-      </div>
-      <div className="hidden w-40 shrink-0 text-right text-sm tabular-nums sm:block">
-        {formatTraffic(s.uploadBytes + s.downloadBytes)}
-        <span className="text-xs text-default-400">
-          {s.trafficLimit ? ` / ${formatTraffic(s.trafficLimit)}` : ""}
-        </span>
-      </div>
-      <div
-        className="flex shrink-0 items-center gap-2"
-        role="presentation"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <span className="flex items-center transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
-          <Button
-            isIconOnly
-            aria-label={`上移 ${s.name}`}
-            className="text-default-500"
-            isDisabled={i === 0}
-            size="sm"
-            title="上移"
-            variant="light"
-            onPress={() => void moveSub(s.id, shownSubs[i - 1].id)}
-          >
-            <ArrowUp className="h-4 w-4" />
-          </Button>
-          <Button
-            isIconOnly
-            aria-label={`下移 ${s.name}`}
-            className="text-default-500"
-            isDisabled={i === shownSubs.length - 1}
-            size="sm"
-            title="下移"
-            variant="light"
-            onPress={() => void moveSub(s.id, shownSubs[i + 1].id)}
-          >
-            <ArrowDown className="h-4 w-4" />
-          </Button>
-        </span>
-        {actions(s)}
-      </div>
-    </div>
-  );
 
   return (
-    <AnimatedPage className="px-3.5 py-3 lg:px-5 lg:py-3.5">
+    <AnimatedPage className="space-y-3 px-3.5 py-3 lg:px-5 lg:py-3.5">
       <PageHeader
-        description={
-          tab === "subs"
-            ? "每个订阅一个链接：选节点组、分流和链式代理，客户端自动识别格式"
-            : "节点组：从自建、导入的节点和订阅源里挑选，筛选、改名后给订阅用，多个订阅可以共用"
-        }
-        extra={
-          <div className="-mb-3">
-            <PageTabs
-              tabs={[
-                { key: "subs", label: "订阅", badge: subs.length },
-                { key: "groups", label: "节点组", badge: groups.length },
-              ]}
-              value={tab}
-              onChange={setTab}
-            />
-          </div>
-        }
+        description="一条链接自动适配 Clash / Mihomo、sing-box、Surge、Shadowrocket 等客户端；新建时直接勾选节点并一键开启智能分流"
         title="订阅"
       />
 
@@ -1475,71 +1202,198 @@ export default function SubscriptionPage() {
         onClose={() => setTemplatesOpen(false)}
       />
 
-      <ChainStudioModal
-        inbounds={inbounds}
-        isOpen={studioOpen}
-        onClose={() => setStudioOpen(false)}
-        onCreated={() => void load()}
-      />
-
       <PageToolbar
-        placeholder={tab === "subs" ? "搜索订阅名称或备注" : "搜索节点组名称"}
-        primary={
-          tab === "subs"
-            ? {
-                key: "create",
-                label: "新建订阅",
-                onPress: () => setDraft(draftFrom(undefined, sources, groups)),
-              }
-            : {
-                key: "create-group",
-                label: "新建节点组",
-                onPress: () => setGroupDraft(groupDraftFrom()),
-              }
-        }
+        placeholder="搜索订阅名称或备注"
+        primary={{
+          key: "create",
+          label: "新建订阅",
+          onPress: () => setDraft(draftFrom(undefined, groups, ruleGroups)),
+        }}
         search={query}
         onSearch={setQuery}
       >
-        <ToolbarButton onPress={() => setStudioOpen(true)}>
-          <Wand2 className="h-3.5 w-3.5 text-primary" />
-          链式速配与解锁体检
-        </ToolbarButton>
         <ToolbarButton onPress={() => setTemplatesOpen(true)}>
           <LayoutTemplate className="h-3.5 w-3.5" />
-          模板
+          客户端模板
           {templates.length > 0 && (
             <span className="tabular-nums text-default-400">
               {templates.length}
             </span>
           )}
         </ToolbarButton>
+        <ToolbarButton onPress={() => setGroupsModalOpen(true)}>
+          <Layers className="h-3.5 w-3.5" />
+          高级节点组
+          {groups.length > 0 && (
+            <span className="tabular-nums text-default-400">
+              {groups.length}
+            </span>
+          )}
+        </ToolbarButton>
       </PageToolbar>
 
-      {tab === "groups" ? (
-        <NodeGroupList
-          groups={shownGroups}
-          onEdit={(g) => setGroupDraft(groupDraftFrom(g))}
-          onMove={(i, d) =>
-            void moveGroup(shownGroups[i].id, shownGroups[i + d].id)
-          }
-        />
-      ) : subs.length === 0 ? (
+      {subs.length === 0 ? (
         <EmptyHint
           text={
             inbounds.length === 0
-              ? "还没有节点。先在“节点”里搭建或导入，订阅里才会有内容"
-              : "每个订阅一个链接，有独立凭据：可以设到期和流量上限，停用后自动断开"
+              ? "还没有节点。先在左侧「节点」页搭建或导入节点，再回到这里一键生成订阅"
+              : "点击右上角「新建订阅」，直选节点并开启分流规则，一条链接适配全部客户端"
           }
         />
       ) : (
         <div className="overflow-hidden rounded-xl border border-border bg-content1 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
           <div className="flex flex-col">
-            {shownSubs.map((s, i) => row(s, i))}
+            {shownSubs.map((s, i) => {
+              const chain = isChainSub(s);
+
+              return (
+                <div
+                  key={s.id}
+                  className="list-row group flex cursor-pointer flex-wrap items-center gap-3 border-b border-divider px-3.5 py-3 transition-colors last:border-b-0 hover:bg-surface-subtle"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setDetail(s)}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setDetail(s);
+                    }
+                  }}
+                >
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${s.active ? "bg-success" : s.enabled ? "bg-danger" : "bg-default-300"}`}
+                  />
+
+                  <div className="min-w-[180px] flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-sm font-semibold text-foreground">
+                        {s.name}
+                      </span>
+                      {chain && (
+                        <Chip color="secondary" size="sm" variant="flat">
+                          链式订阅
+                        </Chip>
+                      )}
+                      {s.options?.rules && (
+                        <Chip color="primary" size="sm" variant="flat">
+                          智能分流
+                        </Chip>
+                      )}
+                      {stateChip(s)}
+                    </div>
+                    <div className="mt-0.5 truncate text-xs text-default-500">
+                      {s.nodeCount} 个节点
+                      {s.expireTime
+                        ? ` · ${expiryLabel(s.expireTime)}`
+                        : " · 永不过期"}
+                      {s.remark ? ` · ${s.remark}` : ""}
+                    </div>
+                    {s.trafficLimit > 0 && (
+                      <div className="mt-1.5 max-w-xs">
+                        <UsageBar s={s} track="bg-default-100" />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="hidden w-36 shrink-0 text-right font-mono text-xs tabular-nums text-foreground sm:block">
+                    {formatTraffic(s.uploadBytes + s.downloadBytes)}
+                    <span className="text-default-400">
+                      {s.trafficLimit
+                        ? ` / ${formatTraffic(s.trafficLimit)}`
+                        : " · 不限"}
+                    </span>
+                  </div>
+
+                  <div
+                    className="ml-auto flex shrink-0 items-center gap-1.5 sm:ml-0"
+                    role="presentation"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <span className="hidden items-center transition-opacity lg:flex lg:opacity-0 lg:group-hover:opacity-100">
+                      <Button
+                        isIconOnly
+                        aria-label={`上移 ${s.name}`}
+                        className="text-default-500"
+                        isDisabled={i === 0}
+                        size="sm"
+                        title="上移"
+                        variant="light"
+                        onPress={() => void moveSub(s.id, shownSubs[i - 1].id)}
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        isIconOnly
+                        aria-label={`下移 ${s.name}`}
+                        className="text-default-500"
+                        isDisabled={i === shownSubs.length - 1}
+                        size="sm"
+                        title="下移"
+                        variant="light"
+                        onPress={() => void moveSub(s.id, shownSubs[i + 1].id)}
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      </Button>
+                    </span>
+
+                    <RowActionButton
+                      onPress={() => copyText(url(s), "订阅链接已复制")}
+                    >
+                      <span className="inline-flex items-center gap-1 text-primary">
+                        <Copy className="h-3 w-3" />
+                        复制链接
+                      </span>
+                    </RowActionButton>
+                    <RowActionButton
+                      onPress={() => {
+                        setQrFor(null);
+                        setDetail(s);
+                      }}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <QrCode className="h-3 w-3" />
+                        客户端
+                      </span>
+                    </RowActionButton>
+                    <RowActionButton
+                      onPress={() =>
+                        chain
+                          ? navigate("/chain", { state: { editId: s.id } })
+                          : setDraft(draftFrom(s, groups, ruleGroups))
+                      }
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <Pencil className="h-3 w-3" />
+                        编辑
+                      </span>
+                    </RowActionButton>
+
+                    <span
+                      className="flex pl-0.5"
+                      title={
+                        s.enabled
+                          ? "已启用，点击停用订阅"
+                          : "已停用，点击启用订阅"
+                      }
+                    >
+                      <Switch
+                        aria-label={`${s.enabled ? "停用" : "启用"} ${s.name}`}
+                        isDisabled={toggling === s.id}
+                        isSelected={s.enabled}
+                        size="sm"
+                        onValueChange={() => toggle(s)}
+                      />
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* Detail: import into a client, copy links, actions. */}
+      {/* Detail: import into clients, QR code, traffic & reset/delete */}
       <Modal
         classNames={{ base: modalBase }}
         isOpen={Boolean(detail) && !confirm}
@@ -1608,11 +1462,11 @@ export default function SubscriptionPage() {
                   </div>
                   <Segmented
                     options={[
-                      ["import", "导入"],
+                      ["import", "客户端导入"],
                       ["traffic", "流量统计"],
                     ]}
                     value={detailTab}
-                    onChange={setDetailTab}
+                    onChange={(v) => setDetailTab(v as "import" | "traffic")}
                   />
                   {detailTab === "traffic" ? (
                     <SubTrafficStats id={detail.id} />
@@ -1664,22 +1518,6 @@ export default function SubscriptionPage() {
                         name={detail.name}
                         rules={detail.options.rules}
                       />
-                      <div className="space-y-1 text-xs leading-relaxed text-default-500">
-                        <p>
-                          点客户端直接导入
-                          <span className="hidden sm:inline">
-                            ，右侧按钮复制该客户端的链接
-                          </span>
-                          {detail.options.rules &&
-                            "；已开分流：Shadowrocket、Loon、Quantumult X 导入完整配置，会替换 App 原来的配置"}
-                        </p>
-                        {detail.sharedIds.length > 0 && (
-                          <p className="text-warning">
-                            {detail.sharedIds.length}{" "}
-                            个节点是共用凭据，停用后已导入的配置仍能连接
-                          </p>
-                        )}
-                      </div>
                     </>
                   )}
                 </ModalBody>
@@ -1707,7 +1545,11 @@ export default function SubscriptionPage() {
                       const s = detail;
 
                       onClose();
-                      setDraft(draftFrom(s));
+                      if (isChainSub(s)) {
+                        navigate("/chain", { state: { editId: s.id } });
+                      } else {
+                        setDraft(draftFrom(s, groups, ruleGroups));
+                      }
                     }}
                   >
                     编辑
@@ -1719,6 +1561,7 @@ export default function SubscriptionPage() {
         </ModalContent>
       </Modal>
 
+      {/* 3-Step Streamlined Subscription Editor */}
       <Modal
         classNames={{ base: modalBase }}
         isOpen={Boolean(draft)}
@@ -1730,19 +1573,69 @@ export default function SubscriptionPage() {
         <ModalContent>
           {(onClose) =>
             draft && (
-              <Editor
+              <SubscriptionEditor
                 draft={draft}
-                groups={groups}
+                inbounds={inbounds}
                 ruleGroups={ruleGroups}
                 saving={saving}
                 setDraft={setDraft}
                 sources={sources}
                 templates={templates}
                 onClose={onClose}
+                onGoChain={() => navigate("/chain")}
                 onSave={save}
               />
             )
           }
+        </ModalContent>
+      </Modal>
+
+      {/* Advanced Node Groups Drawer/Modal (hidden from main tabs) */}
+      <Modal
+        classNames={{ base: modalBase }}
+        isOpen={groupsModalOpen && !groupDraft}
+        placement="center"
+        scrollBehavior="inside"
+        size="2xl"
+        onOpenChange={(open) => !open && setGroupsModalOpen(false)}
+      >
+        <ModalContent>
+          {(onClose) => (
+            <>
+              <ModalHeader>
+                <div>
+                  <h2 className="text-base font-bold">
+                    高级节点组（正则改名 / 脚本清洗）
+                  </h2>
+                  <p className="mt-0.5 text-xs font-normal text-default-500">
+                    日常使用直接新建/编辑订阅即可；如需用正则批量改名、JS
+                    脚本清洗或多订阅复用同一节点集合，可在此管理。
+                  </p>
+                </div>
+              </ModalHeader>
+              <ModalBody>
+                <NodeGroupList
+                  groups={groups}
+                  onEdit={(g) => setGroupDraft(groupDraftFrom(g))}
+                  onMove={(i, d) =>
+                    void moveGroup(groups[i].id, groups[i + d].id)
+                  }
+                />
+              </ModalBody>
+              <ModalFooter>
+                <Button
+                  size="sm"
+                  variant="flat"
+                  onPress={() => setGroupDraft(groupDraftFrom())}
+                >
+                  新建节点组
+                </Button>
+                <Button size="sm" variant="light" onPress={onClose}>
+                  关闭
+                </Button>
+              </ModalFooter>
+            </>
+          )}
         </ModalContent>
       </Modal>
 
@@ -1819,79 +1712,4 @@ export default function SubscriptionPage() {
       </Modal>
     </AnimatedPage>
   );
-}
-
-/** 不用 / 落地 / 中转 for a node or a whole source. */
-function ChainRoleButtons({
-  value,
-  onChange,
-}: {
-  value: ChainRole;
-  onChange: (role: ChainRole) => void;
-}) {
-  return (
-    <div className="flex shrink-0 gap-1">
-      {(
-        [
-          ["", "不用"],
-          ["landing", "落地"],
-          ["relay", "中转"],
-        ] as Array<[ChainRole, string]>
-      ).map(([r, label]) => (
-        <button
-          key={r}
-          className={`rounded-lg border px-2 py-1 text-xs transition-colors ${
-            value === r
-              ? r === "landing"
-                ? "border-warning bg-warning-50 text-warning-700 dark:bg-warning-500/20"
-                : r === "relay"
-                  ? "border-secondary bg-secondary-50 text-secondary-700 dark:bg-secondary-500/20"
-                  : "border-default-400 bg-default-100 text-default-700"
-              : "border-default-200 text-default-500 hover:border-default-400 dark:border-default-100"
-          }`}
-          type="button"
-          onClick={() => onChange(r)}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-/**
- * The panel's filter expression (as the backend parses it): /regex/, or
- * keywords separated by "|", any of them, case-insensitive. Null when
- * empty. Go's leading (?i) becomes the i flag.
- */
-function nameMatcher(expr: string): ((name: string) => boolean) | null {
-  const e = expr.trim();
-
-  if (!e) return null;
-  if (e.length > 2 && e.startsWith("/") && e.endsWith("/")) {
-    let body = e.slice(1, -1);
-    let flags = "";
-
-    if (body.startsWith("(?i)")) {
-      body = body.slice(4);
-      flags = "i";
-    }
-    try {
-      const re = new RegExp(body, flags);
-
-      return (name) => re.test(name);
-    } catch {
-      return () => false;
-    }
-  }
-  const words = e
-    .split("|")
-    .map((w) => w.trim().toLowerCase())
-    .filter(Boolean);
-
-  return (name) => {
-    const lower = name.toLowerCase();
-
-    return words.some((w) => lower.includes(w));
-  };
 }
