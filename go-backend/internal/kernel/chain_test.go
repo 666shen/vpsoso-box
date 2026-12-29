@@ -100,9 +100,9 @@ func TestChainXraySelfBuiltTargets(t *testing.T) {
 		t.Fatalf("user chain outbound mark: %v", userOb)
 	}
 	r := outboundByTag(cfg, "via-2")
-	user := r["settings"].(map[string]interface{})["vnext"].([]interface{})[0].(map[string]interface{})["users"].([]interface{})[0].(map[string]interface{})
+	settings := r["settings"].(map[string]interface{})
 	rs := r["streamSettings"].(map[string]interface{})["realitySettings"].(map[string]interface{})
-	if user["flow"] != FlowVision || user["encryption"] != "none" || rs["publicKey"] != "pub" || rs["shortId"] != "ab" {
+	if settings["flow"] != FlowVision || settings["encryption"] != "none" || settings["address"] != "9.9.9.9" || settings["vnext"] != nil || rs["publicKey"] != "pub" || rs["shortId"] != "ab" {
 		t.Fatalf("reality target: %v", r)
 	}
 	rules := cfg["routing"].(map[string]interface{})["rules"].([]interface{})
@@ -156,6 +156,102 @@ func TestCheckChainRejections(t *testing.T) {
 	}
 	if _, err := Render(TypeSnell, []Inbound{{ID: 1, Protocol: ProtocolSnell, Port: 1, Via: &hy2}}); err == nil {
 		t.Fatal("snell render must refuse a chained inbound")
+	}
+}
+
+func TestXrayChainOutboundFlatSettingsAllProtocols(t *testing.T) {
+	cases := []struct {
+		name  string
+		ep    Endpoint
+		check func(t *testing.T, s obj)
+	}{
+		{
+			name: "shadowsocks",
+			ep: Endpoint{Host: "47.178.15.55", Port: 15167, Proxy: Proxy{
+				"type": "ss", "server": "47.178.15.55", "port": 15167,
+				"cipher": "aes-256-gcm", "password": "secret",
+			}},
+			check: func(t *testing.T, s obj) {
+				if s["address"] != "47.178.15.55" || s["port"] != 15167 || s["method"] != "aes-256-gcm" || s["password"] != "secret" {
+					t.Fatalf("unexpected ss flat settings: %v", s)
+				}
+			},
+		},
+		{
+			name: "socks",
+			ep: Endpoint{Host: "1.2.3.4", Port: 1080, Proxy: Proxy{
+				"type": "socks5", "server": "1.2.3.4", "port": 1080,
+				"username": "u1", "password": "p1",
+			}},
+			check: func(t *testing.T, s obj) {
+				if s["address"] != "1.2.3.4" || s["port"] != 1080 || s["user"] != "u1" || s["pass"] != "p1" {
+					t.Fatalf("unexpected socks flat settings: %v", s)
+				}
+			},
+		},
+		{
+			name: "http",
+			ep: Endpoint{Host: "1.2.3.4", Port: 8080, Proxy: Proxy{
+				"type": "http", "server": "1.2.3.4", "port": 8080,
+				"username": "hu", "password": "hp",
+			}},
+			check: func(t *testing.T, s obj) {
+				if s["address"] != "1.2.3.4" || s["port"] != 8080 || s["user"] != "hu" || s["pass"] != "hp" {
+					t.Fatalf("unexpected http flat settings: %v", s)
+				}
+			},
+		},
+		{
+			name: "trojan",
+			ep: Endpoint{Host: "t.example.com", Port: 443, Proxy: Proxy{
+				"type": "trojan", "server": "t.example.com", "port": 443,
+				"password": "tpw", "sni": "t.example.com",
+			}},
+			check: func(t *testing.T, s obj) {
+				if s["address"] != "t.example.com" || s["port"] != 443 || s["password"] != "tpw" {
+					t.Fatalf("unexpected trojan flat settings: %v", s)
+				}
+			},
+		},
+		{
+			name: "vmess",
+			ep: Endpoint{Host: "v.example.com", Port: 443, Proxy: Proxy{
+				"type": "vmess", "server": "v.example.com", "port": 443,
+				"uuid": "11111111-1111-4111-8111-111111111111", "cipher": "auto",
+			}},
+			check: func(t *testing.T, s obj) {
+				if s["address"] != "v.example.com" || s["port"] != 443 || s["id"] != "11111111-1111-4111-8111-111111111111" || s["security"] != "auto" {
+					t.Fatalf("unexpected vmess flat settings: %v", s)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ob, err := xrayChainOutbound(tc.ep, "via-test")
+			if err != nil {
+				t.Fatalf("xrayChainOutbound(%s): %v", tc.name, err)
+			}
+			s := ob["settings"].(obj)
+			if s["servers"] != nil || s["vnext"] != nil {
+				t.Fatalf("%s must not emit deprecated servers/vnext arrays: %v", tc.name, s)
+			}
+			tc.check(t, s)
+
+			// Verify legacy Xray (< v26.1) compatibility mode emits servers / vnext arrays
+			legacyOb, err := xrayChainOutboundWith(tc.ep, "via-legacy", RenderOptions{XrayLegacyOutbounds: true})
+			if err != nil {
+				t.Fatalf("xrayChainOutboundWith legacy (%s): %v", tc.name, err)
+			}
+			ls := legacyOb["settings"].(obj)
+			if tc.name == "vmess" {
+				if ls["vnext"] == nil {
+					t.Fatalf("legacy %s must emit vnext array: %v", tc.name, ls)
+				}
+			} else if ls["servers"] == nil {
+				t.Fatalf("legacy %s must emit servers array: %v", tc.name, ls)
+			}
+		})
 	}
 }
 

@@ -7,7 +7,7 @@ import (
 
 type obj = map[string]interface{}
 
-func renderXray(inbounds []Inbound) (string, error) {
+func renderXray(inbounds []Inbound, opts RenderOptions) (string, error) {
 	list := make([]interface{}, 0, len(inbounds))
 	for _, in := range inbounds {
 		item, err := xrayInbound(in)
@@ -26,7 +26,7 @@ func renderXray(inbounds []Inbound) (string, error) {
 	}
 	// Chained inbounds leave through their target; their rules come first
 	// so their users do not match the direct per-user rules below.
-	chained, rules, err := xrayChainRoutes(inbounds)
+	chained, rules, err := xrayChainRoutes(inbounds, opts)
 	if err != nil {
 		return "", err
 	}

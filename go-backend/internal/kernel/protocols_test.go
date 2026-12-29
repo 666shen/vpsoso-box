@@ -201,9 +201,9 @@ func TestChainToNewProtocols(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	user := ob["settings"].(obj)["vnext"].([]interface{})[0].(obj)["users"].([]interface{})[0].(obj)
-	if !strings.HasPrefix(user["encryption"].(string), "mlkem768x25519plus.native.0rtt.") {
-		t.Fatalf("xray dials VLESS Encryption: %v", user)
+	settings := ob["settings"].(obj)
+	if !strings.HasPrefix(settings["encryption"].(string), "mlkem768x25519plus.native.0rtt.") {
+		t.Fatalf("xray dials VLESS Encryption: %v", settings)
 	}
 	if err := CheckChain(TypeSingbox, ep(ins[3])); err == nil {
 		t.Fatal("sing-box cannot dial VLESS Encryption")

@@ -165,13 +165,13 @@ func singboxChainRoutes(inbounds []Inbound, snell bool) ([]interface{}, []interf
 // ---- Xray ----
 
 // xrayChainRoutes is singboxChainRoutes for Xray.
-func xrayChainRoutes(inbounds []Inbound) ([]interface{}, []interface{}, error) {
+func xrayChainRoutes(inbounds []Inbound, opts RenderOptions) ([]interface{}, []interface{}, error) {
 	var outbounds, rules []interface{}
 	for _, in := range inbounds {
 		if !in.routed() {
 			continue
 		}
-		obs, rs, err := xraySplitRoutes(in)
+		obs, rs, err := xraySplitRoutes(in, opts)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -186,7 +186,7 @@ func xrayChainRoutes(inbounds []Inbound) ([]interface{}, []interface{}, error) {
 		}
 		for _, id := range in.countedUsers() {
 			tag := chainUserTag(in, id)
-			ob, err := xrayChainOutbound(*in.Via, tag)
+			ob, err := xrayChainOutboundWith(*in.Via, tag, opts)
 			if err != nil {
 				return nil, nil, fmt.Errorf("入站 %d: %v", in.ID, err)
 			}
@@ -195,7 +195,7 @@ func xrayChainRoutes(inbounds []Inbound) ([]interface{}, []interface{}, error) {
 			rules = append(rules, obj{"type": "field", "inboundTag": tags, "user": xrayUserMatch(id), "outboundTag": tag})
 		}
 		tag := chainTag(in)
-		ob, err := xrayChainOutbound(*in.Via, tag)
+		ob, err := xrayChainOutboundWith(*in.Via, tag, opts)
 		if err != nil {
 			return nil, nil, fmt.Errorf("入站 %d: %v", in.ID, err)
 		}
@@ -365,8 +365,15 @@ func chainTargetFromProxy(e Endpoint) (chainTarget, error) {
 	return t, nil
 }
 
-// xrayChainOutbound renders the Xray outbound that dials a chain target.
+// xrayChainOutbound renders the Xray outbound using modern flat settings.
 func xrayChainOutbound(e Endpoint, tag string) (obj, error) {
+	return xrayChainOutboundWith(e, tag, RenderOptions{})
+}
+
+// xrayChainOutboundWith renders the Xray outbound that dials a chain target,
+// switching between modern flat "settings" (Xray v26.1+ / latest) and legacy
+// nested "settings.vnext"/"settings.servers" (Xray < v26.1).
+func xrayChainOutboundWith(e Endpoint, tag string, opts RenderOptions) (obj, error) {
 	var t chainTarget
 	var err error
 	if p, ok := clientProxy(e); ok && e.Proxy == nil {
@@ -385,26 +392,70 @@ func xrayChainOutbound(e Endpoint, tag string) (obj, error) {
 	}
 
 	var settings obj
-	switch t.Protocol {
-	case "vless":
-		user := obj{"id": t.UUID, "encryption": firstNonEmptyString(t.Encryption, "none")}
-		if t.Flow != "" {
-			user["flow"] = t.Flow
+	if opts.XrayLegacyOutbounds {
+		// Pre-v26.1 Xray (v1.8 / v24 / v25): nested servers / vnext arrays.
+		switch t.Protocol {
+		case "vless":
+			user := obj{"id": t.UUID, "encryption": firstNonEmptyString(t.Encryption, "none")}
+			if t.Flow != "" {
+				user["flow"] = t.Flow
+			}
+			settings = obj{"vnext": []interface{}{obj{"address": t.Host, "port": t.Port, "users": []interface{}{user}}}}
+		case "vmess":
+			settings = obj{"vnext": []interface{}{obj{"address": t.Host, "port": t.Port,
+				"users": []interface{}{obj{"id": t.UUID, "security": firstNonEmptyString(t.Cipher, "auto")}}}}}
+		case "trojan":
+			settings = obj{"servers": []interface{}{obj{"address": t.Host, "port": t.Port, "password": t.Password}}}
+		case "shadowsocks":
+			settings = obj{"servers": []interface{}{obj{"address": t.Host, "port": t.Port, "method": t.Cipher, "password": t.Password}}}
+		case "socks", "http":
+			server := obj{"address": t.Host, "port": t.Port}
+			if t.Username != "" || t.Password != "" {
+				server["users"] = []interface{}{obj{"user": t.Username, "pass": t.Password}}
+			}
+			settings = obj{"servers": []interface{}{server}}
 		}
-		settings = obj{"vnext": []interface{}{obj{"address": t.Host, "port": t.Port, "users": []interface{}{user}}}}
-	case "vmess":
-		settings = obj{"vnext": []interface{}{obj{"address": t.Host, "port": t.Port,
-			"users": []interface{}{obj{"id": t.UUID, "security": t.Cipher}}}}}
-	case "trojan":
-		settings = obj{"servers": []interface{}{obj{"address": t.Host, "port": t.Port, "password": t.Password}}}
-	case "shadowsocks":
-		settings = obj{"servers": []interface{}{obj{"address": t.Host, "port": t.Port, "method": t.Cipher, "password": t.Password}}}
-	case "socks", "http":
-		server := obj{"address": t.Host, "port": t.Port}
-		if t.Username != "" {
-			server["users"] = []interface{}{obj{"user": t.Username, "pass": t.Password}}
+	} else {
+		// Xray v26.1+ (required in v26.12+ where servers/vnext were removed):
+		// flat fields directly under "settings".
+		switch t.Protocol {
+		case "vless":
+			settings = obj{
+				"address":    t.Host,
+				"port":       t.Port,
+				"id":         t.UUID,
+				"encryption": firstNonEmptyString(t.Encryption, "none"),
+			}
+			if t.Flow != "" {
+				settings["flow"] = t.Flow
+			}
+		case "vmess":
+			settings = obj{
+				"address":  t.Host,
+				"port":     t.Port,
+				"id":       t.UUID,
+				"security": firstNonEmptyString(t.Cipher, "auto"),
+			}
+		case "trojan":
+			settings = obj{
+				"address":  t.Host,
+				"port":     t.Port,
+				"password": t.Password,
+			}
+		case "shadowsocks":
+			settings = obj{
+				"address":  t.Host,
+				"port":     t.Port,
+				"method":   t.Cipher,
+				"password": t.Password,
+			}
+		case "socks", "http":
+			settings = obj{"address": t.Host, "port": t.Port}
+			if t.Username != "" || t.Password != "" {
+				settings["user"] = t.Username
+				settings["pass"] = t.Password
+			}
 		}
-		settings = obj{"servers": []interface{}{server}}
 	}
 
 	stream := obj{"network": firstNonEmptyString(t.Network, TransportTCP)}

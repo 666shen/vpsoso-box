@@ -55,6 +55,10 @@ type RenderOptions struct {
 	// SingboxPreferGoDNS bypasses systemd-resolved DBus in local DNS
 	// resolvers; supported by sing-box 1.13+.
 	SingboxPreferGoDNS bool
+	// XrayLegacyOutbounds uses pre-v26.12 nested settings.servers /
+	// settings.vnext outbound arrays for older Xray releases (< v26.1).
+	// Modern Xray (v26.1+ / latest) uses flat settings directly.
+	XrayLegacyOutbounds bool
 	// NoUserMarks: the server may not set socket marks (no CAP_NET_ADMIN,
 	// e.g. LXC/OpenVZ containers), where every marked dial fails with
 	// "operation not permitted". Users then share the default outbounds and
@@ -87,7 +91,7 @@ func RenderWith(kernelType string, inbounds []Inbound, opts RenderOptions) (Rend
 	var out Rendered
 	switch kernelType {
 	case TypeXray:
-		content, err := renderXray(sorted)
+		content, err := renderXray(sorted, opts)
 		if err != nil {
 			return Rendered{}, err
 		}

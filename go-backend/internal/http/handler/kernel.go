@@ -1404,12 +1404,18 @@ func (h *Handler) buildKernelApplyPayloadWith(k *model.NodeKernel, realmOverride
 		proxy = proxyURL
 	}
 	node, _ := h.repo.GetNodeByID(k.NodeID)
+	effectiveVer := strings.TrimSpace(k.Version)
+	if effectiveVer == "" || strings.EqualFold(effectiveVer, "latest") {
+		effectiveVer = strings.TrimSpace(k.InstalledVersion)
+	}
+	caps := kernelCaps(effectiveVer)
 	rendered, err := kernel.RenderWith(k.KernelType, inbounds, kernel.RenderOptions{
-		RuleSetMirror:      proxy,
-		SingboxHTTPClient:  kernelCaps(k.Version).SingboxHTTPClient,
-		SingboxSnell:       kernelCaps(k.Version).SingboxSnell,
-		SingboxPreferGoDNS: kernelCaps(k.Version).SingboxPreferGoDNS,
-		NoUserMarks:        node != nil && nftCannotMark(node.NftError),
+		RuleSetMirror:       proxy,
+		SingboxHTTPClient:   caps.SingboxHTTPClient,
+		SingboxSnell:        caps.SingboxSnell,
+		SingboxPreferGoDNS:  caps.SingboxPreferGoDNS,
+		XrayLegacyOutbounds: caps.XrayLegacyOutbounds,
+		NoUserMarks:         node != nil && nftCannotMark(node.NftError),
 	})
 	if err != nil {
 		return nil, "", err

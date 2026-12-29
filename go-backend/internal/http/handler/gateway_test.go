@@ -458,3 +458,16 @@ func TestDisablingReuse443RestoresPublicListen(t *testing.T) {
 		t.Fatalf("expected self decoy site preserved standalone on :444 after turning off Reuse443, got %+v", decoy)
 	}
 }
+
+func TestKernelCapsXrayOutboundVersionCompat(t *testing.T) {
+	for _, legacy := range []string{"v1.8.24", "1.8.4", "v24.12.31", "v25.10.15", "25.12.1"} {
+		if !kernelCaps(legacy).XrayLegacyOutbounds {
+			t.Errorf("expected Xray %s to use legacy servers/vnext format", legacy)
+		}
+	}
+	for _, modern := range []string{"", "latest", "v26.1.0", "v26.12.22", "27.0.0"} {
+		if kernelCaps(modern).XrayLegacyOutbounds {
+			t.Errorf("expected Xray %q to use modern flat settings format", modern)
+		}
+	}
+}

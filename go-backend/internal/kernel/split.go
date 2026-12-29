@@ -210,7 +210,7 @@ func (m splitMatch) xray() []obj {
 
 // xraySplitRoutes returns the outbounds and rules for an inbound's split
 // rules; they go before its default (chained) exit.
-func xraySplitRoutes(in Inbound) ([]interface{}, []interface{}, error) {
+func xraySplitRoutes(in Inbound, opts RenderOptions) ([]interface{}, []interface{}, error) {
 	var outbounds, rules []interface{}
 	tags := []string{in.Tag()}
 	users := in.countedUsers()
@@ -222,13 +222,13 @@ func xraySplitRoutes(in Inbound) ([]interface{}, []interface{}, error) {
 			ownerTag, userTag = "block", func(int64) string { return "block" }
 		case SplitProxy:
 			ownerTag = splitTag(in, i)
-			ob, err := xrayChainOutbound(*r.Via, ownerTag)
+			ob, err := xrayChainOutboundWith(*r.Via, ownerTag, opts)
 			if err != nil {
 				return nil, nil, fmt.Errorf("入站 %d 第 %d 条分流: %v", in.ID, i+1, err)
 			}
 			outbounds = append(outbounds, ob)
 			for _, id := range users {
-				ob, _ := xrayChainOutbound(*r.Via, splitUserTag(in, i, id))
+				ob, _ := xrayChainOutboundWith(*r.Via, splitUserTag(in, i, id), opts)
 				ob["streamSettings"].(obj)["sockopt"] = obj{"mark": UserMark(id)}
 				outbounds = append(outbounds, ob)
 			}
