@@ -391,6 +391,18 @@ func latencyProbe(points []latencyPoint, checkedAt int64) reachProbe {
 	return p
 }
 
+func allPointsAgentOffline(points []latencyPoint) bool {
+	if len(points) == 0 {
+		return false
+	}
+	for _, pt := range points {
+		if pt.OK || pt.Error != "服务器离线" {
+			return false
+		}
+	}
+	return true
+}
+
 // inboundProbeView is what the inbound list shows: a built inbound takes
 // its node's latency to the reference points, unless the panel found its
 // port down; others keep the panel's reachability check.
@@ -398,6 +410,11 @@ func (h *Handler) inboundProbeView(row *model.NodeInbound) *reachProbe {
 	reach, hasReach := h.reachProbes.get(row.ID)
 	if !isExternalInbound(row) {
 		if node, ok := h.nodeLatency.get(row.NodeID); ok && len(node.Points) > 0 {
+			// If the agent is disconnected so every carrier point failed with
+			// "服务器离线", keep the panel's direct reachability check result.
+			if hasReach && allPointsAgentOffline(node.Points) {
+				return &reach
+			}
 			// The view combines a port check with reference-point samples.
 			// Recovering the port must not move its timestamp backwards to an
 			// older node sample, or clients will keep the newer cached failure.

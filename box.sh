@@ -12,6 +12,9 @@ CYAN='\033[0;36m'
 NC='\033[0m'
 
 INSTALL_DIR="/opt/vpsoso-box"
+SCRIPT_PATH="${INSTALL_DIR}/box.sh"
+SHORTCUT_BIN="/usr/local/bin/vps"
+SCRIPT_URL="https://raw.githubusercontent.com/666shen/vpsoso-box/main/box.sh"
 COMPOSE_FILE="${INSTALL_DIR}/docker-compose.yml"
 BACKEND_PORT="${VPSOSO_BACKEND_PORT:-6365}"
 FRONTEND_PORT="${VPSOSO_FRONTEND_PORT:-6366}"
@@ -20,6 +23,20 @@ if [ "$(id -u)" -ne 0 ]; then
     echo -e "${RED}❌ 请使用 root 用户或 sudo 运行本脚本！${NC}"
     exit 1
 fi
+
+install_shortcut() {
+    mkdir -p "${INSTALL_DIR}"
+    local src="${BASH_SOURCE[0]:-$0}"
+    if [ -f "$src" ] && [ "$(realpath "$src" 2>/dev/null || echo "$src")" != "${SCRIPT_PATH}" ]; then
+        cp -f "$src" "${SCRIPT_PATH}"
+    elif [ ! -f "${SCRIPT_PATH}" ]; then
+        curl -fsSL --max-time 10 "${SCRIPT_URL}" -o "${SCRIPT_PATH}" 2>/dev/null || true
+    fi
+    if [ -f "${SCRIPT_PATH}" ]; then
+        chmod +x "${SCRIPT_PATH}"
+        ln -sf "${SCRIPT_PATH}" "${SHORTCUT_BIN}"
+    fi
+}
 
 banner() {
     clear
@@ -40,6 +57,7 @@ ensure_docker() {
 
 install_panel() {
     ensure_docker
+    install_shortcut
     mkdir -p "${INSTALL_DIR}/data"
 
     local pub_ip
@@ -95,7 +113,8 @@ EOF
     echo -e "${CYAN}访问地址: http://${display_ip}:${FRONTEND_PORT}${NC}"
     echo -e "${CYAN}节点连接地址（已自动填入）: ${display_ip}:${BACKEND_PORT}${NC}"
     echo -e "${YELLOW}默认账号: vpsoso  默认密码: vpsoso（请立即修改）${NC}"
-    echo -e "${CYAN}提示：可在「443 网关」页为本机部署原生 Nginx+Caddy 443 复用网关。${NC}"
+    echo -e "${GREEN}快捷命令: 终端随时输入 vps 即可快速调出 Vpsoso Box 管理面板${NC}"
+    echo -e "${CYAN}提示：可在「服务器 → 配置」页为本机部署原生 Nginx+Caddy 443 复用网关。${NC}"
 }
 
 uninstall_panel() {
@@ -106,11 +125,14 @@ uninstall_panel() {
             read -p "是否同时删除所有数据库和配置数据 (${INSTALL_DIR}/data)? (y/n): " del_data
             if [[ "$del_data" == "y" ]]; then
                 rm -rf "${INSTALL_DIR}"
+                rm -f "${SHORTCUT_BIN}"
             fi
         fi
         echo -e "${GREEN}✅ 已卸载。${NC}"
     fi
 }
+
+install_shortcut
 
 while true; do
     banner

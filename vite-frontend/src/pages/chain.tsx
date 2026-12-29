@@ -1,5 +1,6 @@
 import type {
   InboundApiItem,
+  KernelApiItem,
   KernelCapabilitiesApiData,
   NodeApiItem,
   UnlockProbeItem,
@@ -11,13 +12,14 @@ import { useLocation, useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import {
   ArrowRight,
+  CheckCircle2,
   Copy,
   Download,
   GitBranch,
+  Link2Off,
   Pencil,
   Plus,
   QrCode,
-  Rss,
   Server,
   ShieldCheck,
   Sparkles,
@@ -26,10 +28,14 @@ import {
 } from "lucide-react";
 
 import {
+  createInbound,
+  deleteInbound,
   deleteNodeGroup,
   deleteSubscription,
   getInboundList,
+  getInboundShare,
   getKernelCapabilities,
+  getKernelList,
   getNodeGroups,
   getNodeList,
   getSubscriptions,
@@ -37,6 +43,8 @@ import {
   probeNodeUnlock,
   saveNodeGroup,
   saveSubscription,
+  setInboundTags,
+  updateInboundSplit,
 } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
 import {
@@ -55,7 +63,12 @@ import {
   emptyManualNode,
   manualNodeLink,
 } from "@/pages/inbound/manual-node";
-import { QrImage, copyText, panelOrigin } from "@/pages/inbound/share";
+import {
+  QrImage,
+  ShareModal,
+  copyText,
+  panelOrigin,
+} from "@/pages/inbound/share";
 import { SubClientGrid } from "@/pages/subscription/client-grid";
 import { Segmented } from "@/pages/subscription/controls";
 import { EMPTY_GROUP_OPTIONS } from "@/pages/subscription/node-groups";
@@ -69,7 +82,6 @@ import {
   ModalFooter,
   ModalHeader,
 } from "@/shadcn-bridge/heroui/modal";
-import { Switch } from "@/shadcn-bridge/heroui/switch";
 
 const RULE_PRESET_GROUPS = [
   "ai",
@@ -84,6 +96,9 @@ const RULE_PRESET_GROUPS = [
 ];
 
 type ChainTab = "list" | "create";
+type FrontMode = "server" | "import";
+type LandingMode = "import" | "server";
+type BindMode = "clone" | "bind";
 
 function isChainSubscription(sub: SubscriptionItem): boolean {
   const opt = sub.options;
@@ -98,7 +113,6 @@ function isChainSubscription(sub: SubscriptionItem): boolean {
   );
 }
 
-/** Concise protocol label for badges (e.g. VLESS Reality / Hysteria2 / SS / SOCKS5). */
 function shortProtoLabel(item: InboundApiItem): string {
   const p = (item.protocol || "").toLowerCase();
 
@@ -121,53 +135,11 @@ function shortProtoLabel(item: InboundApiItem): string {
   return item.protocol.toUpperCase();
 }
 
-/** Relay ranking: anti-censorship protocols first, bare HTTP/SOCKS5 last. */
-function relayTier(item: InboundApiItem): {
-  rank: number;
-  tag?: string;
-  tone?: "primary" | "warning";
-} {
-  const p = (item.protocol || "").toLowerCase();
-
-  if (p === "vless" && item.security?.type === "reality") {
-    return { rank: 0, tag: "抗封推荐", tone: "primary" };
-  }
-  if (p === "hysteria2" || p === "trojan" || p === "anytls" || p === "tuic") {
-    return { rank: 1, tag: "抗封推荐", tone: "primary" };
-  }
-  if (p === "vless" || p === "vmess" || p === "shadowsocks") {
-    return { rank: 2 };
-  }
-  if (p === "http" || p === "socks" || p === "socks5") {
-    return { rank: 4, tag: "裸协议不推荐前置", tone: "warning" };
-  }
-
-  return { rank: 3 };
-}
-
-/** Landing ranking: lightweight SS / SOCKS5 / HTTP / ISP exit nodes first. */
-function landingTier(item: InboundApiItem): {
-  rank: number;
-  tag?: string;
-  tone?: "success";
-} {
-  const p = (item.protocol || "").toLowerCase();
-
-  if (p === "shadowsocks" || p === "socks" || p === "socks5") {
-    return { rank: 0, tag: "落地推荐", tone: "success" };
-  }
-  if (p === "http") {
-    return { rank: 1, tag: "落地可用", tone: "success" };
-  }
-
-  return { rank: 2 };
-}
-
 /**
  * Normalizes common residential ISP proxy lines like `ip:port:user:pass` or
  * `ip:port` into standard `socks5://` links so the backend importer parses them.
  */
-function normalizeImportLines(raw: string): string {
+function normalizeImportLines(raw: string, fallbackPrefix = "ISP"): string {
   return raw
     .split(/\r?\n/)
     .map((line) => {
@@ -179,12 +151,12 @@ function normalizeImportLines(raw: string): string {
       if (parts.length === 4 && /^\d+$/.test(parts[1])) {
         const [host, port, user, pass] = parts;
 
-        return `socks5://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:${port}#ISP-${host}`;
+        return `socks5://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:${port}#${fallbackPrefix}-${host}`;
       }
       if (parts.length === 2 && /^\d+$/.test(parts[1])) {
         const [host, port] = parts;
 
-        return `socks5://${host}:${port}#S5-${host}`;
+        return `socks5://${host}:${port}#${fallbackPrefix}-${host}`;
       }
 
       return s;
@@ -192,167 +164,19 @@ function normalizeImportLines(raw: string): string {
     .join("\n");
 }
 
-function QuickImportChainNodeModal({
-  role,
-  ssMethods,
-  onClose,
-  onImported,
-}: {
-  role: "relay" | "landing" | null;
-  ssMethods: string[];
-  onClose: () => void;
-  onImported: (createdIds: number[], targetRole: "relay" | "landing") => void;
-}) {
-  const [mode, setMode] = useState<"paste" | "manual">("paste");
-  const [links, setLinks] = useState("");
-  const [manual, setManual] = useState<ManualNode>(() => emptyManualNode());
-  const [saving, setSaving] = useState(false);
-  const [errors, setErrors] = useState<string[]>([]);
-
-  useEffect(() => {
-    if (!role) return;
-    setMode("paste");
-    setLinks("");
-    setErrors([]);
-    const base = emptyManualNode();
-    const defaultProto: ManualProtocol = role === "relay" ? "vless" : "socks5";
-
-    setManual({
-      ...base,
-      protocol: defaultProto,
-      security: defaultProto === "vless" ? "reality" : "none",
-    });
-  }, [role]);
-
-  if (!role) return null;
-  const isRelay = role === "relay";
-
-  const submit = async () => {
-    let payload = "";
-
-    if (mode === "manual") {
-      const built = manualNodeLink(manual);
-
-      if (built.error || !built.link) {
-        toast.error(built.error || "请完整填写节点信息");
-
-        return;
-      }
-      payload = built.link;
-    } else {
-      payload = normalizeImportLines(links).trim();
-      if (!payload) {
-        toast.error("请粘贴节点分享链接、订阅内容或 ip:port:user:pass");
-
-        return;
-      }
-    }
-
-    setSaving(true);
-    setErrors([]);
-    try {
-      const tags = isRelay ? ["链式前置"] : ["链式落地"];
-      const res = await importInbounds(payload, false, tags);
-
-      if (res.code === 0 && res.data) {
-        const created = res.data.created ?? [];
-        const errs = res.data.errors ?? [];
-
-        if (created.length > 0) {
-          toast.success(
-            `已导入 ${created.length} 个外部节点，并自动加入${isRelay ? "前置线路" : "落地出口"}`,
-          );
-          onImported(created, role);
-          onClose();
-        } else {
-          setErrors(errs.length > 0 ? errs : [res.msg || "没有成功导入节点"]);
-          toast.error(errs[0] || res.msg || "导入失败");
-        }
-      } else {
-        setErrors(res.data?.errors ?? [res.msg || "导入失败"]);
-        toast.error(res.msg || "导入失败");
-      }
-    } finally {
-      setSaving(false);
-    }
+function makeManualDefault(proto: ManualProtocol): ManualNode {
+  return {
+    ...emptyManualNode(),
+    protocol: proto,
+    security: proto === "vless" ? "reality" : "none",
   };
-
-  return (
-    <Modal isOpen scrollBehavior="inside" size="2xl" onOpenChange={onClose}>
-      <ModalContent>
-        <ModalHeader>
-          <div>
-            <h3 className="text-base font-semibold">
-              {isRelay
-                ? "导入外部前置线路节点"
-                : "导入外部落地出口节点（家宽 / S5 / SS）"}
-            </h3>
-            <p className="mt-0.5 text-xs font-normal text-default-500">
-              {isRelay
-                ? "支持导入其他面板或机场的 VLESS+Reality / Hysteria2 / Trojan 等抗封前置节点"
-                : "支持粘贴 socks5://、ss://、vless:// 链接，或直接粘贴 ip:port:user:pass 家宽代理行，也支持手动填写"}
-            </p>
-          </div>
-        </ModalHeader>
-        <ModalBody className="space-y-3">
-          <Segmented
-            options={[
-              ["paste", "粘贴链接 / 代理行"],
-              ["manual", "手动填写"],
-            ]}
-            value={mode}
-            onChange={(v) => setMode(v as "paste" | "manual")}
-          />
-
-          {mode === "paste" ? (
-            <Textarea
-              label={
-                isRelay
-                  ? "节点分享链接或订阅地址（每行一条）"
-                  : "节点分享链接、订阅地址或 ip:port:user:pass（每行一条）"
-              }
-              minRows={5}
-              placeholder={
-                isRelay
-                  ? "vless://...\nhysteria2://...\ntrojan://..."
-                  : "socks5://user:pass@1.2.3.4:1080#美国双ISP家宽\n1.2.3.4:1080:user:pass\nss://..."
-              }
-              value={links}
-              variant="bordered"
-              onChange={(e) => setLinks(e.target.value)}
-            />
-          ) : (
-            <ManualNodeFields
-              ssMethods={ssMethods}
-              value={manual}
-              onChange={setManual}
-            />
-          )}
-
-          {errors.length > 0 && (
-            <div className="space-y-1 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-xs text-danger">
-              {errors.map((e, idx) => (
-                <div key={idx}>{e}</div>
-              ))}
-            </div>
-          )}
-        </ModalBody>
-        <ModalFooter>
-          <Button variant="light" onPress={onClose}>
-            取消
-          </Button>
-          <Button color="primary" isLoading={saving} onPress={submit}>
-            导入并自动勾选
-          </Button>
-        </ModalFooter>
-      </ModalContent>
-    </Modal>
-  );
 }
 
 /**
- * 链式代理 (L7 Client-side Proxy Chaining: Clash dialer-proxy / sing-box detour).
- * Supports mixing self-hosted nodes and externally imported nodes on both ends.
+ * 链式代理：
+ * 1) 主模式（前置选自己的服务器）：服务端直连出站（inbound.outboundId -> 落地节点），
+ *    生成真正独立的 1 个新节点链接，v2rayN / Shadowrocket / Clash / sing-box 全客户端一键直连！
+ * 2) 备选模式（前置为外部导入节点）：客户端级链式订阅（Clash dialer-proxy / sing-box detour）。
  */
 export default function ChainPage() {
   const navigate = useNavigate();
@@ -361,29 +185,50 @@ export default function ChainPage() {
   const [loading, setLoading] = useState(true);
   const [inbounds, setInbounds] = useState<InboundApiItem[]>([]);
   const [nodes, setNodes] = useState<NodeApiItem[]>([]);
+  const [kernels, setKernels] = useState<KernelApiItem[]>([]);
   const [subs, setSubs] = useState<SubscriptionItem[]>([]);
   const [groups, setGroups] = useState<NodeGroupItem[]>([]);
   const [caps, setCaps] = useState<KernelCapabilitiesApiData | null>(null);
   const [listSearch, setListSearch] = useState("");
-  const [deletingId, setDeletingId] = useState<number>(0);
+  const [busyId, setBusyId] = useState<number>(0);
 
-  // Import & share modals
-  const [importRole, setImportRole] = useState<"relay" | "landing" | null>(
-    null,
-  );
+  // Share modals (single node share OR legacy client-chain sub share)
+  const [shareInbound, setShareInbound] = useState<InboundApiItem | null>(null);
   const [shareSub, setShareSub] = useState<SubscriptionItem | null>(null);
   const [showQr, setShowQr] = useState(false);
 
-  // Builder / edit form state
-  const [editingSub, setEditingSub] = useState<SubscriptionItem | null>(null);
-  const [subName, setSubName] = useState("Vpsoso 链式精选");
-  const [relayNames, setRelayNames] = useState<string[]>([]);
-  const [landingNames, setLandingNames] = useState<string[]>([]);
-  const [relaySearch, setRelaySearch] = useState("");
-  const [landingSearch, setLandingSearch] = useState("");
-  const [enableRules, setEnableRules] = useState(true);
-  const [addFlag, setAddFlag] = useState(true);
-  const [hideRelays, setHideRelays] = useState(true);
+  // Builder state — cleanly separated Front vs Landing (no giant mixed lists!)
+  const [editingInboundId, setEditingInboundId] = useState<number>(0);
+  const [chainName, setChainName] = useState("");
+  const [nameTouched, setNameTouched] = useState(false);
+
+  // Left card: Front (Relay / Entry)
+  const [frontMode, setFrontMode] = useState<FrontMode>("server");
+  const [frontServerId, setFrontServerId] = useState<number>(0);
+  const [frontInboundId, setFrontInboundId] = useState<number>(0); // 0 = auto create VLESS+Reality
+  const [frontBindMode, setFrontBindMode] = useState<BindMode>("clone");
+  const [frontImportPick, setFrontImportPick] = useState<number>(0); // 0 = paste/manual new
+  const [frontImportInputMode, setFrontImportInputMode] = useState<
+    "paste" | "manual"
+  >("paste");
+  const [frontImportText, setFrontImportText] = useState("");
+  const [frontManual, setFrontManual] = useState<ManualNode>(() =>
+    makeManualDefault("vless"),
+  );
+
+  // Right card: Landing (Exit / ISP)
+  const [landingMode, setLandingMode] = useState<LandingMode>("import");
+  const [landingServerId, setLandingServerId] = useState<number>(0);
+  const [landingInboundId, setLandingInboundId] = useState<number>(0);
+  const [landingImportPick, setLandingImportPick] = useState<number>(0); // 0 = paste/manual new
+  const [landingImportInputMode, setLandingImportInputMode] = useState<
+    "paste" | "manual"
+  >("paste");
+  const [landingImportText, setLandingImportText] = useState("");
+  const [landingManual, setLandingManual] = useState<ManualNode>(() =>
+    makeManualDefault("socks5"),
+  );
+
   const [saving, setSaving] = useState(false);
 
   // Unlock probe state
@@ -395,29 +240,44 @@ export default function ChainPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [inRes, nodeRes, subRes, grpRes, capRes] = await Promise.all([
+      const [inRes, nodeRes, kRes, subRes, grpRes, capRes] = await Promise.all([
         getInboundList(),
         getNodeList(),
+        getKernelList(),
         getSubscriptions(),
         getNodeGroups(),
         getKernelCapabilities(),
       ]);
 
-      if (inRes.code === 0 && Array.isArray(inRes.data)) {
-        setInbounds(inRes.data);
-      }
-      if (nodeRes.code === 0 && Array.isArray(nodeRes.data)) {
-        setNodes(nodeRes.data.filter((n) => Number(n.isRemote ?? 0) !== 1));
-      }
+      const localNodes =
+        nodeRes.code === 0 && Array.isArray(nodeRes.data)
+          ? nodeRes.data.filter((n) => Number(n.isRemote ?? 0) !== 1)
+          : [];
+      const allInbounds =
+        inRes.code === 0 && Array.isArray(inRes.data) ? inRes.data : [];
+
+      setNodes(localNodes);
+      setInbounds(allInbounds);
+      if (kRes.code === 0 && Array.isArray(kRes.data)) setKernels(kRes.data);
       if (subRes.code === 0 && Array.isArray(subRes.data?.items)) {
         setSubs(subRes.data.items);
       }
       if (grpRes.code === 0 && Array.isArray(grpRes.data?.items)) {
         setGroups(grpRes.data.items);
       }
-      if (capRes.code === 0 && capRes.data) {
-        setCaps(capRes.data);
-      }
+      if (capRes.code === 0 && capRes.data) setCaps(capRes.data);
+
+      // Default front server to first online server that has a kernel
+      setFrontServerId((prev) => {
+        if (prev && localNodes.some((n) => n.id === prev)) return prev;
+
+        return localNodes[0]?.id ?? 0;
+      });
+      setLandingServerId((prev) => {
+        if (prev && localNodes.some((n) => n.id === prev)) return prev;
+
+        return localNodes[1]?.id ?? localNodes[0]?.id ?? 0;
+      });
     } catch {
       toast.error("加载链式代理数据失败");
     } finally {
@@ -429,62 +289,167 @@ export default function ChainPage() {
     void load();
   }, [load]);
 
-  // Support jumping straight into editing a specific chain subscription from /subscription
-  useEffect(() => {
-    const state = location.state as { editId?: number } | null;
+  const inboundById = useMemo(() => {
+    const m = new Map<number, InboundApiItem>();
 
-    if (!state?.editId || subs.length === 0) return;
-    const target = subs.find((s) => s.id === state.editId);
+    for (const i of inbounds) m.set(i.id, i);
 
-    if (target) {
-      startEdit(target);
-      navigate("/chain", { replace: true, state: null });
-    }
-  }, [location.state, subs]);
-
-  const inboundByName = useMemo(() => {
-    const map = new Map<string, InboundApiItem>();
-
-    for (const item of inbounds) {
-      map.set(item.name, item);
-    }
-
-    return map;
+    return m;
   }, [inbounds]);
 
-  const chainSubs = useMemo(() => subs.filter(isChainSubscription), [subs]);
+  // Self-hosted inbounds grouped by server
+  const frontServerInbounds = useMemo(
+    () =>
+      inbounds.filter(
+        (i) =>
+          !i.external &&
+          i.nodeId === frontServerId &&
+          i.kernelType !== "snell" &&
+          i.enabled,
+      ),
+    [inbounds, frontServerId],
+  );
 
-  const filteredChainSubs = useMemo(() => {
+  const landingServerInbounds = useMemo(
+    () =>
+      inbounds.filter(
+        (i) =>
+          !i.external &&
+          i.nodeId === landingServerId &&
+          i.enabled &&
+          // Don't let the user chain a node to itself
+          !(
+            frontMode === "server" &&
+            frontBindMode === "bind" &&
+            frontInboundId > 0 &&
+            i.id === frontInboundId
+          ),
+      ),
+    [inbounds, landingServerId, frontMode, frontBindMode, frontInboundId],
+  );
+
+  // Strictly isolated external imports so importing a front node NEVER appears in landing & vice versa
+  const externalFrontCandidates = useMemo(
+    () =>
+      inbounds.filter(
+        (i) => i.external && !(i.tags ?? []).includes("链式落地"),
+      ),
+    [inbounds],
+  );
+  const externalLandingCandidates = useMemo(
+    () =>
+      inbounds.filter(
+        (i) => i.external && !(i.tags ?? []).includes("链式前置"),
+      ),
+    [inbounds],
+  );
+
+  // Auto-select sensible default inbound when server changes
+  useEffect(() => {
+    if (editingInboundId > 0) return;
+    if (
+      frontInboundId > 0 &&
+      !frontServerInbounds.some((i) => i.id === frontInboundId)
+    ) {
+      setFrontInboundId(frontServerInbounds[0]?.id ?? 0);
+    }
+  }, [frontServerId, frontServerInbounds, frontInboundId, editingInboundId]);
+
+  useEffect(() => {
+    if (
+      landingInboundId > 0 &&
+      !landingServerInbounds.some((i) => i.id === landingInboundId)
+    ) {
+      setLandingInboundId(landingServerInbounds[0]?.id ?? 0);
+    }
+  }, [landingServerId, landingServerInbounds, landingInboundId]);
+
+  // Auto-suggest chain node name until user edits manually
+  useEffect(() => {
+    if (nameTouched || editingInboundId > 0) return;
+    const fNode = nodes.find((n) => n.id === frontServerId);
+    const fIn = inboundById.get(frontInboundId);
+    const fExt = inboundById.get(frontImportPick);
+    const frontLabel =
+      frontMode === "server"
+        ? fNode?.name || fIn?.name || "前置"
+        : fExt?.name || "外部前置";
+
+    const lNode = nodes.find((n) => n.id === landingServerId);
+    const lIn = inboundById.get(landingInboundId);
+    const lExt = inboundById.get(landingImportPick);
+    const landingLabel =
+      landingMode === "server"
+        ? lIn?.name || lNode?.name || "落地"
+        : lExt?.name || "家宽落地";
+
+    setChainName(`${frontLabel}→${landingLabel}`);
+  }, [
+    nameTouched,
+    editingInboundId,
+    frontMode,
+    frontServerId,
+    frontInboundId,
+    frontImportPick,
+    landingMode,
+    landingServerId,
+    landingInboundId,
+    landingImportPick,
+    nodes,
+    inboundById,
+  ]);
+
+  // Primary list: real server-side single-node chains (outboundId > 0)
+  const serverChainNodes = useMemo(
+    () => inbounds.filter((i) => !i.external && i.outboundId > 0),
+    [inbounds],
+  );
+
+  // Secondary list: legacy / external-front client-side chain subscriptions
+  const clientChainSubs = useMemo(
+    () => subs.filter(isChainSubscription),
+    [subs],
+  );
+
+  const filteredServerChains = useMemo(() => {
     const q = listSearch.trim().toLowerCase();
 
-    if (!q) return chainSubs;
+    if (!q) return serverChainNodes;
 
-    return chainSubs.filter(
-      (s) =>
-        s.name.toLowerCase().includes(q) ||
-        (s.options?.chainRelayNames ?? []).some((n) =>
-          n.toLowerCase().includes(q),
-        ) ||
-        (s.options?.chainLandingNames ?? []).some((n) =>
-          n.toLowerCase().includes(q),
-        ),
+    return serverChainNodes.filter((item) => {
+      const target = inboundById.get(item.outboundId);
+
+      return `${item.name} ${item.nodeName} ${target?.name ?? ""} ${item.outboundName ?? ""}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [serverChainNodes, listSearch, inboundById]);
+
+  const filteredClientSubs = useMemo(() => {
+    const q = listSearch.trim().toLowerCase();
+
+    if (!q) return clientChainSubs;
+
+    return clientChainSubs.filter((s) =>
+      `${s.name} ${(s.options?.chainRelayNames ?? []).join(" ")} ${(s.options?.chainLandingNames ?? []).join(" ")}`
+        .toLowerCase()
+        .includes(q),
     );
-  }, [chainSubs, listSearch]);
-
-  const subUrl = (s: SubscriptionItem, format?: string) => {
-    const base = `${panelOrigin()}${s.path}`;
-
-    return format ? `${base}?format=${format}` : base;
-  };
+  }, [clientChainSubs, listSearch]);
 
   const resetBuilder = () => {
-    setEditingSub(null);
-    setSubName("Vpsoso 链式精选");
-    setRelayNames([]);
-    setLandingNames([]);
-    setEnableRules(true);
-    setAddFlag(true);
-    setHideRelays(true);
+    setEditingInboundId(0);
+    setNameTouched(false);
+    setChainName("");
+    setFrontMode("server");
+    setFrontBindMode("clone");
+    setFrontImportPick(0);
+    setFrontImportText("");
+    setFrontManual(makeManualDefault("vless"));
+    setLandingMode("import");
+    setLandingImportPick(0);
+    setLandingImportText("");
+    setLandingManual(makeManualDefault("socks5"));
   };
 
   const startCreate = () => {
@@ -492,31 +457,115 @@ export default function ChainPage() {
     setTab("create");
   };
 
-  const startEdit = (sub: SubscriptionItem) => {
-    setEditingSub(sub);
-    setSubName(sub.name);
-    setRelayNames(sub.options?.chainRelayNames ?? []);
-    setLandingNames(sub.options?.chainLandingNames ?? []);
-    setEnableRules(Boolean(sub.options?.rules));
-    // Read addFlag from the dedicated node group if available
-    const linkedGroup =
-      sub.groupIds?.length === 1
-        ? groups.find((g) => g.id === sub.groupIds[0])
-        : undefined;
+  const startEditNodeChain = (item: InboundApiItem) => {
+    setEditingInboundId(item.id);
+    setNameTouched(true);
+    setChainName(item.name);
+    setFrontMode("server");
+    setFrontServerId(item.nodeId);
+    setFrontInboundId(item.id);
+    setFrontBindMode("bind");
 
-    setAddFlag(linkedGroup ? Boolean(linkedGroup.options?.addFlag) : true);
-    setHideRelays(sub.options?.chainHideRelays !== false);
+    const target = inboundById.get(item.outboundId);
+
+    if (target && !target.external) {
+      setLandingMode("server");
+      setLandingServerId(target.nodeId);
+      setLandingInboundId(target.id);
+    } else if (target && target.external) {
+      setLandingMode("import");
+      setLandingImportPick(target.id);
+    } else {
+      setLandingMode("import");
+      setLandingImportPick(0);
+    }
     setTab("create");
   };
 
-  const handleDelete = async (sub: SubscriptionItem) => {
-    if (!window.confirm(`确定删除链式订阅「${sub.name}」吗？`)) return;
-    setDeletingId(sub.id);
+  // Support deep link from /subscription edit button
+  useEffect(() => {
+    const state = location.state as { editId?: number } | null;
+
+    if (!state?.editId) return;
+    setTab("list");
+    navigate("/chain", { replace: true, state: null });
+  }, [location.state, navigate]);
+
+  const copySingleNodeLink = async (item: InboundApiItem) => {
+    setBusyId(item.id);
+    try {
+      const res = await getInboundShare(item.id);
+
+      if (res.code === 0 && Array.isArray(res.data) && res.data.length > 0) {
+        const direct = res.data.find((e) => e.kind === "direct") ?? res.data[0];
+        const link = direct.uri || direct.surge || direct.conf;
+
+        if (link) {
+          await copyText(
+            link,
+            `已复制单个链式节点链接「${item.name}」，可直接粘贴到 v2rayN / 小火箭 / Clash！`,
+          );
+
+          return;
+        }
+      }
+      toast.error(res.msg || "获取节点链接失败");
+    } finally {
+      setBusyId(0);
+    }
+  };
+
+  const handleUnbindNodeChain = async (item: InboundApiItem) => {
+    if (
+      !window.confirm(
+        `确定解除「${item.name}」的链式出站吗？解除后该节点将恢复直连出网。`,
+      )
+    ) {
+      return;
+    }
+    setBusyId(item.id);
+    try {
+      const res = await updateInboundSplit({
+        id: item.id,
+        outboundId: 0,
+        splitRules: item.splitRules ?? [],
+      });
+
+      if (res.code === 0) {
+        toast.success(`已解除「${item.name}」的链式出站`);
+        await load();
+      } else {
+        toast.error(res.msg || "解除失败");
+      }
+    } finally {
+      setBusyId(0);
+    }
+  };
+
+  const handleDeleteNodeChain = async (item: InboundApiItem) => {
+    if (!window.confirm(`确定彻底删除链式节点「${item.name}」吗？`)) return;
+    setBusyId(item.id);
+    try {
+      const res = await deleteInbound(item.id);
+
+      if (res.code === 0) {
+        toast.success(`已删除链式节点「${item.name}」`);
+        await load();
+      } else {
+        toast.error(res.msg || "删除失败");
+      }
+    } finally {
+      setBusyId(0);
+    }
+  };
+
+  const handleDeleteClientSub = async (sub: SubscriptionItem) => {
+    if (!window.confirm(`确定删除客户端链式订阅「${sub.name}」吗？`)) return;
+    setBusyId(sub.id);
     try {
       const res = await deleteSubscription(sub.id);
 
       if (res.code === 0) {
-        // Clean up dedicated auto-created chain group if no other subscription uses it
         if (sub.groupIds?.length === 1) {
           const g = groups.find((x) => x.id === sub.groupIds[0]);
 
@@ -534,48 +583,366 @@ export default function ChainPage() {
         toast.error(res.msg || "删除失败");
       }
     } finally {
-      setDeletingId(0);
+      setBusyId(0);
     }
   };
 
-  const toggleItem = (
-    name: string,
-    list: string[],
-    setList: (v: string[]) => void,
-    otherList: string[],
-    setOther: (v: string[]) => void,
-  ) => {
-    if (list.includes(name)) {
-      setList(list.filter((x) => x !== name));
+  /** Imports a pasted/manual external node and returns its new inbound ID + name. */
+  const importSingleExternal = async (
+    inputMode: "paste" | "manual",
+    rawText: string,
+    manual: ManualNode,
+    roleTag: "链式前置" | "链式落地",
+    relayOnly: boolean,
+  ): Promise<{ id: number; name: string } | null> => {
+    let payload = "";
+
+    if (inputMode === "manual") {
+      const built = manualNodeLink(manual);
+
+      if (built.error || !built.link) {
+        toast.error(built.error || "请完整填写外部节点信息");
+
+        return null;
+      }
+      payload = built.link;
     } else {
-      setList([...list, name]);
-      if (otherList.includes(name)) {
-        setOther(otherList.filter((x) => x !== name));
+      payload = normalizeImportLines(
+        rawText,
+        roleTag === "链式落地" ? "ISP" : "Relay",
+      ).trim();
+      if (!payload) {
+        toast.error(
+          roleTag === "链式落地"
+            ? "请粘贴落地节点链接（如 socks5://、ss:// 或 ip:port:user:pass）"
+            : "请粘贴前置节点链接（如 vless://、hy2://、trojan://）",
+        );
+
+        return null;
       }
     }
+
+    const impRes = await importInbounds(payload, relayOnly, [roleTag]);
+
+    if (impRes.code !== 0 || !impRes.data?.created?.length) {
+      toast.error(impRes.data?.errors?.[0] || impRes.msg || "导入外部节点失败");
+
+      return null;
+    }
+    const createdId = impRes.data.created[0];
+    const fresh = await getInboundList();
+    const row =
+      fresh.code === 0 && Array.isArray(fresh.data)
+        ? fresh.data.find((i) => i.id === createdId)
+        : undefined;
+
+    return { id: createdId, name: row?.name || `节点#${createdId}` };
   };
 
-  const handleImported = async (
-    createdIds: number[],
-    targetRole: "relay" | "landing",
-  ) => {
-    const inRes = await getInboundList();
+  const handleGenerate = async () => {
+    const finalName = chainName.trim() || "链式节点";
 
-    if (inRes.code === 0 && Array.isArray(inRes.data)) {
-      setInbounds(inRes.data);
-      const addedNames = inRes.data
-        .filter((i) => createdIds.includes(i.id))
-        .map((i) => i.name);
+    setSaving(true);
+    try {
+      // 1. Resolve Landing node ID & name
+      let targetLandingId = 0;
+      let targetLandingName = "";
 
-      if (targetRole === "relay") {
-        setRelayNames((prev) => Array.from(new Set([...prev, ...addedNames])));
-        setLandingNames((prev) => prev.filter((n) => !addedNames.includes(n)));
+      if (landingMode === "server") {
+        if (!landingInboundId) {
+          toast.error("请在右侧选择落地服务器上的目标节点");
+
+          return;
+        }
+        const target = inboundById.get(landingInboundId);
+
+        if (!target) {
+          toast.error("所选落地节点不存在");
+
+          return;
+        }
+        targetLandingId = target.id;
+        targetLandingName = target.name;
       } else {
-        setLandingNames((prev) =>
-          Array.from(new Set([...prev, ...addedNames])),
-        );
-        setRelayNames((prev) => prev.filter((n) => !addedNames.includes(n)));
+        if (landingImportPick > 0) {
+          const existing = inboundById.get(landingImportPick);
+
+          if (!existing) {
+            toast.error("所选外部落地节点不存在");
+
+            return;
+          }
+          targetLandingId = existing.id;
+          targetLandingName = existing.name;
+        } else {
+          const imported = await importSingleExternal(
+            landingImportInputMode,
+            landingImportText,
+            landingManual,
+            "链式落地",
+            true,
+          );
+
+          if (!imported) return;
+          targetLandingId = imported.id;
+          targetLandingName = imported.name;
+        }
       }
+
+      // 2A. Front is MY OWN SERVER -> TRUE Server-Side Single-Node Chain!
+      if (frontMode === "server") {
+        if (!frontServerId) {
+          toast.error("请在左侧选择前置服务器");
+
+          return;
+        }
+
+        // Case 2A-1: Edit existing chain node or bind directly to an existing inbound
+        if (
+          editingInboundId > 0 ||
+          (frontBindMode === "bind" && frontInboundId > 0)
+        ) {
+          const targetFrontId = editingInboundId || frontInboundId;
+
+          if (targetFrontId === targetLandingId) {
+            toast.error("前置节点与落地节点不能是同一个节点");
+
+            return;
+          }
+          const existingFront = inboundById.get(targetFrontId);
+          const res = await updateInboundSplit({
+            id: targetFrontId,
+            outboundId: targetLandingId,
+            splitRules: existingFront?.splitRules ?? [],
+          });
+
+          if (res.code !== 0) {
+            toast.error(res.msg || "绑定链式出站失败");
+
+            return;
+          }
+          toast.success(
+            `链式节点「${existingFront?.name || finalName}」已更新！点击「复制节点链接」即可在 v2rayN 中作为单个节点使用`,
+          );
+          resetBuilder();
+          await load();
+          setTab("list");
+
+          return;
+        }
+
+        // Case 2A-2: Clone/Create a brand-new standalone chained inbound on the front server!
+        const template =
+          frontInboundId > 0 ? inboundById.get(frontInboundId) : undefined;
+        const serverKernels = kernels.filter(
+          (k) =>
+            k.nodeId === frontServerId &&
+            (k.kernelType === "xray" || k.kernelType === "singbox"),
+        );
+        const preferredKernel =
+          template?.kernelType ||
+          serverKernels.find((k) => k.kernelType === "xray")?.kernelType ||
+          serverKernels[0]?.kernelType;
+
+        if (!preferredKernel) {
+          toast.error(
+            "所选前置服务器尚未安装 Xray 或 sing-box 内核，请先到「服务器 → 配置」安装内核",
+          );
+
+          return;
+        }
+
+        // Build fresh standalone inbound config (random free port, fresh credentials, outboundId = targetLandingId)
+        const baseSettings = template
+          ? {
+              ...template.settings,
+              uuid: "",
+              password: "",
+              username: template.settings?.username || "",
+            }
+          : { flow: "xtls-rprx-vision" };
+        const baseTransport = template
+          ? { ...template.transport }
+          : { type: "tcp" };
+        const baseSecurity = template
+          ? {
+              ...template.security,
+              realityPrivateKey: "",
+              realityPublicKey: "",
+              realityShortIds: [],
+            }
+          : {
+              type: "reality",
+              sni: caps?.defaults?.realitySni || "www.microsoft.com",
+              realityDest: `${caps?.defaults?.realitySni || "www.microsoft.com"}:443`,
+              fingerprint: caps?.defaults?.fingerprint || "chrome",
+            };
+
+        const createRes = await createInbound({
+          nodeId: frontServerId,
+          kernelType: preferredKernel,
+          name: finalName,
+          protocol: template?.protocol || "vless",
+          listen: "::",
+          port: 0, // Auto-pick free port on the server so it never clashes with existing nodes
+          settings: baseSettings,
+          transport: baseTransport,
+          security: baseSecurity,
+          extra: "",
+          shareAddressMode: "auto",
+          shareHost: template?.shareHost || "",
+          remark: `链式代理 → ${targetLandingName}`,
+          relayOnly: false,
+          acceptProxyProtocol: false,
+          relayWhitelist: false,
+          whitelistExtra: "",
+          outboundId: targetLandingId,
+          splitRules: [],
+          enabled: true,
+          reuse443: false,
+          realityMode:
+            baseSecurity.type === "reality"
+              ? template?.realityMode || "manual"
+              : "",
+        });
+
+        if (createRes.code !== 0 || !createRes.data?.id) {
+          toast.error(createRes.msg || "生成链式节点失败");
+
+          return;
+        }
+
+        const newId = createRes.data.id;
+
+        // Tag it as 链式代理 for clear management
+        await setInboundTags([newId], ["链式代理"]).catch(() => {});
+
+        const freshRes = await getInboundList();
+        const createdItem =
+          freshRes.code === 0 && Array.isArray(freshRes.data)
+            ? freshRes.data.find((i) => i.id === newId)
+            : undefined;
+
+        toast.success(
+          `✅ 已生成全新链式节点「${finalName}」！可直接复制单条链接导入 v2rayN / 小火箭 / Clash`,
+        );
+        resetBuilder();
+        await load();
+        setTab("list");
+        if (createdItem) {
+          setShareInbound(createdItem);
+        }
+
+        return;
+      }
+
+      // 2B. Front is an EXTERNALLY IMPORTED node -> Client-side chain (Clash/sing-box only)
+      let frontId = 0;
+      let frontName = "";
+
+      if (frontImportPick > 0) {
+        const existing = inboundById.get(frontImportPick);
+
+        if (!existing) {
+          toast.error("所选外部前置节点不存在");
+
+          return;
+        }
+        frontId = existing.id;
+        frontName = existing.name;
+      } else {
+        const imported = await importSingleExternal(
+          frontImportInputMode,
+          frontImportText,
+          frontManual,
+          "链式前置",
+          false,
+        );
+
+        if (!imported) return;
+        frontId = imported.id;
+        frontName = imported.name;
+      }
+
+      if (frontId === targetLandingId) {
+        toast.error("前置节点与落地节点不能是同一个节点");
+
+        return;
+      }
+
+      const grpRes = await saveNodeGroup({
+        name: `链式·${finalName}`,
+        sourceAll: false,
+        inboundIds: [frontId, targetLandingId],
+        sourceIds: [],
+        options: {
+          ...EMPTY_GROUP_OPTIONS,
+          addFlag: true,
+          dedupe: true,
+          sort: "name",
+        },
+      });
+
+      if (grpRes.code !== 0 || !grpRes.data?.id) {
+        toast.error(grpRes.msg || "保存客户端链式分组失败");
+
+        return;
+      }
+
+      const draft: SubscriptionDraft = {
+        name: finalName,
+        kind: "share",
+        remark: `客户端链式（仅 Clash/sing-box）：${frontName} → ${targetLandingName}`,
+        enabled: true,
+        groupIds: [grpRes.data.id],
+        expireTime: 0,
+        trafficLimit: 0,
+        resetDay: 0,
+        options: {
+          lines: "",
+          regions: [],
+          protocols: [],
+          include: "",
+          exclude: "",
+          rename: "",
+          addFlag: false,
+          prefix: "",
+          dedupe: false,
+          sort: "",
+          regionGroups: true,
+          chainLanding: "",
+          chainRelay: "",
+          rules: true,
+          ruleGroups: RULE_PRESET_GROUPS,
+          chainLandingNames: [targetLandingName],
+          chainRelayNames: [frontName],
+          chainNoneNames: [],
+          chainLandingSources: [],
+          chainRelaySources: [],
+          chainLandingOwn: false,
+          chainSourceFilters: {},
+          chainHideRelays: true,
+          chainDropUnused: true,
+          script: "",
+        },
+      };
+
+      const subRes = await saveSubscription(draft);
+
+      if (subRes.code !== 0) {
+        toast.error(subRes.msg || "创建客户端链式订阅失败");
+
+        return;
+      }
+
+      toast.success(
+        "已生成客户端链式配置（请导入 Clash / Mihomo 或 sing-box 使用）",
+      );
+      resetBuilder();
+      await load();
+      setTab("list");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -601,174 +968,22 @@ export default function ChainPage() {
     }
   };
 
-  const handleSave = async () => {
-    const trimmedName = subName.trim();
+  const subUrl = (s: SubscriptionItem, format?: string) => {
+    const base = `${panelOrigin()}${s.path}`;
 
-    if (!trimmedName) {
-      toast.error("请输入链式方案名称");
-
-      return;
-    }
-    if (relayNames.length === 0 || landingNames.length === 0) {
-      toast.error("请至少选择 1 个前置线路节点和 1 个落地出口节点");
-
-      return;
-    }
-
-    // Resolve the exact inbound IDs for the selected relay + landing nodes
-    const pickedNames = new Set([...relayNames, ...landingNames]);
-    const pickedIds = inbounds
-      .filter((i) => pickedNames.has(i.name))
-      .map((i) => i.id);
-
-    if (pickedIds.length === 0) {
-      toast.error("所选节点不存在，请刷新后重试");
-
-      return;
-    }
-
-    setSaving(true);
-    try {
-      // Reuse dedicated group if editing an existing chain sub with its own group;
-      // otherwise create a dedicated NodeGroup so groupIds is valid & addFlag works.
-      let existingDedicatedGroupId: number | undefined;
-
-      if (editingSub && editingSub.groupIds?.length === 1) {
-        const g = groups.find((x) => x.id === editingSub.groupIds[0]);
-
-        if (
-          g &&
-          g.subscriptions.every((ref) => ref.id === editingSub.id) &&
-          !g.sourceAll
-        ) {
-          existingDedicatedGroupId = g.id;
-        }
-      }
-
-      const grpRes = await saveNodeGroup({
-        ...(existingDedicatedGroupId ? { id: existingDedicatedGroupId } : {}),
-        name: `链式·${trimmedName}`,
-        sourceAll: false,
-        inboundIds: pickedIds,
-        sourceIds: [],
-        options: {
-          ...EMPTY_GROUP_OPTIONS,
-          addFlag,
-          dedupe: true,
-          sort: "name",
-        },
-      });
-
-      if (grpRes.code !== 0 || !grpRes.data?.id) {
-        toast.error(grpRes.msg || "保存链式节点组失败");
-
-        return;
-      }
-
-      const baseOpt = editingSub?.options;
-      const draft: SubscriptionDraft = {
-        ...(editingSub ? { id: editingSub.id } : {}),
-        name: trimmedName,
-        kind: editingSub?.kind || "share",
-        remark:
-          editingSub?.remark ||
-          `链式：${relayNames.length} 前置 → ${landingNames.length} 落地`,
-        enabled: editingSub ? editingSub.enabled : true,
-        groupIds: [grpRes.data.id],
-        expireTime: editingSub?.expireTime ?? 0,
-        trafficLimit: editingSub?.trafficLimit ?? 0,
-        resetDay: editingSub?.resetDay ?? 0,
-        options: {
-          lines: "",
-          regions: [],
-          protocols: [],
-          include: "",
-          exclude: "",
-          rename: "",
-          addFlag: false,
-          prefix: "",
-          dedupe: false,
-          sort: "",
-          regionGroups: enableRules,
-          chainLanding: "",
-          chainRelay: "",
-          rules: enableRules,
-          ruleGroups: enableRules ? RULE_PRESET_GROUPS : [],
-          chainLandingNames: landingNames,
-          chainRelayNames: relayNames,
-          chainNoneNames: baseOpt?.chainNoneNames ?? [],
-          chainLandingSources: baseOpt?.chainLandingSources ?? [],
-          chainRelaySources: baseOpt?.chainRelaySources ?? [],
-          chainLandingOwn: false,
-          chainSourceFilters: baseOpt?.chainSourceFilters ?? {},
-          chainHideRelays: hideRelays,
-          chainDropUnused: true,
-          script: "",
-        },
-      };
-
-      const res = await saveSubscription(draft);
-
-      if (res.code === 0) {
-        toast.success(
-          editingSub
-            ? "链式代理配置已更新！"
-            : "链式代理已生成！可直接复制订阅链接导入 Clash/Mihomo、sing-box 或 Surge",
-        );
-        resetBuilder();
-        await load();
-        setTab("list");
-      } else {
-        toast.error(res.msg || "保存链式代理失败");
-      }
-    } finally {
-      setSaving(false);
-    }
+    return format ? `${base}?format=${format}` : base;
   };
 
   if (loading) return <PageLoadingState message="正在加载链式代理..." />;
 
-  const activeInbounds = inbounds.filter((i) => i.enabled);
-  const sortedRelays = [...activeInbounds]
-    .filter((i) =>
-      !relaySearch.trim()
-        ? true
-        : `${i.name} ${i.nodeName} ${i.protocol}`
-            .toLowerCase()
-            .includes(relaySearch.trim().toLowerCase()),
-    )
-    .sort((a, b) => {
-      const diff = relayTier(a).rank - relayTier(b).rank;
-
-      if (diff !== 0) return diff;
-
-      return a.name.localeCompare(b.name);
-    });
-
-  const sortedLandings = [...activeInbounds]
-    .filter((i) =>
-      !landingSearch.trim()
-        ? true
-        : `${i.name} ${i.nodeName} ${i.protocol}`
-            .toLowerCase()
-            .includes(landingSearch.trim().toLowerCase()),
-    )
-    .sort((a, b) => {
-      const diff = landingTier(a).rank - landingTier(b).rank;
-
-      if (diff !== 0) return diff;
-
-      return a.name.localeCompare(b.name);
-    });
+  const totalCount = serverChainNodes.length + clientChainSubs.length;
+  const tabs: Array<{ key: ChainTab; label: string }> = [
+    { key: "list", label: `链式列表 (${totalCount})` },
+    { key: "create", label: editingInboundId ? "修改链式落地" : "新建链式" },
+  ];
 
   const renderOriginBadge = (item?: InboundApiItem) => {
-    if (!item) {
-      return (
-        <span className="rounded bg-default-100 px-1.5 py-0.5 text-[10px] text-default-500">
-          已匹配
-        </span>
-      );
-    }
+    if (!item) return null;
     if (item.external) {
       return (
         <span className="inline-flex items-center gap-0.5 rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning-800 dark:text-warning">
@@ -781,20 +996,15 @@ export default function ChainPage() {
     return (
       <span className="inline-flex items-center gap-0.5 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
         <Server className="h-2.5 w-2.5" />
-        自建 · {item.nodeName || "本面板"}
+        自建 · {item.nodeName}
       </span>
     );
   };
 
-  const tabs: Array<{ key: ChainTab; label: string }> = [
-    { key: "list", label: `链式列表 (${chainSubs.length})` },
-    { key: "create", label: editingSub ? "编辑链式" : "新建链式" },
-  ];
-
   return (
     <AnimatedPage className="space-y-3.5 px-3.5 py-3 lg:px-5 lg:py-3.5">
       <PageHeader
-        description="L7 客户端代理套代理（dialer-proxy / detour）：用抗封优化线路机（VLESS+Reality / Hy2）带家宽双 ISP 落地（SS / SOCKS5），支持自建与外部导入自由组合"
+        description="服务端真·链式代理：在前置优化线路机上生成 1 个独立新节点（单条分享链接），后端内核自动将出站流量经落地家宽出网，v2rayN / Shadowrocket / Clash / sing-box 全客户端直接复制即用"
         extra={
           <div className="flex flex-wrap items-center gap-2">
             <div className="-mb-3 mr-1">
@@ -802,7 +1012,7 @@ export default function ChainPage() {
                 tabs={tabs}
                 value={tab}
                 onChange={(next) => {
-                  if (next === "list") setEditingSub(null);
+                  if (next === "list") setEditingInboundId(0);
                   setTab(next);
                 }}
               />
@@ -816,9 +1026,9 @@ export default function ChainPage() {
       />
 
       {tab === "list" ? (
-        <div className="space-y-3">
+        <div className="space-y-4">
           <PageToolbar
-            placeholder="搜索链式名称、前置线路或落地节点..."
+            placeholder="搜索链式节点名称、前置服务器或落地节点..."
             search={listSearch}
             onSearch={setListSearch}
           >
@@ -828,217 +1038,275 @@ export default function ChainPage() {
               startContent={<Plus className="h-3.5 w-3.5" />}
               onPress={startCreate}
             >
-              新建链式代理
-            </Button>
-            <Button
-              size="sm"
-              startContent={<Rss className="h-3.5 w-3.5" />}
-              variant="bordered"
-              onPress={() => navigate("/subscription")}
-            >
-              订阅分发管理
+              新建链式节点
             </Button>
           </PageToolbar>
 
-          {filteredChainSubs.length === 0 ? (
+          {/* Section 1: TRUE Single-Node Server-Side Chains */}
+          {filteredServerChains.length === 0 &&
+          filteredClientSubs.length === 0 ? (
             <div className="space-y-3">
-              <EmptyHint
-                text={
-                  chainSubs.length === 0
-                    ? "还没有配置链式代理。点击右上角「新建链式代理」，将自建或导入的前置线路与家宽落地一键串联"
-                    : "没有匹配的链式代理方案"
-                }
-              />
-              {chainSubs.length === 0 && (
-                <div className="flex justify-center">
-                  <Button
-                    color="primary"
-                    size="sm"
-                    startContent={<Wand2 className="h-3.5 w-3.5" />}
-                    onPress={startCreate}
-                  >
-                    立即创建第一条链式代理
-                  </Button>
-                </div>
-              )}
+              <EmptyHint text="还没有链式节点。点击「新建链式节点」，选好前置服务器与落地出口，一键生成可在 v2rayN / 小火箭 / Clash 中直接使用的单个新节点！" />
+              <div className="flex justify-center">
+                <Button
+                  color="primary"
+                  size="sm"
+                  startContent={<Wand2 className="h-3.5 w-3.5" />}
+                  onPress={startCreate}
+                >
+                  立即生成第一个链式节点
+                </Button>
+              </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-2.5">
-              {filteredChainSubs.map((sub) => {
-                const relays = sub.options?.chainRelayNames ?? [];
-                const landings = sub.options?.chainLandingNames ?? [];
-
-                return (
-                  <div
-                    key={sub.id}
-                    className="rounded-xl border border-border bg-content1 p-3.5 shadow-[0_1px_2px_rgba(60,42,20,0.04)] transition hover:border-primary/40"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <GitBranch className="h-4 w-4 shrink-0 text-primary" />
-                        <span className="truncate text-sm font-semibold text-foreground">
-                          {sub.name}
-                        </span>
-                        <StatusPill
-                          label={sub.enabled ? "已启用" : "已停用"}
-                          status={sub.enabled ? "ok" : "off"}
-                        />
-                        {sub.options?.rules && (
-                          <Chip color="primary" size="sm" variant="flat">
-                            AI/流媒体分流
-                          </Chip>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <RowActionButton
-                          onPress={() =>
-                            copyText(subUrl(sub), "链式订阅链接已复制")
-                          }
-                        >
-                          <span className="inline-flex items-center gap-1 text-primary">
-                            <Copy className="h-3 w-3" />
-                            复制订阅
-                          </span>
-                        </RowActionButton>
-                        <RowActionButton
-                          onPress={() => {
-                            setShowQr(false);
-                            setShareSub(sub);
-                          }}
-                        >
-                          <span className="inline-flex items-center gap-1">
-                            <QrCode className="h-3 w-3" />
-                            客户端
-                          </span>
-                        </RowActionButton>
-                        <RowActionButton onPress={() => startEdit(sub)}>
-                          <span className="inline-flex items-center gap-1">
-                            <Pencil className="h-3 w-3" />
-                            编辑
-                          </span>
-                        </RowActionButton>
-                        <RowActionButton onPress={() => void handleDelete(sub)}>
-                          <span className="inline-flex items-center gap-1 text-danger">
-                            <Trash2 className="h-3 w-3" />
-                            {deletingId === sub.id ? "删除中..." : "删除"}
-                          </span>
-                        </RowActionButton>
-                      </div>
-                    </div>
-
-                    {/* Visual chain pipeline with Self-hosted vs Imported indicators */}
-                    <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg bg-surface-subtle/60 px-3 py-2 text-xs">
-                      <span className="font-medium text-default-500">
-                        客户端
-                      </span>
-                      <ArrowRight className="h-3.5 w-3.5 text-default-400" />
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {relays.length > 0 ? (
-                          relays.map((r) => {
-                            const info = inboundByName.get(r);
-
-                            return (
-                              <span
-                                key={`rl-${r}`}
-                                className="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-content1 px-2 py-0.5 text-[11px]"
-                              >
-                                <span className="font-medium text-foreground">
-                                  {r}
-                                </span>
-                                {info && (
-                                  <span className="font-mono text-[10px] text-default-400">
-                                    {shortProtoLabel(info)}
-                                  </span>
-                                )}
-                                {renderOriginBadge(info)}
-                              </span>
-                            );
-                          })
-                        ) : (
-                          <Chip size="sm" variant="flat">
-                            规则匹配前置
-                          </Chip>
-                        )}
-                      </div>
-                      <ArrowRight className="h-3.5 w-3.5 text-default-400" />
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {landings.length > 0 ? (
-                          landings.map((l) => {
-                            const info = inboundByName.get(l);
-
-                            return (
-                              <span
-                                key={`ld-${l}`}
-                                className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-content1 px-2 py-0.5 text-[11px]"
-                              >
-                                <span className="font-medium text-foreground">
-                                  {l}
-                                </span>
-                                {info && (
-                                  <span className="font-mono text-[10px] text-default-400">
-                                    {shortProtoLabel(info)}
-                                  </span>
-                                )}
-                                {renderOriginBadge(info)}
-                              </span>
-                            );
-                          })
-                        ) : (
-                          <Chip size="sm" variant="flat">
-                            规则匹配落地
-                          </Chip>
-                        )}
-                      </div>
-                    </div>
+            <>
+              {filteredServerChains.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-xs font-semibold text-foreground">
+                      服务端链式节点（单条链接 · v2rayN / 小火箭 / Clash /
+                      sing-box 通用）
+                    </span>
+                    <span className="text-[11px] text-default-400">
+                      共 {filteredServerChains.length} 个独立节点
+                    </span>
                   </div>
-                );
-              })}
-            </div>
+                  <div className="grid grid-cols-1 gap-2.5">
+                    {filteredServerChains.map((item) => {
+                      const landing = inboundById.get(item.outboundId);
+
+                      return (
+                        <div
+                          key={item.id}
+                          className="rounded-xl border border-border bg-content1 p-3.5 shadow-[0_1px_2px_rgba(60,42,20,0.04)] transition hover:border-primary/40"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                              <GitBranch className="h-4 w-4 shrink-0 text-primary" />
+                              <span className="truncate text-sm font-semibold text-foreground">
+                                {item.name}
+                              </span>
+                              <StatusPill
+                                label={item.enabled ? "运行中" : "已停用"}
+                                status={item.enabled ? "ok" : "off"}
+                              />
+                              <Chip color="success" size="sm" variant="flat">
+                                单节点 · 全客户端通用
+                              </Chip>
+                              <span className="rounded bg-default-100 px-1.5 py-0.5 font-mono text-[10px] text-default-600">
+                                {shortProtoLabel(item)} :
+                                {item.reuse443 ? 443 : item.port}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Button
+                                color="primary"
+                                isLoading={busyId === item.id}
+                                size="sm"
+                                startContent={<Copy className="h-3.5 w-3.5" />}
+                                variant="flat"
+                                onPress={() => void copySingleNodeLink(item)}
+                              >
+                                复制节点链接
+                              </Button>
+                              <RowActionButton
+                                onPress={() => setShareInbound(item)}
+                              >
+                                <span className="inline-flex items-center gap-1">
+                                  <QrCode className="h-3 w-3" />
+                                  二维码
+                                </span>
+                              </RowActionButton>
+                              <RowActionButton
+                                onPress={() => startEditNodeChain(item)}
+                              >
+                                <span className="inline-flex items-center gap-1">
+                                  <Pencil className="h-3 w-3" />
+                                  换落地
+                                </span>
+                              </RowActionButton>
+                              <RowActionButton
+                                onPress={() => void handleUnbindNodeChain(item)}
+                              >
+                                <span className="inline-flex items-center gap-1">
+                                  <Link2Off className="h-3 w-3" />
+                                  解除
+                                </span>
+                              </RowActionButton>
+                              <RowActionButton
+                                onPress={() => void handleDeleteNodeChain(item)}
+                              >
+                                <span className="inline-flex items-center gap-1 text-danger">
+                                  <Trash2 className="h-3 w-3" />
+                                  删除
+                                </span>
+                              </RowActionButton>
+                            </div>
+                          </div>
+
+                          {/* Visual single-node server chain topology */}
+                          <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg bg-surface-subtle/60 px-3 py-2 text-xs">
+                            <span className="font-medium text-default-500">
+                              客户端 (1条链接)
+                            </span>
+                            <ArrowRight className="h-3.5 w-3.5 text-default-400" />
+                            <span className="inline-flex items-center gap-1.5 rounded-md border border-primary/25 bg-content1 px-2 py-0.5 text-[11px]">
+                              <span className="font-medium text-foreground">
+                                前置入口：{item.name}
+                              </span>
+                              {renderOriginBadge(item)}
+                              <span className="font-mono text-[10px] text-default-400">
+                                {shortProtoLabel(item)}
+                              </span>
+                            </span>
+                            <ArrowRight className="h-3.5 w-3.5 text-default-400" />
+                            <span className="inline-flex items-center gap-1.5 rounded-md border border-success/30 bg-content1 px-2 py-0.5 text-[11px]">
+                              <span className="font-medium text-foreground">
+                                落地出口：
+                                {landing?.name ||
+                                  item.outboundName ||
+                                  (item.outboundMissing
+                                    ? "落地已删除"
+                                    : `#${item.outboundId}`)}
+                              </span>
+                              {renderOriginBadge(landing)}
+                              {landing && (
+                                <span className="font-mono text-[10px] text-default-400">
+                                  {shortProtoLabel(landing)}
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Section 2: Client-side chain subscriptions (only when front is external) */}
+              {filteredClientSubs.length > 0 && (
+                <div className="space-y-2.5 pt-2">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-xs font-semibold text-default-600">
+                      客户端链式订阅（外部前置模式 · 仅 Clash / Mihomo /
+                      sing-box 支持，v2rayN 通用链接不支持）
+                    </span>
+                    <span className="text-[11px] text-default-400">
+                      共 {filteredClientSubs.length} 条
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2">
+                    {filteredClientSubs.map((sub) => (
+                      <div
+                        key={sub.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-divider bg-content1/80 px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <span className="font-semibold text-foreground">
+                            {sub.name}
+                          </span>
+                          <Chip color="warning" size="sm" variant="flat">
+                            仅 Clash / sing-box
+                          </Chip>
+                          <span className="text-default-500">
+                            {(sub.options?.chainRelayNames ?? []).join(", ")} →{" "}
+                            {(sub.options?.chainLandingNames ?? []).join(", ")}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <RowActionButton
+                            onPress={() =>
+                              copyText(
+                                subUrl(sub, "clash"),
+                                "已复制 Clash/Mihomo 链式配置链接",
+                              )
+                            }
+                          >
+                            复制 Clash 链接
+                          </RowActionButton>
+                          <RowActionButton
+                            onPress={() => {
+                              setShowQr(false);
+                              setShareSub(sub);
+                            }}
+                          >
+                            更多客户端
+                          </RowActionButton>
+                          <RowActionButton
+                            onPress={() => void handleDeleteClientSub(sub)}
+                          >
+                            <span className="text-danger">删除</span>
+                          </RowActionButton>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       ) : (
         <div className="space-y-3.5">
-          {/* Topology Preview Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-content1 px-4 py-3 text-xs shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
-            <div className="flex flex-wrap items-center gap-2 font-medium">
-              <GitBranch className="h-4 w-4 text-primary" />
-              <span>客户端</span>
-              <ArrowRight className="h-3.5 w-3.5 text-default-400" />
-              <Chip color="primary" size="sm" variant="flat">
-                ① 抗封前置线路 ({relayNames.length})
-              </Chip>
-              <ArrowRight className="h-3.5 w-3.5 text-default-400" />
-              <Chip color="success" size="sm" variant="flat">
-                ② 落地/家宽出口 ({landingNames.length})
-              </Chip>
-              <ArrowRight className="h-3.5 w-3.5 text-default-400" />
-              <span>ChatGPT / Claude / TikTok / 流媒体</span>
+          {/* Mode Banner */}
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs ${
+              frontMode === "server"
+                ? "border-success/35 bg-success/10 text-success-800 dark:text-success"
+                : "border-warning/35 bg-warning/10 text-warning-800 dark:text-warning"
+            }`}
+          >
+            <div className="flex items-center gap-2 font-medium">
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              {frontMode === "server" ? (
+                <span>
+                  服务端链式模式：将在前置服务器上直接生成{" "}
+                  <strong>1 个全新单节点</strong>（单条 vless/hy2 链接），v2rayN
+                  / Shadowrocket / Clash / sing-box 直接粘贴即用，出口 IP = 落地
+                  IP！
+                </span>
+              ) : (
+                <span>
+                  外部前置模式：因外部服务器无法由面板修改出站，将生成客户端链式配置（仅支持
+                  Clash / Mihomo / sing-box，不支持 v2rayN 单链接）。
+                </span>
+              )}
             </div>
             <a
-              className="text-primary hover:underline"
+              className="shrink-0 font-medium underline"
               href="https://isp.vpsoso.com/"
               rel="noopener noreferrer"
               target="_blank"
             >
-              全球住宅家宽落地参考 (isp.vpsoso.com)
+              家宽落地参考 (isp.vpsoso.com)
             </a>
           </div>
 
-          {/* Main 2-column Visual Chain Builder */}
+          {/* Main Card: Name + Two Focused Selectors (NO mixed node dump!) */}
           <div className="space-y-4 rounded-xl border border-border bg-content1 p-4 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div className="min-w-[240px] max-w-md flex-1">
                 <Input
-                  label={editingSub ? "编辑链式方案名称" : "新建链式方案名称"}
-                  placeholder="例如：主力家宽链式 / TikTok 专线"
+                  isDisabled={editingInboundId > 0}
+                  label={
+                    editingInboundId
+                      ? "当前修改的链式节点"
+                      : "生成的链式节点名称"
+                  }
+                  placeholder="例如：66yun→美国双ISP家宽"
                   size="sm"
-                  value={subName}
+                  value={chainName}
                   variant="bordered"
-                  onChange={(e) => setSubName(e.target.value)}
+                  onChange={(e) => {
+                    setNameTouched(true);
+                    setChainName(e.target.value);
+                  }}
                 />
               </div>
               <div className="flex items-center gap-2">
-                {editingSub && (
+                {editingInboundId > 0 && (
                   <Button
                     size="sm"
                     variant="light"
@@ -1047,262 +1315,354 @@ export default function ChainPage() {
                       setTab("list");
                     }}
                   >
-                    取消编辑
+                    取消修改
                   </Button>
                 )}
                 <Button
                   color="primary"
-                  isDisabled={
-                    relayNames.length === 0 || landingNames.length === 0
-                  }
                   isLoading={saving}
                   startContent={<Wand2 className="h-4 w-4" />}
-                  onPress={handleSave}
+                  onPress={handleGenerate}
                 >
-                  {editingSub ? "保存链式修改" : "一键生成链式订阅"}
+                  {editingInboundId > 0
+                    ? "保存并更新落地出站"
+                    : frontMode === "server"
+                      ? "一键生成链式节点"
+                      : "生成客户端链式配置"}
                 </Button>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
-              {/* Column 1: Relay / Line nodes */}
-              <div className="space-y-2.5 rounded-xl border border-divider bg-surface-subtle/30 p-3.5">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {/* LEFT CARD: Front / Entry Relay */}
+              <div className="space-y-3 rounded-xl border border-primary/25 bg-surface-subtle/30 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-primary">
-                      <ShieldCheck className="h-3.5 w-3.5" />
-                      <span>① 前置线路节点（负责抗封过墙）</span>
-                      <Chip color="primary" size="sm" variant="flat">
-                        已选 {relayNames.length}
-                      </Chip>
+                      <ShieldCheck className="h-4 w-4" />
+                      <span>① 前置线路（抗封入口）</span>
                     </div>
                     <p className="mt-0.5 text-[11px] text-default-500">
-                      推荐 VLESS+Reality+Vision / Hysteria2 / Trojan
-                      等强抗封优化线路
+                      推荐用自己的优化线路 VPS（VLESS+Reality+Vision /
+                      Hysteria2）
                     </p>
                   </div>
-                  <Button
-                    color="primary"
-                    size="sm"
-                    startContent={<Download className="h-3.5 w-3.5" />}
-                    variant="flat"
-                    onPress={() => setImportRole("relay")}
-                  >
-                    导入前置
-                  </Button>
                 </div>
 
-                <Input
-                  placeholder="搜索前置节点名称、服务器或协议..."
-                  size="sm"
-                  value={relaySearch}
-                  variant="bordered"
-                  onChange={(e) => setRelaySearch(e.target.value)}
-                />
+                {editingInboundId === 0 && (
+                  <Segmented
+                    options={[
+                      ["server", "选择我的服务器节点（推荐）"],
+                      ["import", "导入外部前置"],
+                    ]}
+                    value={frontMode}
+                    onChange={(v) => setFrontMode(v as FrontMode)}
+                  />
+                )}
 
-                <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
-                  {sortedRelays.map((item) => {
-                    const picked = relayNames.includes(item.name);
-                    const tier = relayTier(item);
+                {frontMode === "server" ? (
+                  <div className="space-y-3">
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium text-foreground"
+                        htmlFor="chain-front-server"
+                      >
+                        1. 选择前置服务器
+                      </label>
+                      <select
+                        className="block h-9 w-full rounded-lg border border-divider bg-content1 px-2.5 text-xs text-foreground"
+                        disabled={editingInboundId > 0}
+                        id="chain-front-server"
+                        value={frontServerId}
+                        onChange={(e) => {
+                          setFrontServerId(Number(e.target.value));
+                          setFrontInboundId(0);
+                        }}
+                      >
+                        {nodes.length === 0 && (
+                          <option value={0}>暂无在线服务器</option>
+                        )}
+                        {nodes.map((n) => (
+                          <option key={n.id} value={n.id}>
+                            {n.name} ({String(n.serverIpV4 || n.serverIp || "")}
+                            ){n.status === 1 ? " · 在线" : " · 离线"}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-                    return (
-                      <button
-                        key={`r-${item.id}`}
-                        className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition ${
-                          picked
-                            ? "border-primary bg-primary/10 shadow-xs"
-                            : "border-divider/70 bg-content1 hover:border-primary/40 hover:bg-default-50"
-                        }`}
-                        type="button"
-                        onClick={() =>
-                          toggleItem(
-                            item.name,
-                            relayNames,
-                            setRelayNames,
-                            landingNames,
-                            setLandingNames,
-                          )
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium text-foreground"
+                        htmlFor="chain-front-inbound"
+                      >
+                        2. 选择该服务器上的入口节点 / 模板
+                      </label>
+                      <select
+                        className="block h-9 w-full rounded-lg border border-divider bg-content1 px-2.5 text-xs text-foreground"
+                        disabled={editingInboundId > 0}
+                        id="chain-front-inbound"
+                        value={frontInboundId}
+                        onChange={(e) =>
+                          setFrontInboundId(Number(e.target.value))
                         }
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={`truncate font-medium ${picked ? "text-primary" : "text-foreground"}`}
-                            >
-                              {item.name}
-                            </span>
-                            {tier.tag && (
-                              <span
-                                className={`rounded px-1.5 py-0.5 text-[10px] ${
-                                  tier.tone === "warning"
-                                    ? "bg-warning/15 text-warning-700 dark:text-warning"
-                                    : "bg-primary/10 text-primary"
-                                }`}
-                              >
-                                {tier.tag}
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                            {renderOriginBadge(item)}
-                            <span className="rounded bg-default-100 px-1.5 py-0.5 font-mono text-[10px] text-default-600">
-                              {shortProtoLabel(item)}
-                            </span>
-                          </div>
-                        </div>
-                        <span
-                          className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                            picked
-                              ? "border-primary bg-primary text-primary-foreground"
-                              : "border-divider text-default-400"
-                          }`}
-                        >
-                          {picked ? "已选" : "选择"}
-                        </span>
-                      </button>
-                    );
-                  })}
-                  {sortedRelays.length === 0 && (
-                    <div className="py-8 text-center text-xs text-default-400">
-                      暂无可用节点，可点击右上角「导入前置」或前往「节点」页搭建
+                        <option value={0}>
+                          ✨ 自动新建专属 VLESS + Reality + Vision 入口节点
+                        </option>
+                        {frontServerInbounds.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.name} — {shortProtoLabel(item)} :
+                            {item.reuse443 ? 443 : item.port}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                  )}
-                </div>
+
+                    {editingInboundId === 0 && frontInboundId > 0 && (
+                      <div className="space-y-1.5 rounded-lg border border-divider bg-content1 p-2.5 text-xs">
+                        <div className="font-medium text-foreground">
+                          生成方式
+                        </div>
+                        <div className="flex flex-col gap-1.5">
+                          <label className="flex cursor-pointer items-center gap-2">
+                            <input
+                              checked={frontBindMode === "clone"}
+                              name="front-bind-mode"
+                              type="radio"
+                              onChange={() => setFrontBindMode("clone")}
+                            />
+                            <span>
+                              <strong>克隆生成全新链式节点</strong>
+                              （推荐：保留原直连节点，单独分配端口）
+                            </span>
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-2">
+                            <input
+                              checked={frontBindMode === "bind"}
+                              name="front-bind-mode"
+                              type="radio"
+                              onChange={() => setFrontBindMode("bind")}
+                            />
+                            <span>
+                              直接将该节点的出站改为落地（不新增端口）
+                            </span>
+                          </label>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {externalFrontCandidates.length > 0 && (
+                      <div className="space-y-1">
+                        <label
+                          className="text-xs font-medium text-foreground"
+                          htmlFor="chain-front-ext"
+                        >
+                          选择已有外部前置，或导入新节点
+                        </label>
+                        <select
+                          className="block h-9 w-full rounded-lg border border-divider bg-content1 px-2.5 text-xs text-foreground"
+                          id="chain-front-ext"
+                          value={frontImportPick}
+                          onChange={(e) =>
+                            setFrontImportPick(Number(e.target.value))
+                          }
+                        >
+                          <option value={0}>+ 导入新的外部前置节点</option>
+                          {externalFrontCandidates.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.name} ({shortProtoLabel(item)})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    {frontImportPick === 0 && (
+                      <>
+                        <Segmented
+                          options={[
+                            ["paste", "粘贴链接"],
+                            ["manual", "手动填写"],
+                          ]}
+                          value={frontImportInputMode}
+                          onChange={(v) =>
+                            setFrontImportInputMode(v as "paste" | "manual")
+                          }
+                        />
+                        {frontImportInputMode === "paste" ? (
+                          <Textarea
+                            minRows={4}
+                            placeholder="粘贴前置节点链接：vless://... / hysteria2://... / trojan://..."
+                            value={frontImportText}
+                            variant="bordered"
+                            onChange={(e) => setFrontImportText(e.target.value)}
+                          />
+                        ) : (
+                          <ManualNodeFields
+                            ssMethods={caps?.ssMethods ?? []}
+                            value={frontManual}
+                            onChange={setFrontManual}
+                          />
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
 
-              {/* Column 2: Landing / Residential ISP nodes */}
-              <div className="space-y-2.5 rounded-xl border border-divider bg-surface-subtle/30 p-3.5">
+              {/* RIGHT CARD: Landing / ISP Exit */}
+              <div className="space-y-3 rounded-xl border border-success/30 bg-surface-subtle/30 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-success-700 dark:text-success">
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>② 落地出口节点（负责纯净 IP / 解锁）</span>
-                      <Chip color="success" size="sm" variant="flat">
-                        已选 {landingNames.length}
-                      </Chip>
+                      <Sparkles className="h-4 w-4" />
+                      <span>② 落地出口（家宽 / 双 ISP / 解锁机）</span>
                     </div>
                     <p className="mt-0.5 text-[11px] text-default-500">
-                      推荐轻量 Shadowsocks / SOCKS5（如购买的双 ISP 家宽代理）
+                      推荐轻量 Shadowsocks / SOCKS5（如购买的住宅家宽代理）
                     </p>
                   </div>
-                  <Button
-                    color="success"
-                    size="sm"
-                    startContent={<Download className="h-3.5 w-3.5" />}
-                    variant="flat"
-                    onPress={() => setImportRole("landing")}
-                  >
-                    导入落地 (SS/S5)
-                  </Button>
                 </div>
 
-                <Input
-                  placeholder="搜索落地节点名称、服务器或协议..."
-                  size="sm"
-                  value={landingSearch}
-                  variant="bordered"
-                  onChange={(e) => setLandingSearch(e.target.value)}
+                <Segmented
+                  options={[
+                    ["import", "导入外部落地 (SS / S5)"],
+                    ["server", "选择我的服务器节点"],
+                  ]}
+                  value={landingMode}
+                  onChange={(v) => setLandingMode(v as LandingMode)}
                 />
 
-                <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
-                  {sortedLandings.map((item) => {
-                    const picked = landingNames.includes(item.name);
-                    const tier = landingTier(item);
+                {landingMode === "import" ? (
+                  <div className="space-y-2.5">
+                    {externalLandingCandidates.length > 0 && (
+                      <div className="space-y-1">
+                        <label
+                          className="text-xs font-medium text-foreground"
+                          htmlFor="chain-landing-ext"
+                        >
+                          选择已有外部落地，或导入新落地
+                        </label>
+                        <select
+                          className="block h-9 w-full rounded-lg border border-divider bg-content1 px-2.5 text-xs text-foreground"
+                          id="chain-landing-ext"
+                          value={landingImportPick}
+                          onChange={(e) =>
+                            setLandingImportPick(Number(e.target.value))
+                          }
+                        >
+                          <option value={0}>
+                            + 导入新的外部落地节点（SS / SOCKS5 / 链接）
+                          </option>
+                          {externalLandingCandidates.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.name} ({shortProtoLabel(item)} ·{" "}
+                              {item.listen}:{item.port})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
 
-                    return (
-                      <button
-                        key={`l-${item.id}`}
-                        className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition ${
-                          picked
-                            ? "border-success bg-success/10 shadow-xs"
-                            : "border-divider/70 bg-content1 hover:border-success/40 hover:bg-default-50"
-                        }`}
-                        type="button"
-                        onClick={() =>
-                          toggleItem(
-                            item.name,
-                            landingNames,
-                            setLandingNames,
-                            relayNames,
-                            setRelayNames,
-                          )
+                    {landingImportPick === 0 && (
+                      <>
+                        <Segmented
+                          options={[
+                            ["paste", "粘贴链接 / ip:port:user:pass"],
+                            ["manual", "手动填写 (SOCKS5 / SS)"],
+                          ]}
+                          value={landingImportInputMode}
+                          onChange={(v) =>
+                            setLandingImportInputMode(v as "paste" | "manual")
+                          }
+                        />
+                        {landingImportInputMode === "paste" ? (
+                          <Textarea
+                            minRows={4}
+                            placeholder={
+                              "支持直接粘贴住宅家宽代理：\nsocks5://user:pass@1.2.3.4:1080#美国双ISP\n或 1.2.3.4:1080:user:pass\n或 ss://... / vless://..."
+                            }
+                            value={landingImportText}
+                            variant="bordered"
+                            onChange={(e) =>
+                              setLandingImportText(e.target.value)
+                            }
+                          />
+                        ) : (
+                          <ManualNodeFields
+                            ssMethods={caps?.ssMethods ?? []}
+                            value={landingManual}
+                            onChange={setLandingManual}
+                          />
+                        )}
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium text-foreground"
+                        htmlFor="chain-landing-server"
+                      >
+                        1. 选择落地服务器
+                      </label>
+                      <select
+                        className="block h-9 w-full rounded-lg border border-divider bg-content1 px-2.5 text-xs text-foreground"
+                        id="chain-landing-server"
+                        value={landingServerId}
+                        onChange={(e) => {
+                          setLandingServerId(Number(e.target.value));
+                          setLandingInboundId(0);
+                        }}
+                      >
+                        {nodes.length === 0 && (
+                          <option value={0}>暂无服务器</option>
+                        )}
+                        {nodes.map((n) => (
+                          <option key={n.id} value={n.id}>
+                            {n.name} ({String(n.serverIpV4 || n.serverIp || "")}
+                            ){n.status === 1 ? " · 在线" : " · 离线"}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        className="text-xs font-medium text-foreground"
+                        htmlFor="chain-landing-inbound"
+                      >
+                        2. 选择该服务器上的落地节点
+                      </label>
+                      <select
+                        className="block h-9 w-full rounded-lg border border-divider bg-content1 px-2.5 text-xs text-foreground"
+                        id="chain-landing-inbound"
+                        value={landingInboundId}
+                        onChange={(e) =>
+                          setLandingInboundId(Number(e.target.value))
                         }
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={`truncate font-medium ${picked ? "text-success-700 dark:text-success" : "text-foreground"}`}
-                            >
-                              {item.name}
-                            </span>
-                            {tier.tag && (
-                              <span className="rounded bg-success/15 px-1.5 py-0.5 text-[10px] text-success-700 dark:text-success">
-                                {tier.tag}
-                              </span>
-                            )}
-                            {(item.tags ?? []).slice(0, 2).map((t) => (
-                              <span
-                                key={t}
-                                className="rounded bg-default-100 px-1.5 py-0.5 text-[10px] text-default-600"
-                              >
-                                {t}
-                              </span>
-                            ))}
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                            {renderOriginBadge(item)}
-                            <span className="rounded bg-default-100 px-1.5 py-0.5 font-mono text-[10px] text-default-600">
-                              {shortProtoLabel(item)}
-                            </span>
-                          </div>
-                        </div>
-                        <span
-                          className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                            picked
-                              ? "border-success bg-success text-success-foreground"
-                              : "border-divider text-default-400"
-                          }`}
-                        >
-                          {picked ? "已选" : "选择"}
-                        </span>
-                      </button>
-                    );
-                  })}
-                  {sortedLandings.length === 0 && (
-                    <div className="py-8 text-center text-xs text-default-400">
-                      暂无可用落地节点，点击右上角「导入落地
-                      (SS/S5)」即可导入家宽代理
+                        {landingServerInbounds.length === 0 && (
+                          <option value={0}>
+                            该服务器暂无可选落地节点（请先在「节点」页搭建 SS /
+                            SOCKS5）
+                          </option>
+                        )}
+                        {landingServerInbounds.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.name} — {shortProtoLabel(item)} :
+                            {item.reuse443 ? 443 : item.port}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
-            </div>
-
-            {/* Rule & Client Options */}
-            <div className="flex flex-wrap items-center gap-6 border-t border-divider pt-3">
-              <Switch
-                isSelected={enableRules}
-                size="sm"
-                onValueChange={setEnableRules}
-              >
-                <span className="text-xs text-foreground">
-                  自动套用 AI / 流媒体 / 广告拦截分流规则集
-                </span>
-              </Switch>
-              <Switch isSelected={addFlag} size="sm" onValueChange={setAddFlag}>
-                <span className="text-xs text-foreground">
-                  自动添加地区国旗
-                </span>
-              </Switch>
-              <Switch
-                isSelected={hideRelays}
-                size="sm"
-                onValueChange={setHideRelays}
-              >
-                <span className="text-xs text-foreground">
-                  仅在「中转节点」组显示前置线路
-                </span>
-              </Switch>
             </div>
           </div>
 
@@ -1312,12 +1672,11 @@ export default function ChainPage() {
               <div className="flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-warning" />
                 <span className="text-sm font-semibold text-foreground">
-                  AI 与流媒体解锁一键体检（自动为自建节点打标）
+                  AI 与流媒体解锁一键体检（自动为自建服务器节点打标）
                 </span>
               </div>
               <span className="text-xs text-default-400">
-                实时由目标服务器 Agent 发起探测：OpenAI / Claude / Gemini /
-                Netflix / TikTok / YouTube
+                OpenAI / Claude / Gemini / Netflix / TikTok / YouTube
               </span>
             </div>
 
@@ -1377,15 +1736,10 @@ export default function ChainPage() {
         </div>
       )}
 
-      {/* Quick Import Modal for Relay / Landing external nodes */}
-      <QuickImportChainNodeModal
-        role={importRole}
-        ssMethods={caps?.ssMethods ?? []}
-        onClose={() => setImportRole(null)}
-        onImported={(ids, r) => void handleImported(ids, r)}
-      />
+      {/* Single-Node Share & QR Modal for Server-Side Chained Nodes */}
+      <ShareModal item={shareInbound} onClose={() => setShareInbound(null)} />
 
-      {/* Quick Client Import & QR Modal right inside Chain List */}
+      {/* Client-Side Chain Subscription Modal (Clash / sing-box only) */}
       <Modal
         isOpen={Boolean(shareSub)}
         scrollBehavior="inside"
@@ -1399,11 +1753,11 @@ export default function ChainPage() {
                 <ModalHeader>
                   <div>
                     <h3 className="text-base font-semibold">
-                      {shareSub.name} — 获取链式订阅
+                      {shareSub.name} — 客户端链式订阅
                     </h3>
-                    <p className="mt-0.5 text-xs font-normal text-default-500">
-                      支持 Mihomo / Clash Verge（dialer-proxy）、sing-box
-                      （detour）、Surge、Shadowrocket 自动识别
+                    <p className="mt-0.5 text-xs font-normal text-warning-700 dark:text-warning">
+                      注意：外部前置模式仅支持 Clash/Mihomo（dialer-proxy）与
+                      sing-box（detour），不支持 v2rayN 通用链接
                     </p>
                   </div>
                 </ModalHeader>
@@ -1415,10 +1769,13 @@ export default function ChainPage() {
                       size="sm"
                       startContent={<Copy className="h-3.5 w-3.5" />}
                       onPress={() =>
-                        copyText(subUrl(shareSub), "链式订阅链接已复制")
+                        copyText(
+                          subUrl(shareSub, "clash"),
+                          "Clash/Mihomo 链式链接已复制",
+                        )
                       }
                     >
-                      复制订阅链接（自动识别客户端）
+                      复制 Clash / Mihomo 链式配置
                     </Button>
                     <Button
                       isIconOnly
@@ -1432,7 +1789,7 @@ export default function ChainPage() {
                   </div>
                   {showQr && (
                     <div className="flex justify-center rounded-lg border border-divider bg-white p-3">
-                      <QrImage text={subUrl(shareSub)} />
+                      <QrImage text={subUrl(shareSub, "clash")} />
                     </div>
                   )}
                   <SubClientGrid

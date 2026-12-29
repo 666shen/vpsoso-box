@@ -49,7 +49,11 @@ func (h *Handler) chainEndpoint(target *model.NodeInbound, fromNodeID int64) (ke
 		return e, nil
 	}
 	if isLoopbackListen(target.Listen) {
-		return e, fmt.Errorf("出站节点「%s」只监听本机，其他服务器连不上", target.Name)
+		if target.Reuse443 == 1 {
+			e.Port = 443
+		} else {
+			return e, fmt.Errorf("出站节点「%s」只监听本机，其他服务器连不上", target.Name)
+		}
 	}
 	node, _ := h.repo.GetNodeByID(target.NodeID)
 	e.Host = inboundShareAddress(target, node)
