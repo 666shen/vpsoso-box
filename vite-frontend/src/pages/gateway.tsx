@@ -312,17 +312,19 @@ export default function GatewayPage() {
     setCaddyfileText("");
   }, [nodeId]);
 
-  useEffect(() => {
-    if (nodeId > 0) {
-      void loadGateway(nodeId, false, subTab !== "gateway");
-    }
-  }, [nodeId, subTab, loadGateway]);
-
   const currentNode = useMemo(
     () => nodes.find((n) => n.id === nodeId) ?? null,
     [nodes, nodeId],
   );
   const st = statusData?.agent;
+
+  useEffect(() => {
+    if (nodeId <= 0) return;
+    // On non-gateway tabs, only silently probe online nodes so switching to an
+    // offline server never blocks waiting for WS RPC timeout.
+    if (subTab !== "gateway" && currentNode && currentNode.status !== 1) return;
+    void loadGateway(nodeId, false, subTab !== "gateway");
+  }, [nodeId, subTab, currentNode, loadGateway]);
 
   const handleInstall = async () => {
     if (!nodeId) return;
@@ -1286,6 +1288,7 @@ export default function GatewayPage() {
 
       {/* Config & Logs Modal */}
       <Modal
+        isDismissable
         isOpen={logsModalOpen}
         scrollBehavior="inside"
         size="4xl"

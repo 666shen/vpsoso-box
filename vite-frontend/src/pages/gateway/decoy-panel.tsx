@@ -86,6 +86,8 @@ export function DecoySitesPanel({ onChanged }: Props) {
   const [uploadName, setUploadName] = useState("");
   const [uploadDesc, setUploadDesc] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [updatingTarget, setUpdatingTarget] =
+    useState<DecoyTemplateApiItem | null>(null);
   const [showPrompts, setShowPrompts] = useState(false);
   const [preview, setPreview] = useState<DecoyPreviewResponse | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -136,17 +138,21 @@ export function DecoySitesPanel({ onChanged }: Props) {
         selectedFile,
         uploadName.trim(),
         uploadDesc.trim(),
+        updatingTarget?.id,
       );
 
       if (res.code === 0) {
         toast.success(
           res.msg && res.msg !== "上传成功"
             ? res.msg
-            : "伪装站模板已上传！可在任意服务器的「443 网关」或「新建 Reality 节点」直接选用",
+            : updatingTarget
+              ? "伪装站模板已更新"
+              : "伪装站模板已上传！可在任意服务器的「443 网关」或「新建 Reality 节点」直接选用",
         );
         setSelectedFile(null);
         setUploadName("");
         setUploadDesc("");
+        setUpdatingTarget(null);
         if (fileInputRef.current) fileInputRef.current.value = "";
         await load();
         onChanged?.();
@@ -156,6 +162,28 @@ export function DecoySitesPanel({ onChanged }: Props) {
     } finally {
       setUploading(false);
     }
+  };
+
+  const startUpdateTemplate = (tpl: DecoyTemplateApiItem) => {
+    setUpdatingTarget(tpl);
+    setUploadName(tpl.name);
+    setUploadDesc(tpl.description || "");
+    setSelectedFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+      fileInputRef.current.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    }
+  };
+
+  const cancelUpdateTemplate = () => {
+    setUpdatingTarget(null);
+    setUploadName("");
+    setUploadDesc("");
+    setSelectedFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   const openPreview = async (tpl: DecoyTemplateApiItem) => {
@@ -280,11 +308,28 @@ export function DecoySitesPanel({ onChanged }: Props) {
           </div>
         )}
 
-        {/* 上传表单 */}
+        {/* 上传 / 覆盖更新表单 */}
+        {updatingTarget && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/35 bg-primary/8 px-3 py-2 text-xs">
+            <span className="text-foreground">
+              正在覆盖更新模板：
+              <strong className="font-semibold text-primary">
+                {updatingTarget.name}
+              </strong>
+              （重新选择 .html / .zip 上传后，将自动后台同步至所有引用该模板的
+              443 网关）
+            </span>
+            <Button size="sm" variant="light" onPress={cancelUpdateTemplate}>
+              取消更新
+            </Button>
+          </div>
+        )}
         <div className="grid grid-cols-1 items-end gap-2.5 rounded-lg border border-dashed border-divider bg-surface-subtle/40 p-3 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1.2fr)_auto]">
           <div className="space-y-1">
             <span className="text-[11px] font-medium text-default-600">
-              选择文件（.html 或 .zip，≤ 5MB）
+              {updatingTarget
+                ? "选择新文件覆盖（.html 或 .zip，≤ 5MB）"
+                : "选择文件（.html 或 .zip，≤ 5MB）"}
             </span>
             <input
               ref={fileInputRef}
@@ -318,7 +363,7 @@ export function DecoySitesPanel({ onChanged }: Props) {
             startContent={<Upload className="h-3.5 w-3.5" />}
             onPress={() => void handleUpload()}
           >
-            上传模板
+            {updatingTarget ? "保存并覆盖更新" : "上传模板"}
           </Button>
         </div>
       </div>
@@ -386,12 +431,20 @@ export function DecoySitesPanel({ onChanged }: Props) {
                     </span>
                   </RowActionButton>
                   {!tpl.builtin && (
-                    <RowActionButton onPress={() => setDeleting(tpl)}>
-                      <span className="inline-flex items-center gap-1 text-danger">
-                        <Trash2 className="h-3 w-3" />
-                        删除
-                      </span>
-                    </RowActionButton>
+                    <>
+                      <RowActionButton onPress={() => startUpdateTemplate(tpl)}>
+                        <span className="inline-flex items-center gap-1 text-primary">
+                          <Upload className="h-3 w-3" />
+                          覆盖更新
+                        </span>
+                      </RowActionButton>
+                      <RowActionButton onPress={() => setDeleting(tpl)}>
+                        <span className="inline-flex items-center gap-1 text-danger">
+                          <Trash2 className="h-3 w-3" />
+                          删除
+                        </span>
+                      </RowActionButton>
+                    </>
                   )}
                 </div>
               </div>
@@ -402,6 +455,7 @@ export function DecoySitesPanel({ onChanged }: Props) {
 
       {/* 预览弹窗 */}
       <Modal
+        isDismissable
         isOpen={Boolean(preview)}
         size="5xl"
         onOpenChange={(open) => !open && setPreview(null)}

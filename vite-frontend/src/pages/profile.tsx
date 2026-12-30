@@ -9,7 +9,6 @@ import {
   KeyRound,
   LogOut,
   Settings,
-  Share2,
   SlidersHorizontal,
   type LucideIcon,
 } from "lucide-react";
@@ -241,7 +240,7 @@ export default function ProfilePage() {
     {
       key: "/gateway",
       label: "服务器配置",
-      description: "内核管理、443 复用网关与 TCP 调优",
+      description: "内核管理、443 网关、伪装站点与 TCP 调优",
       icon: SlidersHorizontal,
       onPress: go("/gateway"),
     },
@@ -251,13 +250,6 @@ export default function ProfilePage() {
       description: "入站→路由规则→出站链式编排",
       icon: GitBranch,
       onPress: go("/chain"),
-    },
-    {
-      key: "/panel-sharing",
-      label: "面板共享",
-      description: "与其他面板联邦共享",
-      icon: Share2,
-      onPress: go("/panel-sharing"),
     },
     {
       key: "/config",

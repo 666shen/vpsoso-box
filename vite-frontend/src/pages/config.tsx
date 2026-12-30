@@ -285,7 +285,7 @@ const BACKUP_TYPE_OPTIONS = [
   { value: "tunnels", label: "隧道" },
   { value: "forwards", label: "规则" },
   { value: "configs", label: "系统配置" },
-  { value: "inbounds", label: "内核与入站" },
+  { value: "inbounds", label: "内核、入站、443 网关与伪装站" },
 ] as const;
 
 const BACKUP_TYPE_VALUES = BACKUP_TYPE_OPTIONS.map((option) => option.value);

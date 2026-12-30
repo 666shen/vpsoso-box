@@ -8,11 +8,13 @@ import type {
 
 import { useCallback, useEffect, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowUpRight, ChevronRight, RefreshCw } from "lucide-react";
+import { ArrowUpRight, BookOpen, ChevronRight, RefreshCw } from "lucide-react";
 
 import brandLogoImg from "@/assets/logo.png";
 import vpsosoSiteImg from "@/assets/vpsoso-site.png";
+import { siteConfig } from "@/config/site";
 import { StatusPill } from "@/components/page-kit";
+import { hasVersionUpdate } from "@/utils/version-update";
 import { useVisiblePolling } from "@/hooks/use-visible-polling";
 import {
   getInboundList,
@@ -39,6 +41,13 @@ function daysLeft(ms: number): string {
   return d <= 0 ? "已到期" : `剩 ${d} 天`;
 }
 
+function shortAgentVersion(raw?: unknown): string {
+  const s = String(raw ?? "").trim();
+  const m = s.match(/v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/i);
+
+  return m ? m[1] : s.split(/\s+/)[0] || "";
+}
+
 /** One problem; problems of the same kind are shown as one group. */
 interface Issue {
   kind: IssueKind;
@@ -47,6 +56,7 @@ interface Issue {
   name: string;
   /** Extra detail on the chip's tooltip. */
   detail: string;
+  nodeId?: number;
 }
 
 type IssueKind =
@@ -54,14 +64,21 @@ type IssueKind =
   | "expired"
   | "expiring"
   | "kernel"
+  | "gateway"
   | "inbound"
   | "probe"
+  | "agent_outdated"
   | "subflow"
   | "subexpire";
 
 const KINDS: Record<
   IssueKind,
-  { label: (n: number) => string; hint: string; path: string }
+  {
+    label: (n: number) => string;
+    hint: string;
+    path: string;
+    tab?: "kernels" | "gateway";
+  }
 > = {
   offline: {
     label: (n) => `${n} 个服务器离线`,
@@ -80,8 +97,15 @@ const KINDS: Record<
   },
   kernel: {
     label: (n) => `${n} 个内核出错`,
-    hint: "在服务器 → 内核里查看日志",
-    path: "/node",
+    hint: "在「服务器配置 → 内核管理」查看日志",
+    path: "/gateway",
+    tab: "kernels",
+  },
+  gateway: {
+    label: (n) => `${n} 个节点等待安装 443 网关`,
+    hint: "已开启 443 复用，前往「服务器配置 → 443 网关」一键安装即可生效",
+    path: "/gateway",
+    tab: "gateway",
   },
   inbound: {
     label: (n) => `${n} 个节点未运行`,
@@ -92,6 +116,11 @@ const KINDS: Record<
     label: (n) => `${n} 个节点连不上`,
     hint: "从面板服务器检测",
     path: "/inbound",
+  },
+  agent_outdated: {
+    label: (n) => `${n} 台服务器 Agent 有新版可升级`,
+    hint: "在「服务器列表」一键升级 Agent，以获得最新 443 网关与伪装站功能",
+    path: "/node",
   },
   subflow: {
     label: (n) => `${n} 个分享订阅流量快用完`,
@@ -290,16 +319,26 @@ export function AdminOverview() {
   if (loading) return <PageLoadingState message="正在加载..." />;
 
   const now = Date.now();
+  const panelVer = shortAgentVersion(siteConfig.version);
   const online = nodes.filter((n) => n.status === 1).length;
+  // Only count actual server inbounds; exclude imported external chain outbounds (NodeID=0)
+  const realInbounds = inbounds.filter((i) => !i.external);
+  const gatewayNotReady = (i: InboundApiItem) =>
+    i.enabled &&
+    Boolean(i.reuse443) &&
+    i.gatewayReady === false &&
+    !["hysteria2", "tuic", "wireguard"].includes(i.protocol);
   const kernelDown = (i: InboundApiItem) =>
-    i.enabled && !i.external && i.kernelStatus !== "running";
-  // A stopped kernel is reported as such, not as a failed probe.
+    i.enabled && i.kernelStatus !== "running";
+  // A stopped kernel or missing 443 gateway is reported directly, not as a generic failed probe.
   const probeDown = (i: InboundApiItem) =>
     i.enabled &&
     !kernelDown(i) &&
+    !gatewayNotReady(i) &&
     Boolean(i.probe && !i.probe.skipped && !i.probe.ok);
-  const badInbound = (i: InboundApiItem) => kernelDown(i) || probeDown(i);
-  const enabledInbounds = inbounds.filter((i) => i.enabled);
+  const badInbound = (i: InboundApiItem) =>
+    kernelDown(i) || gatewayNotReady(i) || probeDown(i);
+  const enabledInbounds = realInbounds.filter((i) => i.enabled);
   const runningInbounds = enabledInbounds.filter((i) => !badInbound(i));
   const relaysUp = relays.filter(
     (r) => r.forwardExists && r.forwardStatus === 1,
@@ -316,7 +355,20 @@ export function AdminOverview() {
         level: "danger",
         name: n.name,
         detail: "agent 没有连接面板",
+        nodeId: n.id,
       });
+    } else if (panelVer) {
+      const nv = shortAgentVersion(n.version);
+
+      if (nv && hasVersionUpdate(nv, panelVer)) {
+        issues.push({
+          kind: "agent_outdated",
+          level: "warning",
+          name: `${n.name} (v${nv})`,
+          detail: `当前 Agent v${nv}，建议升级至 v${panelVer}`,
+          nodeId: n.id,
+        });
+      }
     }
     if (
       n.expiryTime &&
@@ -330,6 +382,7 @@ export function AdminOverview() {
         level: expired ? "danger" : "warning",
         name: n.name,
         detail: daysLeft(n.expiryTime),
+        nodeId: n.id,
       });
     }
   }
@@ -340,10 +393,11 @@ export function AdminOverview() {
         level: "danger",
         name: `${k.nodeName} · ${k.kernelType}`,
         detail: k.lastError || "查看内核日志",
+        nodeId: k.nodeId,
       });
     }
   }
-  for (const i of inbounds) {
+  for (const i of realInbounds) {
     // Kernel errors are listed per kernel above.
     if (kernelDown(i) && i.kernelStatus !== "error") {
       issues.push({
@@ -351,6 +405,16 @@ export function AdminOverview() {
         level: "warning",
         name: i.name,
         detail: `${i.nodeName} · ${i.kernelStatus}`,
+        nodeId: i.nodeId,
+      });
+    }
+    if (gatewayNotReady(i)) {
+      issues.push({
+        kind: "gateway",
+        level: "warning",
+        name: i.name,
+        detail: `${i.nodeName} 尚未安装 443 网关`,
+        nodeId: i.nodeId,
       });
     }
     if (probeDown(i)) {
@@ -359,6 +423,7 @@ export function AdminOverview() {
         level: "warning",
         name: i.name,
         detail: i.probe?.error || "连不上",
+        nodeId: i.nodeId,
       });
     }
   }
@@ -395,10 +460,10 @@ export function AdminOverview() {
     .filter((g) => g.items.length > 0)
     .sort((a, b) => (a.level === b.level ? 0 : a.level === "danger" ? -1 : 1));
 
-  const up = inbounds.reduce((t, i) => t + i.uploadBytes, 0);
-  const down = inbounds.reduce((t, i) => t + i.downloadBytes, 0);
-  const top = [...inbounds]
-    .filter((i) => !i.external && i.uploadBytes + i.downloadBytes > 0)
+  const up = realInbounds.reduce((t, i) => t + i.uploadBytes, 0);
+  const down = realInbounds.reduce((t, i) => t + i.downloadBytes, 0);
+  const top = [...realInbounds]
+    .filter((i) => i.uploadBytes + i.downloadBytes > 0)
     .sort(
       (a, b) =>
         b.uploadBytes + b.downloadBytes - (a.uploadBytes + a.downloadBytes),
@@ -440,47 +505,18 @@ export function AdminOverview() {
 
   return (
     <AnimatedPage className="space-y-3 px-3.5 py-3 lg:px-5 lg:py-3.5">
-      {/* 单行紧凑顶栏：标题 + 实时汇总指标 + 刷新 */}
+      {/* 单行紧凑顶栏：标题 + 累计流量 + 刷新 */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 pb-2.5">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="page-title text-[17px] font-semibold tracking-tight text-foreground">
             概览
           </h1>
-          <div className="hidden flex-wrap items-center gap-x-3 gap-y-1 text-xs text-default-600 sm:flex">
-            <span>
-              服务器:{" "}
-              <strong className="font-mono text-foreground">
-                {nodes.length}
-              </strong>
-            </span>
-            <span className="text-success-700 dark:text-success-400">
-              ● 在线: <strong className="font-mono">{online}</strong>
-            </span>
-            {nodes.length - online > 0 && (
-              <span className="text-danger">
-                ● 离线:{" "}
-                <strong className="font-mono">{nodes.length - online}</strong>
-              </span>
-            )}
-            <span>
-              节点:{" "}
-              <strong className="font-mono text-foreground">
-                {runningInbounds.length}/{enabledInbounds.length}
-              </strong>
-            </span>
-            <span>
-              中转:{" "}
-              <strong className="font-mono text-foreground">
-                {relaysUp.length}
-              </strong>
-            </span>
-            <span>
-              累计流量:{" "}
-              <strong className="font-mono text-foreground">
-                {formatTraffic(up + down)}
-              </strong>
-            </span>
-          </div>
+          <span className="hidden text-xs text-default-500 sm:inline">
+            累计流量{" "}
+            <strong className="font-mono text-foreground">
+              {formatTraffic(up + down)}
+            </strong>
+          </span>
         </div>
         <div className="flex items-center gap-2">
           <span className="hidden text-[11px] text-default-400 md:inline">
@@ -534,7 +570,7 @@ export function AdminOverview() {
         <Metric
           foot={
             enabledInbounds.length === 0
-              ? inbounds.length === 0
+              ? realInbounds.length === 0
                 ? "还没有节点"
                 : "全部停用"
               : runningInbounds.length === enabledInbounds.length
@@ -542,8 +578,8 @@ export function AdminOverview() {
                 : `${enabledInbounds.length - runningInbounds.length} 个异常`
           }
           footRight={
-            inbounds.length > enabledInbounds.length
-              ? `${inbounds.length - enabledInbounds.length} 个停用`
+            realInbounds.length > enabledInbounds.length
+              ? `${realInbounds.length - enabledInbounds.length} 个停用`
               : undefined
           }
           footTone={
@@ -617,6 +653,12 @@ export function AdminOverview() {
             {shownNodes.map((n) => {
               const up = n.status === 1;
               const ip = String(n.serverIpV4 || n.serverIp || "");
+              const shortVer = shortAgentVersion(n.version);
+              const outdated =
+                up &&
+                Boolean(
+                  shortVer && panelVer && hasVersionUpdate(shortVer, panelVer),
+                );
 
               return (
                 <button
@@ -626,6 +668,11 @@ export function AdminOverview() {
                       ? "border-border bg-content1 hover:bg-surface-subtle"
                       : "border-danger/30 bg-danger-50/45 hover:bg-danger-50/70 dark:bg-danger-900/10"
                   }`}
+                  title={
+                    n.version
+                      ? `Agent ${n.version}${outdated ? `（可升级至 v${panelVer}）` : ""}`
+                      : undefined
+                  }
                   type="button"
                   onClick={() => navigate("/node")}
                 >
@@ -639,9 +686,16 @@ export function AdminOverview() {
                     />
                   </div>
                   <div className="flex items-center justify-between gap-2 text-[11px] text-default-500">
-                    <span className="truncate font-mono">{ip || "—"}</span>
-                    <span className="shrink-0 font-mono text-default-400">
-                      {String(n.version || "—")}
+                    <span className="min-w-0 truncate font-mono">
+                      {ip || "—"}
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1 font-mono text-default-400">
+                      <span>{shortVer ? `v${shortVer}` : "—"}</span>
+                      {outdated && (
+                        <span className="rounded bg-warning/20 px-1 py-0.25 font-sans text-[10px] font-medium text-warning-800 dark:text-warning">
+                          有新版
+                        </span>
+                      )}
                     </span>
                   </div>
                 </button>
@@ -689,7 +743,16 @@ export function AdminOverview() {
                       }`}
                       title={hint}
                       type="button"
-                      onClick={() => navigate(meta.path)}
+                      onClick={() =>
+                        meta.tab
+                          ? navigate(meta.path, {
+                              state: {
+                                tab: meta.tab,
+                                nodeId: g.items[0]?.nodeId,
+                              },
+                            })
+                          : navigate(meta.path)
+                      }
                     >
                       <StatusPill
                         label={danger ? "异常" : "警告"}
@@ -794,10 +857,18 @@ export function AdminOverview() {
 }
 
 function VpsosoEcosystemCard() {
-  const links = [
+  const links: Array<{
+    title: string;
+    desc: string;
+    host: string;
+    href: string;
+    icon?: string;
+    iconClass?: string;
+    isDoc?: boolean;
+  }> = [
     {
       title: "VPS实时监控网",
-      desc: "搬瓦工 / DMIT / 9929 / CMIN2 秒级补货",
+      desc: "搬瓦工 / DMIT / 9929 补货监控",
       host: "vpsoso.com",
       href: "https://vpsoso.com/",
       icon: vpsosoSiteImg,
@@ -805,7 +876,7 @@ function VpsosoEcosystemCard() {
     },
     {
       title: "全球住宅家宽监控网",
-      desc: "原生住宅双 ISP 落地 · TikTok / AI 解锁",
+      desc: "双 ISP 原生落地 · AI / TK 解锁",
       host: "isp.vpsoso.com",
       href: "https://isp.vpsoso.com/",
       icon: vpsosoSiteImg,
@@ -821,15 +892,14 @@ function VpsosoEcosystemCard() {
     },
     {
       title: "Vpsoso Box文档",
-      desc: "一键部署 · 443 网关 · 中转与链式教程",
+      desc: "一键部署 · 443 网关 · 链式教程",
       host: "vpsoso.com/box",
       href: "https://vpsoso.com/box",
-      icon: brandLogoImg,
-      iconClass: "h-7 w-7 rounded-md object-cover",
+      isDoc: true,
     },
     {
       title: "TG 补货频道",
-      desc: "特价传家宝 / 热门机房秒级补货通知",
+      desc: "特价传家宝 · 热门机房秒级通知",
       host: "@vps_soso",
       href: "https://telegram.me/vps_soso",
       icon: brandLogoImg,
@@ -861,11 +931,15 @@ function VpsosoEcosystemCard() {
             target="_blank"
           >
             <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border/80 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:bg-default-100">
-              <img
-                alt={item.title}
-                className={item.iconClass}
-                src={item.icon}
-              />
+              {item.isDoc ? (
+                <BookOpen className="h-5 w-5 text-primary" />
+              ) : (
+                <img
+                  alt={item.title}
+                  className={item.iconClass}
+                  src={item.icon}
+                />
+              )}
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-1">

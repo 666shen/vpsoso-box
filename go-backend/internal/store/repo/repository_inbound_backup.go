@@ -106,6 +106,39 @@ func (r *Repository) exportInbounds() (*model.InboundsBackup, error) {
 			ResetDay: sub.ResetDay, TrafficResetTime: sub.TrafficResetTime, TrafficSince: sub.TrafficSince, UserID: sub.UserID,
 		})
 	}
+	var gateways []model.NodeGateway
+	if err := r.db.Order("node_id ASC").Find(&gateways).Error; err != nil {
+		return nil, err
+	}
+	for _, gw := range gateways {
+		out.Gateways = append(out.Gateways, model.NodeGatewayBackup{
+			NodeID:        gw.NodeID,
+			ACMEEmail:     gw.ACMEEmail,
+			HTTPPort:      gw.HTTPPort,
+			HTTPSPort:     gw.HTTPSPort,
+			BlackholePort: gw.BlackholePort,
+			Status:        gw.Status,
+		})
+	}
+	var gwRoutes []model.GatewayRoute
+	if err := r.db.Order("id ASC").Find(&gwRoutes).Error; err != nil {
+		return nil, err
+	}
+	for _, rt := range gwRoutes {
+		out.GatewayRoutes = append(out.GatewayRoutes, model.GatewayRouteBackup{
+			ID:            rt.ID,
+			NodeID:        rt.NodeID,
+			InboundID:     rt.InboundID,
+			Domain:        rt.Domain,
+			Mode:          rt.Mode,
+			BackendPort:   rt.BackendPort,
+			UseCFHeaders:  rt.UseCFHeaders,
+			DecoyTemplate: rt.DecoyTemplate,
+			Remark:        rt.Remark,
+			Enabled:       rt.Enabled,
+			CreatedTime:   rt.CreatedTime,
+		})
+	}
 	return out, nil
 }
 
@@ -292,6 +325,79 @@ func importInbounds(tx *gorm.DB, b *model.InboundsBackup, now int64) (int, error
 			item.ID = existing.ID
 		}
 		if err := tx.Save(&item).Error; err != nil {
+			return 0, err
+		}
+	}
+	for _, gw := range b.Gateways {
+		if gw.NodeID <= 0 {
+			continue
+		}
+		httpPort := gw.HTTPPort
+		if httpPort <= 0 {
+			httpPort = 81
+		}
+		httpsPort := gw.HTTPSPort
+		if httpsPort <= 0 {
+			httpsPort = 444
+		}
+		blackholePort := gw.BlackholePort
+		if blackholePort <= 0 {
+			blackholePort = 59999
+		}
+		status := gw.Status
+		if status == "" {
+			status = "uninstalled"
+		}
+		item := model.NodeGateway{
+			NodeID:        gw.NodeID,
+			ACMEEmail:     gw.ACMEEmail,
+			HTTPPort:      httpPort,
+			HTTPSPort:     httpsPort,
+			BlackholePort: blackholePort,
+			Status:        status,
+			UpdatedTime:   now,
+		}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "node_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{"acme_email", "http_port", "https_port", "blackhole_port", "status", "updated_time"}),
+		}).Create(&item).Error; err != nil {
+			return 0, err
+		}
+	}
+	for _, rt := range b.GatewayRoutes {
+		if rt.NodeID <= 0 || rt.Domain == "" {
+			continue
+		}
+		decoy := rt.DecoyTemplate
+		if decoy == "" {
+			decoy = "ai_hub"
+		}
+		item := model.GatewayRoute{
+			ID:            rt.ID,
+			NodeID:        rt.NodeID,
+			InboundID:     rt.InboundID,
+			Domain:        rt.Domain,
+			Mode:          rt.Mode,
+			BackendPort:   rt.BackendPort,
+			UseCFHeaders:  rt.UseCFHeaders,
+			DecoyTemplate: decoy,
+			Remark:        rt.Remark,
+			Enabled:       rt.Enabled,
+			CreatedTime:   rt.CreatedTime,
+			UpdatedTime:   now,
+		}
+		// Keep unique (node_id, domain) cleanly on import.
+		if err := tx.Where("node_id = ? AND domain = ? AND id <> ?", rt.NodeID, rt.Domain, rt.ID).
+			Delete(&model.GatewayRoute{}).Error; err != nil {
+			return 0, err
+		}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "id"}},
+			DoUpdates: clause.AssignmentColumns([]string{
+				"node_id", "inbound_id", "domain", "mode", "backend_port",
+				"use_cf_headers", "decoy_template", "remark", "enabled", "updated_time",
+			}),
+		}).Create(&item).Error; err != nil {
 			return 0, err
 		}
 	}

@@ -896,7 +896,157 @@ func TestGatewayDecoyUploadPreviewDeleteAndSecurity(t *testing.T) {
 	if delInUse := postJSONHandler(t, h.gatewayDecoyDelete, map[string]interface{}{"id": htmlID}); delInUse["code"].(float64) == 0 {
 		t.Fatalf("expected deleting in-use decoy template to be refused, got %v", delInUse)
 	}
+
+	// 7. Overwrite-update an in-use decoy template succeeds asynchronously without blocking
+	updRes := postMultipartDecoy(t, h.gatewayDecoyUpload,
+		map[string]string{"id": htmlID, "name": "CDN 测速站 v2", "description": "已更新"},
+		"index.html", []byte("<!doctype html><html><body><h1>Fast CDN v2</h1></body></html>"),
+	)
+	if code, _ := updRes["code"].(float64); code != 0 {
+		t.Fatalf("overwrite-update of in-use decoy failed: %v", updRes)
+	}
+	prevUpd := postJSONHandler(t, h.gatewayDecoyPreview, map[string]interface{}{"id": htmlID})
+	if html := prevUpd["data"].(map[string]interface{})["html"].(string); !strings.Contains(html, "Fast CDN v2") {
+		t.Fatalf("expected updated preview content, got %q", html)
+	}
+
 	if delUnused := postJSONHandler(t, h.gatewayDecoyDelete, map[string]interface{}{"id": zipID}); delUnused["code"].(float64) != 0 {
 		t.Fatalf("expected deleting unused decoy template to succeed, got %v", delUnused)
+	}
+}
+
+func TestGatewayAndDecoyTemplatesBackupRoundTrip(t *testing.T) {
+	srcH, srcR := setupLatencyHandler(t, "")
+	srcH.SetDecoyTemplatesDir(t.TempDir())
+	now := time.Now().UnixMilli()
+
+	node := model.Node{Name: "gw-bak-node", Secret: "sec-bak", ServerIP: "198.51.100.77", Status: 1}
+	if err := srcR.DB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	gw := &model.NodeGateway{
+		NodeID:        node.ID,
+		ACMEEmail:     "ops@vpsoso.com",
+		HTTPPort:      81,
+		HTTPSPort:     444,
+		BlackholePort: 59999,
+		Status:        "running",
+		UpdatedTime:   now,
+	}
+	if err := srcR.DB().Create(gw).Error; err != nil {
+		t.Fatal(err)
+	}
+	upRes := postMultipartDecoy(t, srcH.gatewayDecoyUpload,
+		map[string]string{"name": "备份测试伪装站"},
+		"index.html", []byte("<!doctype html><html><body><h1>Backup Decoy OK</h1></body></html>"),
+	)
+	tplID := upRes["data"].(map[string]interface{})["id"].(string)
+
+	rt := &model.GatewayRoute{
+		NodeID:        node.ID,
+		Domain:        "bak.vpsoso.com",
+		Mode:          model.GatewayModeRealitySelf,
+		BackendPort:   444,
+		DecoyTemplate: tplID,
+		Remark:        "backup-test",
+		Enabled:       1,
+		CreatedTime:   now,
+		UpdatedTime:   now,
+	}
+	if err := srcR.SaveGatewayRoute(rt); err != nil {
+		t.Fatal(err)
+	}
+
+	backup, err := srcR.ExportAll()
+	if err != nil {
+		t.Fatalf("ExportAll failed: %v", err)
+	}
+	backup.DecoyTemplates = srcH.exportDecoyTemplatesBackup()
+
+	// Restore into a completely fresh handler + SQLite DB + empty decoy dir
+	dstH, dstR := setupLatencyHandler(t, "")
+	dstH.SetDecoyTemplatesDir(t.TempDir())
+	if _, err := dstR.Import(backup, []string{"nodes", "inbounds"}); err != nil {
+		t.Fatalf("Import failed: %v", err)
+	}
+	dstH.restoreDecoyTemplatesBackup(backup.DecoyTemplates)
+
+	gotGW, err := dstR.GetNodeGateway(node.ID)
+	if err != nil || gotGW == nil || gotGW.ACMEEmail != "ops@vpsoso.com" || gotGW.Status != "running" {
+		t.Fatalf("expected restored NodeGateway, got %+v err=%v", gotGW, err)
+	}
+	gotRT, err := dstR.GetGatewayRouteByNodeDomain(node.ID, "bak.vpsoso.com")
+	if err != nil || gotRT == nil || gotRT.DecoyTemplate != tplID {
+		t.Fatalf("expected restored GatewayRoute with decoy %s, got %+v err=%v", tplID, gotRT, err)
+	}
+	prevRes := postJSONHandler(t, dstH.gatewayDecoyPreview, map[string]interface{}{"id": tplID})
+	if code, _ := prevRes["code"].(float64); code != 0 {
+		t.Fatalf("expected restored decoy template previewable, got %v", prevRes)
+	}
+	if html := prevRes["data"].(map[string]interface{})["html"].(string); !strings.Contains(html, "Backup Decoy OK") {
+		t.Fatalf("expected restored decoy HTML, got %q", html)
+	}
+}
+
+func TestInboundCreateRejectsGatewayReservedPorts(t *testing.T) {
+	h, r := setupLatencyHandler(t, "")
+	now := time.Now().UnixMilli()
+	node := model.Node{Name: "port-guard-node", Secret: "sec-pg", ServerIP: "198.51.100.55", Status: 1}
+	if err := r.DB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	nk := model.NodeKernel{
+		NodeID: node.ID, KernelType: kernel.TypeXray, Version: "26.7.28",
+		Status: "running", Enabled: 1, CreatedTime: now, UpdatedTime: now,
+	}
+	if err := r.DB().Create(&nk).Error; err != nil {
+		t.Fatal(err)
+	}
+	sb := model.NodeKernel{
+		NodeID: node.ID, KernelType: kernel.TypeSingbox, Version: "latest",
+		Status: "running", Enabled: 1, CreatedTime: now, UpdatedTime: now,
+	}
+	if err := r.DB().Create(&sb).Error; err != nil {
+		t.Fatal(err)
+	}
+	gw := model.NodeGateway{
+		NodeID: node.ID, HTTPPort: 81, HTTPSPort: 444, BlackholePort: 59999,
+		Status: "running", UpdatedTime: now,
+	}
+	if err := r.DB().Create(&gw).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// TCP Shadowsocks on 80, 443, 81, 444, 59999 must all be rejected
+	for _, port := range []int{80, 443, 81, 444, 59999} {
+		res := postJSONHandler(t, h.inboundCreate, map[string]interface{}{
+			"nodeId":     node.ID,
+			"kernelType": kernel.TypeXray,
+			"name":       "ss-conflict",
+			"protocol":   kernel.ProtocolShadowsocks,
+			"port":       port,
+			"settings":   map[string]interface{}{"method": "2022-blake3-aes-128-gcm"},
+			"transport":  map[string]interface{}{"type": kernel.TransportTCP},
+			"security":   map[string]interface{}{"type": kernel.SecurityNone},
+			"enabled":    true,
+		})
+		if code, _ := res["code"].(float64); code == 0 {
+			t.Fatalf("expected SS inbound on gateway reserved port %d to be rejected, got %v", port, res)
+		}
+	}
+
+	// UDP Hysteria2 on 443 MUST still succeed alongside Nginx TCP:443
+	hy2Res := postJSONHandler(t, h.inboundCreate, map[string]interface{}{
+		"nodeId":     node.ID,
+		"kernelType": kernel.TypeSingbox,
+		"name":       "hy2-udp443",
+		"protocol":   kernel.ProtocolHysteria2,
+		"port":       443,
+		"transport":  map[string]interface{}{"type": kernel.TransportQUIC},
+		"security":   map[string]interface{}{"type": kernel.SecurityTLS, "sni": "hy2.vpsoso.com"},
+		"enabled":    true,
+	})
+	if code, _ := hy2Res["code"].(float64); code != 0 {
+		t.Fatalf("expected UDP Hysteria2 on 443 to coexist with 443 Gateway, got %v", hy2Res)
 	}
 }

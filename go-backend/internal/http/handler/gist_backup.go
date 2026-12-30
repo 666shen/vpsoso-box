@@ -273,6 +273,7 @@ func (h *Handler) gistBackupContent(password string) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("导出备份失败：%v", err)
 	}
+	backup.DecoyTemplates = h.exportDecoyTemplatesBackup()
 	exportedAt := backup.ExportedAt
 	backup.ExportedAt = 0
 	stable, err := json.Marshal(backup)
@@ -595,11 +596,15 @@ func (h *Handler) gistBackupRestore(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("恢复前自动备份失败: %v", err)))
 		return
 	}
+	if autoBackup != nil {
+		autoBackup.DecoyTemplates = h.exportDecoyTemplatesBackup()
+	}
 	result, err := h.repo.Import(&backup, gistBackupTypes)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("恢复失败: %v", err)))
 		return
 	}
+	h.restoreDecoyTemplatesBackup(backup.DecoyTemplates)
 	h.reconcileAllKernelsAfterImport(result, &backup)
 	result.AutoBackup = autoBackup
 	response.WriteJSON(w, response.OK(result))

@@ -65,8 +65,10 @@ function preloadPages() {
     const pages = [
       loadDashboard,
       loadNodeHub,
+      loadGateway,
       loadInbound,
       loadRelay,
+      loadChain,
       loadSubscription,
       loadConfig,
     ];

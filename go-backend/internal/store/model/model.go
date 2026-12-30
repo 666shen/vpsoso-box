@@ -553,6 +553,42 @@ type BackupData struct {
 	// Inbounds carries node kernels, their inbounds (imported nodes too),
 	// relay links and traffic counter baselines; restored as one unit.
 	Inbounds *InboundsBackup `json:"inbounds,omitempty"`
+	// DecoyTemplates carries user-uploaded custom 443 Gateway decoy site ZIPs.
+	DecoyTemplates []DecoyTemplateBackup `json:"decoyTemplates,omitempty"`
+}
+
+type DecoyTemplateBackup struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Description   string `json:"description"`
+	ArchiveBase64 string `json:"archiveBase64"`
+	SizeBytes     int64  `json:"sizeBytes"`
+	FileCount     int    `json:"fileCount"`
+	CreatedTime   int64  `json:"createdTime"`
+	UpdatedTime   int64  `json:"updatedTime"`
+}
+
+type NodeGatewayBackup struct {
+	NodeID        int64  `json:"nodeId"`
+	ACMEEmail     string `json:"acmeEmail"`
+	HTTPPort      int    `json:"httpPort"`
+	HTTPSPort     int    `json:"httpsPort"`
+	BlackholePort int    `json:"blackholePort"`
+	Status        string `json:"status"`
+}
+
+type GatewayRouteBackup struct {
+	ID            int64  `json:"id"`
+	NodeID        int64  `json:"nodeId"`
+	InboundID     int64  `json:"inboundId"`
+	Domain        string `json:"domain"`
+	Mode          string `json:"mode"`
+	BackendPort   int    `json:"backendPort"`
+	UseCFHeaders  int    `json:"useCfHeaders"`
+	DecoyTemplate string `json:"decoyTemplate"`
+	Remark        string `json:"remark"`
+	Enabled       int    `json:"enabled"`
+	CreatedTime   int64  `json:"createdTime"`
 }
 
 type InboundsBackup struct {
@@ -564,6 +600,8 @@ type InboundsBackup struct {
 	Sources       []RemoteSourceBackup   `json:"sources,omitempty"`
 	Templates     []TemplateBackup       `json:"templates,omitempty"`
 	NodeGroups    []NodeGroupBackup      `json:"nodeGroups,omitempty"`
+	Gateways      []NodeGatewayBackup    `json:"gateways,omitempty"`
+	GatewayRoutes []GatewayRouteBackup   `json:"gatewayRoutes,omitempty"`
 	// Users are shared users from 3.0.10 backups; imported as share
 	// subscriptions.
 	Users []SubUserBackup `json:"users,omitempty"`

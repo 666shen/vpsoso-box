@@ -140,7 +140,9 @@ export function InboundFormModal({
     [],
   );
   const [gwState, setGwState] = useState<GatewayInstallState>("unknown");
+  const [gwHttpPort, setGwHttpPort] = useState(81);
   const [gwHttpsPort, setGwHttpsPort] = useState(444);
+  const [gwBlackholePort, setGwBlackholePort] = useState(59999);
   const [gwInstalling, setGwInstalling] = useState(false);
   // Only genuinely advanced/rare fields live inside the folded section.
   const advancedOpen = (f: InboundForm) =>
@@ -278,7 +280,9 @@ export function InboundFormModal({
 
     if (!isOpen || !nid) {
       setGwState("unknown");
+      setGwHttpPort(81);
       setGwHttpsPort(444);
+      setGwBlackholePort(59999);
 
       return;
     }
@@ -293,9 +297,13 @@ export function InboundFormModal({
           const installed = Boolean(
             agent?.nginxInstalled && agent?.caddyInstalled,
           );
+          const httpP = res.data.settings?.httpPort || 81;
           const hp = res.data.settings?.httpsPort || 444;
+          const bh = res.data.settings?.blackholePort || 59999;
 
+          setGwHttpPort(httpP);
           setGwHttpsPort(hp);
+          setGwBlackholePort(bh);
           setGwState(installed ? "installed" : "uninstalled");
           // For brand-new Reality inbounds, align reuse443 cleanly with actual 443 Gateway availability
           if (!isEdit) {
@@ -664,6 +672,136 @@ export function InboundFormModal({
     });
   };
 
+  const portCheck = useMemo<{
+    level: "error" | "warn" | "ok" | null;
+    message: string;
+    canAutoClear?: boolean;
+  }>(() => {
+    const raw = form.port.trim();
+
+    if (!raw) return { level: null, message: "" };
+    const port = Number(raw);
+
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return {
+        level: "error",
+        message: "端口必须是 1-65535 之间的整数",
+        canAutoClear: true,
+      };
+    }
+
+    const nid = Number(form.nodeId) || 0;
+    const isUDP443Proto =
+      form.protocol === "hysteria2" || form.protocol === "tuic";
+    const gwActive =
+      gwState === "installed" ||
+      (form.securityType === "reality" && form.reuse443);
+
+    if (gwActive) {
+      if (port === 80) {
+        return {
+          level: "error",
+          message:
+            "端口 80 已被「443 网关 Nginx HTTP」占用，请换端口或留空自动分配",
+          canAutoClear: true,
+        };
+      }
+      if (port === 443) {
+        if (isUDP443Proto) {
+          return {
+            level: "ok",
+            message: "UDP:443 可与 443 网关 TCP:443 共存，无需担心冲突",
+          };
+        }
+        if (form.securityType === "reality" && form.reuse443) {
+          return {
+            level: "error",
+            message:
+              "端口 443 已被「443 网关 Nginx」占用；已开启 443 复用时此处为本机内部端口，请留空自动分配",
+            canAutoClear: true,
+          };
+        }
+        if (form.securityType === "reality") {
+          return {
+            level: "error",
+            message:
+              "端口 443 已被「443 网关 Nginx HTTPS」占用；如需走 443，请开启下方「复用 443 端口」并将此处留空",
+            canAutoClear: true,
+          };
+        }
+
+        return {
+          level: "error",
+          message:
+            "端口 443 已被「443 网关 Nginx HTTPS」占用，请换端口或留空自动分配",
+          canAutoClear: true,
+        };
+      }
+      if (port === gwHttpPort) {
+        return {
+          level: "error",
+          message: `端口 ${port} 已被「443 网关 Caddy ACME」占用，请换端口或留空自动分配`,
+          canAutoClear: true,
+        };
+      }
+      if (port === gwHttpsPort) {
+        return {
+          level: "error",
+          message: `端口 ${port} 已被「443 网关 Caddy HTTPS 伪装站」占用，请换端口或留空自动分配`,
+          canAutoClear: true,
+        };
+      }
+      if (port === gwBlackholePort) {
+        return {
+          level: "error",
+          message: `端口 ${port} 已被「443 网关黑洞」占用，请换端口或留空自动分配`,
+          canAutoClear: true,
+        };
+      }
+    }
+
+    if (nid > 0) {
+      const conflict = inbounds.find(
+        (item) =>
+          !item.external &&
+          item.nodeId === nid &&
+          item.id !== form.id &&
+          item.port === port,
+      );
+
+      if (conflict) {
+        return {
+          level: "error",
+          message: `端口 ${port} 已被本机节点「${conflict.name}」占用，请换端口或留空自动分配`,
+          canAutoClear: true,
+        };
+      }
+    }
+
+    if (port === 22) {
+      return {
+        level: "warn",
+        message:
+          "端口 22 通常为服务器 SSH 管理端口，建议换其他端口或留空自动分配",
+        canAutoClear: true,
+      };
+    }
+
+    return { level: null, message: "" };
+  }, [
+    form.port,
+    form.nodeId,
+    form.id,
+    form.protocol,
+    form.securityType,
+    form.reuse443,
+    gwState,
+    gwHttpPort,
+    gwHttpsPort,
+    gwBlackholePort,
+    inbounds,
+  ]);
+
   const validate = (): string | null => {
     if (!form.nodeId) return "请选择服务器";
     if (!installedKernel) return "该服务器还没有安装所选内核";
@@ -674,12 +812,8 @@ export function InboundFormModal({
       return "请先在服务器设置 IPv4 地址";
     if (form.shareAddressMode === "ipv6" && !shareV6)
       return "请先在服务器设置 IPv6 地址";
-    if (form.port.trim()) {
-      const port = Number(form.port);
-
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        return "端口必须在 1-65535 之间";
-      }
+    if (portCheck.level === "error") {
+      return portCheck.message;
     }
     if (
       form.securityType === "reality" &&
@@ -987,18 +1121,28 @@ export function InboundFormModal({
                   <div className="space-y-1">
                     <Input
                       description={
-                        form.reuse443 && form.securityType === "reality"
-                          ? "已开启 443 复用：对外分享统一走 443，此处为本机内部端口，留空自动分配即可"
-                          : form.securityType === "reality" &&
-                              gwState === "uninstalled"
-                            ? "未装 443 网关时可直接填 443 独占监听，或留空随机端口"
-                            : undefined
+                        portCheck.level === "error"
+                          ? undefined
+                          : form.reuse443 && form.securityType === "reality"
+                            ? "已开启 443 复用：对外分享统一走 443，此处为本机内部端口，留空自动分配即可"
+                            : form.securityType === "reality" &&
+                                gwState === "uninstalled"
+                              ? "未装 443 网关时可直接填 443 独占监听，或留空随机端口"
+                              : undefined
                       }
                       endContent={
-                        form.securityType === "reality" &&
-                        !form.reuse443 &&
-                        gwState !== "installed" &&
-                        form.port !== "443" ? (
+                        portCheck.canAutoClear ? (
+                          <button
+                            className="shrink-0 whitespace-nowrap rounded bg-danger/10 px-1.5 py-0.5 text-[11px] font-medium text-danger hover:bg-danger/20"
+                            type="button"
+                            onClick={() => set("port", "")}
+                          >
+                            清空自动分配
+                          </button>
+                        ) : form.securityType === "reality" &&
+                          !form.reuse443 &&
+                          gwState !== "installed" &&
+                          form.port !== "443" ? (
                           <button
                             className="shrink-0 whitespace-nowrap rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
                             type="button"
@@ -1008,6 +1152,12 @@ export function InboundFormModal({
                           </button>
                         ) : undefined
                       }
+                      errorMessage={
+                        portCheck.level === "error"
+                          ? portCheck.message
+                          : undefined
+                      }
+                      isInvalid={portCheck.level === "error"}
                       label={
                         form.reuse443 && form.securityType === "reality"
                           ? "内部转发端口（对外固定 443）"
@@ -1023,6 +1173,16 @@ export function InboundFormModal({
                       variant="bordered"
                       onChange={(e) => set("port", e.target.value)}
                     />
+                    {portCheck.level === "warn" && (
+                      <p className="text-[11px] text-warning-700 dark:text-warning">
+                        {portCheck.message}
+                      </p>
+                    )}
+                    {portCheck.level === "ok" && (
+                      <p className="text-[11px] text-success-700 dark:text-success">
+                        {portCheck.message}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -2140,7 +2300,12 @@ export function InboundFormModal({
               <Button variant="light" onPress={onClose}>
                 取消
               </Button>
-              <Button color="primary" isLoading={saving} onPress={submit}>
+              <Button
+                color="primary"
+                isDisabled={portCheck.level === "error"}
+                isLoading={saving}
+                onPress={submit}
+              >
                 {isEdit ? "保存并下发" : "创建并下发"}
               </Button>
             </ModalFooter>

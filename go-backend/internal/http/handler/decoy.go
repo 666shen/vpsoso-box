@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"go-backend/internal/http/response"
+	"go-backend/internal/store/model"
 )
 
 const (
@@ -291,26 +292,120 @@ func (h *Handler) gatewayDecoyUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// If this was an update of an existing template in use on nodes, re-sync those nodes' 443 gateways.
-	var syncedNodes int
+	// If this was an update of an existing template in use on nodes, re-sync those nodes'
+	// 443 gateways asynchronously so slow/offline servers never block the upload HTTP response.
+	var targetNodeIDs []int64
 	if reqID != "" {
 		if routes, err := h.repo.ListGatewayRoutes(0); err == nil {
 			seenNodes := make(map[int64]bool)
 			for _, rt := range routes {
 				if rt.Mode == "reality_self" && rt.Enabled == 1 && rt.DecoyTemplate == id && !seenNodes[rt.NodeID] {
 					seenNodes[rt.NodeID] = true
-					if _, aerr := h.applyNodeGateway(rt.NodeID); aerr == nil {
-						syncedNodes++
-					}
+					targetNodeIDs = append(targetNodeIDs, rt.NodeID)
 				}
 			}
 		}
 	}
+	if len(targetNodeIDs) > 0 {
+		ids := append([]int64(nil), targetNodeIDs...)
+		go func() {
+			sem := make(chan struct{}, 4)
+			for _, nid := range ids {
+				sem <- struct{}{}
+				go func(nodeID int64) {
+					defer func() { <-sem }()
+					_, _ = h.applyNodeGateway(nodeID)
+				}(nid)
+			}
+		}()
+	}
 	msg := "上传成功"
-	if syncedNodes > 0 {
-		msg = fmt.Sprintf("已更新模板并同步至 %d 台服务器的 443 网关", syncedNodes)
+	if len(targetNodeIDs) > 0 {
+		msg = fmt.Sprintf("已更新模板，正在后台同步至 %d 台服务器的 443 网关", len(targetNodeIDs))
 	}
 	response.WriteJSON(w, response.R{Code: 0, Msg: msg, TS: now, Data: meta})
+}
+
+func (h *Handler) exportDecoyTemplatesBackup() []model.DecoyTemplateBackup {
+	metas := h.listCustomDecoyTemplates()
+	if len(metas) == 0 {
+		return nil
+	}
+	out := make([]model.DecoyTemplateBackup, 0, len(metas))
+	for _, m := range metas {
+		b64, ok := h.customDecoyArchiveBase64(m.ID)
+		if !ok || b64 == "" {
+			continue
+		}
+		out = append(out, model.DecoyTemplateBackup{
+			ID:            m.ID,
+			Name:          m.Name,
+			Description:   m.Description,
+			ArchiveBase64: b64,
+			SizeBytes:     m.SizeBytes,
+			FileCount:     m.FileCount,
+			CreatedTime:   m.CreatedTime,
+			UpdatedTime:   m.UpdatedTime,
+		})
+	}
+	return out
+}
+
+func (h *Handler) restoreDecoyTemplatesBackup(items []model.DecoyTemplateBackup) {
+	if len(items) == 0 {
+		return
+	}
+	for _, item := range items {
+		id := strings.TrimSpace(item.ID)
+		if !decoyIDPattern.MatchString(id) || strings.TrimSpace(item.ArchiveBase64) == "" {
+			continue
+		}
+		rawZip, err := base64.StdEncoding.DecodeString(item.ArchiveBase64)
+		if err != nil || len(rawZip) == 0 || len(rawZip) > decoyMaxUploadBytes {
+			continue
+		}
+		files, err := parseSafeStaticZip(rawZip)
+		if err != nil {
+			continue
+		}
+		normZip, totalBytes, err := packDecoyZip(files)
+		if err != nil {
+			continue
+		}
+		tplDir := filepath.Join(h.decoyDir(), id)
+		if err := os.MkdirAll(tplDir, 0o755); err != nil {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(tplDir, "site.zip"), normZip, 0o644); err != nil {
+			continue
+		}
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
+			name = id
+		}
+		now := time.Now().UnixMilli()
+		created := item.CreatedTime
+		if created <= 0 {
+			created = now
+		}
+		updated := item.UpdatedTime
+		if updated <= 0 {
+			updated = now
+		}
+		meta := decoyTemplateMeta{
+			ID:          id,
+			Name:        name,
+			Description: strings.TrimSpace(item.Description),
+			Builtin:     false,
+			SizeBytes:   totalBytes,
+			FileCount:   len(files),
+			CreatedTime: created,
+			UpdatedTime: updated,
+		}
+		if metaBytes, err := json.MarshalIndent(meta, "", "  "); err == nil {
+			_ = os.WriteFile(filepath.Join(tplDir, "meta.json"), metaBytes, 0o644)
+		}
+	}
 }
 
 func (h *Handler) gatewayDecoyDelete(w http.ResponseWriter, r *http.Request) {

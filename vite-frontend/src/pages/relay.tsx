@@ -58,6 +58,7 @@ export default function RelayPage() {
   const [selectedInbound, setSelectedInbound] = useState<InboundApiItem | null>(
     null,
   );
+  const [refreshTick, setRefreshTick] = useState(0);
 
   const setTab = (t: RelayTab) => {
     setTabState(t);
@@ -75,7 +76,8 @@ export default function RelayPage() {
       const res = await getInboundList();
 
       if (res.code === 0 && Array.isArray(res.data)) {
-        setInbounds(res.data);
+        // Only actual server inbounds can be wrapped with L4 relay; exclude imported chain outbounds
+        setInbounds(res.data.filter((item) => !item.external));
       } else {
         toast.error(res.msg || "加载节点列表失败");
       }
@@ -122,10 +124,15 @@ export default function RelayPage() {
         title="中转转发"
       />
 
-      {tab === "tunnels" ? <TunnelPage embedded /> : <ForwardPage embedded />}
+      {tab === "tunnels" ? (
+        <TunnelPage key={`tunnels-${refreshTick}`} embedded />
+      ) : (
+        <ForwardPage key={`rules-${refreshTick}`} embedded />
+      )}
 
       {/* Quick picker to bind a tunnel to an existing panel inbound */}
       <Modal
+        isDismissable
         isOpen={pickerOpen}
         size="lg"
         onOpenChange={(open) => setPickerOpen(open)}
@@ -134,7 +141,7 @@ export default function RelayPage() {
           <ModalHeader className="flex flex-col gap-0.5">
             <span>选择需要套 L4 中转入口的落地节点</span>
             <span className="text-xs font-normal text-default-500">
-              绑定后会自动创建对应端口转发规则，并将中转入口写入订阅（也可直接在「节点」页操作）
+              绑定后会自动创建对应端口转发规则，并将中转入口写入订阅
             </span>
           </ModalHeader>
           <ModalBody className="pb-5 space-y-3">
@@ -185,7 +192,7 @@ export default function RelayPage() {
 
       <RelayModal
         item={selectedInbound}
-        onChanged={() => {}}
+        onChanged={() => setRefreshTick((v) => v + 1)}
         onClose={() => setSelectedInbound(null)}
       />
     </AnimatedPage>

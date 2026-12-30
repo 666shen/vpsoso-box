@@ -485,8 +485,9 @@ func (h *Handler) onNodeOnline(nodeID int64) {
 	}
 	go func() {
 		h.reconcileNodeKernels(nodeID)
-		// Probe once the kernels are restored: earlier, the node's ports
-		// would still look closed.
+		h.reconcileNodeGateway(nodeID)
+		// Probe once the kernels and gateway are restored: earlier, the node's
+		// ports would still look closed.
 		h.scheduleNodeReconnectProbe(nodeID)
 	}()
 	if !h.startNodeOnlineRedeploy(nodeID, time.Now()) {

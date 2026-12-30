@@ -1368,8 +1368,16 @@ func (h *Handler) backupExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var backup interface{}
+	var backup *repo.BackupData
 	var err error
+
+	includeDecoys := len(req.Types) == 0
+	for _, t := range req.Types {
+		if t == "inbounds" {
+			includeDecoys = true
+			break
+		}
+	}
 
 	if len(req.Types) == 0 {
 		backup, err = h.repo.ExportAll()
@@ -1380,6 +1388,9 @@ func (h *Handler) backupExport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
+	}
+	if includeDecoys && backup != nil {
+		backup.DecoyTemplates = h.exportDecoyTemplatesBackup()
 	}
 
 	w.Header().Set("Content-Disposition", "attachment; filename=backup.json")
@@ -1417,6 +1428,9 @@ func (h *Handler) backupImport(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("导入前自动备份失败: %v", err)))
 		return
 	}
+	if autoBackup != nil {
+		autoBackup.DecoyTemplates = h.exportDecoyTemplatesBackup()
+	}
 
 	if req.BackupData.Version == "" {
 		response.WriteJSON(w, response.Err(500, "备份数据格式错误"))
@@ -1429,26 +1443,57 @@ func (h *Handler) backupImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	for _, t := range req.Types {
+		if t == "inbounds" {
+			h.restoreDecoyTemplatesBackup(req.BackupData.DecoyTemplates)
+			break
+		}
+	}
+
 	h.reconcileAllKernelsAfterImport(result, &req.BackupData)
 
 	result.AutoBackup = autoBackup
 	response.WriteJSON(w, response.OK(result))
 }
 
-// reconcileAllKernelsAfterImport pushes restored kernels to the nodes that
-// are online (they have no applied config yet); the rest get it when they
-// reconnect.
+// reconcileNodeGateway re-applies the 443 Gateway configuration (and any
+// referenced custom decoy templates) for a node that already has 443 Gateway
+// installed. Uninstalled nodes are skipped so we never trigger spurious errors.
+func (h *Handler) reconcileNodeGateway(nodeID int64) {
+	if h == nil || h.repo == nil || h.wsServer == nil || nodeID <= 0 {
+		return
+	}
+	gw, err := h.repo.GetNodeGateway(nodeID)
+	if err != nil || gw == nil || gw.Status == "" || gw.Status == "uninstalled" {
+		return
+	}
+	_, _ = h.applyNodeGateway(nodeID)
+}
+
+// reconcileAllKernelsAfterImport pushes restored kernels and 443 gateways to
+// the nodes that are online; the rest get it when they reconnect.
 func (h *Handler) reconcileAllKernelsAfterImport(result *repo.ImportResult, backup *repo.BackupData) {
-	if result.InboundsImported == 0 && (backup.Inbounds == nil || len(backup.Inbounds.Kernels) == 0) {
+	hasKernels := result.InboundsImported > 0 || (backup.Inbounds != nil && len(backup.Inbounds.Kernels) > 0)
+	hasGateways := backup.Inbounds != nil && (len(backup.Inbounds.Gateways) > 0 || len(backup.Inbounds.GatewayRoutes) > 0)
+	if !hasKernels && !hasGateways {
 		return
 	}
 	go func() {
-		nodeIDs, err := h.repo.ListKernelNodeIDs()
-		if err != nil {
-			return
+		if hasKernels {
+			if nodeIDs, err := h.repo.ListKernelNodeIDs(); err == nil {
+				for _, nodeID := range nodeIDs {
+					h.reconcileNodeKernels(nodeID)
+				}
+			}
 		}
-		for _, nodeID := range nodeIDs {
-			h.reconcileNodeKernels(nodeID)
+		if hasGateways {
+			if gws, err := h.repo.ListNodeGateways(); err == nil {
+				for _, gw := range gws {
+					if gw.Status != "" && gw.Status != "uninstalled" {
+						h.reconcileNodeGateway(gw.NodeID)
+					}
+				}
+			}
 		}
 	}()
 }

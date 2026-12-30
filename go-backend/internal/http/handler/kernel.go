@@ -907,7 +907,7 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 			return
 		}
 	}
-	if msg, err := h.inboundPortConflict(row.NodeID, in, row.ID); err != nil {
+	if msg, err := h.inboundPortConflict(row.NodeID, in, row.ID, reuse443 && !isUDP443Proto); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	} else if msg != "" {
@@ -983,7 +983,7 @@ func boolToInt(b bool) int {
 func (h *Handler) pickFreeInboundPort(nodeID, excludeInboundID int64) (int, error) {
 	for i := 0; i < 64; i++ {
 		port := 20000 + rand.Intn(39000) // keep below default gateway BlackholePort 59999
-		msg, err := h.inboundPortConflict(nodeID, kernel.Inbound{Port: port}, excludeInboundID)
+		msg, err := h.inboundPortConflict(nodeID, kernel.Inbound{Port: port}, excludeInboundID, false)
 		if err != nil {
 			return 0, err
 		}
@@ -1024,7 +1024,7 @@ func inboundSpans(in kernel.Inbound) []portSpan {
 
 // inboundPortConflict describes the first clash between the ports an
 // inbound needs and what already runs on the node ("" when there is none).
-func (h *Handler) inboundPortConflict(nodeID int64, in kernel.Inbound, excludeInboundID int64) (string, error) {
+func (h *Handler) inboundPortConflict(nodeID int64, in kernel.Inbound, excludeInboundID int64, checkGatewayPorts ...bool) (string, error) {
 	spans := inboundSpans(in)
 	for _, sp := range spans {
 		occ, err := h.repo.NodePortRangeOccupant(nodeID, sp.lo, sp.hi, excludeInboundID)
@@ -1049,9 +1049,24 @@ func (h *Handler) inboundPortConflict(nodeID int64, in kernel.Inbound, excludeIn
 			return fmt.Sprintf("%s 与服务器的转发端口段 %s 重叠", sp, spec), nil
 		}
 	}
-	// Check active 443 Gateway reserved ports on this node so non-reuse inbounds
-	// cannot collide with Nginx (80/443), Caddy (HTTPPort/HTTPSPort), or BlackholePort.
-	if gw, gerr := h.repo.GetNodeGateway(nodeID); gerr == nil && gw != nil && (gw.Status == "running" || gw.Status == "stopped") {
+	// Check active 443 Gateway reserved ports on this node (or whenever TCP 443 reuse is enabled)
+	// so inbounds cannot collide with Nginx (80/443), Caddy (HTTPPort/HTTPSPort), or BlackholePort.
+	forceGatewayCheck := len(checkGatewayPorts) > 0 && checkGatewayPorts[0]
+	gw, gerr := h.repo.GetNodeGateway(nodeID)
+	gwActive := gerr == nil && gw != nil && (gw.Status == "running" || gw.Status == "stopped")
+	if gwActive || forceGatewayCheck {
+		httpP, httpsP, blackholeP := 81, 444, 59999
+		if gw != nil {
+			if gw.HTTPPort > 0 {
+				httpP = gw.HTTPPort
+			}
+			if gw.HTTPSPort > 0 {
+				httpsP = gw.HTTPSPort
+			}
+			if gw.BlackholePort > 0 {
+				blackholeP = gw.BlackholePort
+			}
+		}
 		isUDP443 := in.Protocol == kernel.ProtocolHysteria2 || in.Protocol == kernel.ProtocolTUIC
 		reserved := []struct {
 			port  int
@@ -1059,9 +1074,9 @@ func (h *Handler) inboundPortConflict(nodeID int64, in kernel.Inbound, excludeIn
 		}{
 			{80, "443 网关 Nginx HTTP"},
 			{443, "443 网关 Nginx HTTPS"},
-			{gw.HTTPPort, "443 网关 Caddy ACME"},
-			{gw.HTTPSPort, "443 网关 Caddy HTTPS"},
-			{gw.BlackholePort, "443 网关黑洞"},
+			{httpP, "443 网关 Caddy ACME"},
+			{httpsP, "443 网关 Caddy HTTPS"},
+			{blackholeP, "443 网关黑洞"},
 		}
 		for _, r := range reserved {
 			if r.port <= 0 {
