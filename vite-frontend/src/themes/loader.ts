@@ -12,11 +12,13 @@
 import { registerTheme } from "./registry";
 // ── Built-in themes ──────────────────────────────────────────────────────────
 import defaultTheme from "./default";
-import cyberpunkTheme from "./example-cyberpunk";
+import linearSlateTheme from "./linear-slate";
+import oceanTealTheme from "./ocean-teal";
 
 // Register all themes
 registerTheme(defaultTheme);
-registerTheme(cyberpunkTheme);
+registerTheme(linearSlateTheme);
+registerTheme(oceanTealTheme);
 
 /*
  * ── ADDING YOUR OWN THEME ──────────────────────────────────────────────────

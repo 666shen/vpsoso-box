@@ -6,8 +6,9 @@ type Route struct {
 	Domain        string `json:"domain"`
 	Mode          string `json:"mode"` // "reality_self" | "reality_neighbor" | "caddy_proxy"
 	BackendPort   int    `json:"backendPort"`
+	ProxyPort     int    `json:"proxyPort,omitempty"` // When Mode=="reality_self" and ProxyPort>0, Caddy reverse-proxies 127.0.0.1:ProxyPort (real business site as Reality decoy!)
 	UseCFHeaders  bool   `json:"useCfHeaders,omitempty"`
-	DecoyTemplate string `json:"decoyTemplate,omitempty"` // "ai_hub" | "minimal"
+	DecoyTemplate string `json:"decoyTemplate,omitempty"` // "ai_hub" | "video_stream" | "tech_blog" | "custom_*"
 	Remark        string `json:"remark,omitempty"`
 }
 

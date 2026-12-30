@@ -852,6 +852,7 @@ export interface GatewayRouteApiItem {
   domain: string;
   mode: "reality_self" | "reality_neighbor" | "caddy_proxy";
   backendPort: number;
+  proxyPort?: number;
   useCfHeaders: boolean;
   decoyTemplate: string;
   remark: string;

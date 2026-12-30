@@ -584,6 +584,7 @@ type GatewayRouteBackup struct {
 	Domain        string `json:"domain"`
 	Mode          string `json:"mode"`
 	BackendPort   int    `json:"backendPort"`
+	ProxyPort     int    `json:"proxyPort,omitempty"`
 	UseCFHeaders  int    `json:"useCfHeaders"`
 	DecoyTemplate string `json:"decoyTemplate"`
 	Remark        string `json:"remark"`

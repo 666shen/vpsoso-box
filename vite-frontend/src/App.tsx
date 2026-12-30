@@ -30,6 +30,7 @@ const loadInbound = () => import("@/pages/inbound");
 const loadRelay = () => import("@/pages/relay");
 const loadChain = () => import("@/pages/chain");
 const loadSubscription = () => import("@/pages/subscription");
+const loadProbe = () => import("@/pages/probe");
 const loadConfig = () => import("@/pages/config");
 
 const DashboardPage = lazy(loadDashboard);
@@ -44,6 +45,7 @@ const InboundPage = lazy(loadInbound);
 const RelayPage = lazy(loadRelay);
 const ChainPage = lazy(loadChain);
 const SubscriptionPage = lazy(loadSubscription);
+const ProbePage = lazy(loadProbe);
 const ConfigPage = lazy(loadConfig);
 const PanelSharingPage = lazy(() => import("@/pages/panel-sharing"));
 const GithubCallbackPage = lazy(() => import("@/pages/github-callback"));
@@ -70,6 +72,7 @@ function preloadPages() {
       loadRelay,
       loadChain,
       loadSubscription,
+      loadProbe,
       loadConfig,
     ];
 
@@ -337,6 +340,14 @@ function App() {
           </ProtectedRoute>
         }
         path="/subscription"
+      />
+      <Route
+        element={
+          <ProtectedRoute>
+            <ProbePage />
+          </ProtectedRoute>
+        }
+        path="/probe"
       />
       <Route
         element={

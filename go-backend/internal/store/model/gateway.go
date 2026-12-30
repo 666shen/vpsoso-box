@@ -29,6 +29,7 @@ type GatewayRoute struct {
 	Domain        string `gorm:"type:varchar(255);not null;index:idx_gateway_route_node_domain"`
 	Mode          string `gorm:"type:varchar(30);not null"`
 	BackendPort   int    `gorm:"column:backend_port;not null"`
+	ProxyPort     int    `gorm:"column:proxy_port;not null;default:0"` // When Mode=="reality_self" && ProxyPort>0, Caddy :444 reverse-proxies 127.0.0.1:ProxyPort (real business site as Reality decoy!)
 	UseCFHeaders  int    `gorm:"column:use_cf_headers;not null;default:0"`
 	DecoyTemplate string `gorm:"column:decoy_template;type:varchar(40);not null;default:'ai_hub'"`
 	Remark        string `gorm:"type:varchar(255);not null;default:''"`

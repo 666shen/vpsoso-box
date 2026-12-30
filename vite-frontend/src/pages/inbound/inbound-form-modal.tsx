@@ -129,12 +129,19 @@ export function InboundFormModal({
   const [form, setForm] = useState<InboundForm>(initial);
   const [initialKey, setInitialKey] = useState(initial);
   const [saving, setSaving] = useState(false);
-  // Own decoy domains & Caddy certs on the selected node for Reality "self" mode
+  // Own decoy domains & real business reverse-proxy sites on the selected node
   const [selfDomains, setSelfDomains] = useState<
     Array<{ domain: string; daysLeft?: number }>
   >([]);
+  const [realSiteDomains, setRealSiteDomains] = useState<
+    Array<{ domain: string; proxyPort: number; daysLeft?: number }>
+  >([]);
+  const [selfUiKind, setSelfUiKind] = useState<"real_site" | "static_decoy">(
+    "static_decoy",
+  );
   const [quickDecoyDomain, setQuickDecoyDomain] = useState("");
   const [quickDecoyTemplate, setQuickDecoyTemplate] = useState("ai_hub");
+  const [quickRealPort, setQuickRealPort] = useState("3000");
   const [quickDecoySaving, setQuickDecoySaving] = useState(false);
   const [decoyTemplates, setDecoyTemplates] = useState<DecoyTemplateApiItem[]>(
     [],
@@ -221,6 +228,7 @@ export function InboundFormModal({
   const reloadSelfDomains = async (nid: number) => {
     if (!nid) {
       setSelfDomains([]);
+      setRealSiteDomains([]);
 
       return;
     }
@@ -229,30 +237,52 @@ export function InboundFormModal({
         listGatewayRoutes(nid),
         listGatewayCerts(nid),
       ]);
-      const map = new Map<string, number | undefined>();
+      const certMap = new Map<string, number>();
+
+      if (certsRes.code === 0 && Array.isArray(certsRes.data)) {
+        certsRes.data.forEach((c: GatewayCertItem) => {
+          if (c.domain) certMap.set(c.domain.toLowerCase(), c.daysLeft);
+        });
+      }
+      const staticMap = new Map<string, number | undefined>();
+      const realMap = new Map<
+        string,
+        { proxyPort: number; daysLeft?: number }
+      >();
 
       if (routesRes.code === 0 && Array.isArray(routesRes.data)) {
         routesRes.data.forEach((r: GatewayRouteApiItem) => {
-          if (r.mode === "reality_self" && r.domain) {
-            map.set(r.domain.toLowerCase(), undefined);
-          }
-        });
-      }
-      if (certsRes.code === 0 && Array.isArray(certsRes.data)) {
-        certsRes.data.forEach((c: GatewayCertItem) => {
-          if (c.domain) {
-            map.set(c.domain.toLowerCase(), c.daysLeft);
+          const dom = (r.domain || "").toLowerCase();
+
+          if (!dom) return;
+          const days = certMap.get(dom);
+
+          if (r.mode === "caddy_proxy" || (r.proxyPort ?? 0) > 0) {
+            realMap.set(dom, {
+              proxyPort: (r.proxyPort ?? 0) > 0 ? r.proxyPort! : r.backendPort,
+              daysLeft: days,
+            });
+          } else if (r.mode === "reality_self") {
+            staticMap.set(dom, days);
           }
         });
       }
       setSelfDomains(
-        Array.from(map.entries()).map(([domain, daysLeft]) => ({
+        Array.from(staticMap.entries()).map(([domain, daysLeft]) => ({
           domain,
           daysLeft,
         })),
       );
+      setRealSiteDomains(
+        Array.from(realMap.entries()).map(([domain, info]) => ({
+          domain,
+          proxyPort: info.proxyPort,
+          daysLeft: info.daysLeft,
+        })),
+      );
     } catch {
       setSelfDomains([]);
+      setRealSiteDomains([]);
     }
   };
 
@@ -378,6 +408,7 @@ export function InboundFormModal({
 
     if (!isOpen || form.securityType !== "reality" || !nid) {
       setSelfDomains([]);
+      setRealSiteDomains([]);
 
       return;
     }
@@ -386,37 +417,155 @@ export function InboundFormModal({
     void Promise.all([listGatewayRoutes(nid), listGatewayCerts(nid)])
       .then(([routesRes, certsRes]) => {
         if (!alive) return;
-        const map = new Map<string, number | undefined>();
+        const certMap = new Map<string, number>();
+
+        if (certsRes.code === 0 && Array.isArray(certsRes.data)) {
+          certsRes.data.forEach((c: GatewayCertItem) => {
+            if (c.domain) certMap.set(c.domain.toLowerCase(), c.daysLeft);
+          });
+        }
+        const staticMap = new Map<string, number | undefined>();
+        const realMap = new Map<
+          string,
+          { proxyPort: number; daysLeft?: number }
+        >();
 
         if (routesRes.code === 0 && Array.isArray(routesRes.data)) {
           routesRes.data.forEach((r: GatewayRouteApiItem) => {
-            if (r.mode === "reality_self" && r.domain) {
-              map.set(r.domain.toLowerCase(), undefined);
-            }
-          });
-        }
-        if (certsRes.code === 0 && Array.isArray(certsRes.data)) {
-          certsRes.data.forEach((c: GatewayCertItem) => {
-            if (c.domain) {
-              map.set(c.domain.toLowerCase(), c.daysLeft);
+            const dom = (r.domain || "").toLowerCase();
+
+            if (!dom) return;
+            const days = certMap.get(dom);
+
+            if (r.mode === "caddy_proxy" || (r.proxyPort ?? 0) > 0) {
+              realMap.set(dom, {
+                proxyPort:
+                  (r.proxyPort ?? 0) > 0 ? r.proxyPort! : r.backendPort,
+                daysLeft: days,
+              });
+            } else if (r.mode === "reality_self") {
+              staticMap.set(dom, days);
             }
           });
         }
         setSelfDomains(
-          Array.from(map.entries()).map(([domain, daysLeft]) => ({
+          Array.from(staticMap.entries()).map(([domain, daysLeft]) => ({
             domain,
             daysLeft,
           })),
         );
+        setRealSiteDomains(
+          Array.from(realMap.entries()).map(([domain, info]) => ({
+            domain,
+            proxyPort: info.proxyPort,
+            daysLeft: info.daysLeft,
+          })),
+        );
+        if (
+          form.realityMode === "self" &&
+          form.sni.trim() &&
+          realMap.has(form.sni.trim().toLowerCase())
+        ) {
+          setSelfUiKind("real_site");
+        }
       })
       .catch(() => {
-        if (alive) setSelfDomains([]);
+        if (alive) {
+          setSelfDomains([]);
+          setRealSiteDomains([]);
+        }
       });
 
     return () => {
       alive = false;
     };
   }, [isOpen, form.nodeId, form.securityType]);
+
+  const handleQuickConfigureRealSite = async () => {
+    const nid = Number(form.nodeId) || 0;
+    const dom = quickDecoyDomain.trim().toLowerCase();
+    const appPort = Number(quickRealPort) || 0;
+
+    if (!nid) {
+      toast.error("请先选择服务器");
+
+      return;
+    }
+    if (!dom || !dom.includes(".")) {
+      toast.error("请输入有效的业务域名，例如 blog.yourdomain.com");
+
+      return;
+    }
+    if (
+      !appPort ||
+      appPort < 1 ||
+      appPort > 65535 ||
+      appPort === 80 ||
+      appPort === 443 ||
+      appPort === gwHttpPort ||
+      appPort === gwHttpsPort
+    ) {
+      toast.error(
+        `请填写有效的本机业务服务端口（如 3000 / 5244 / 8080，不可填 80/443/${gwHttpPort}/${gwHttpsPort}）`,
+      );
+
+      return;
+    }
+    setQuickDecoySaving(true);
+    try {
+      let httpsPort = gwHttpsPort || 444;
+      const stRes = await getGatewayStatus(nid, false);
+      const agentSt = stRes.code === 0 ? stRes.data?.agent : undefined;
+
+      if (stRes.code === 0 && stRes.data?.settings?.httpsPort) {
+        httpsPort = stRes.data.settings.httpsPort;
+      }
+      if (!agentSt?.nginxInstalled || !agentSt?.caddyInstalled) {
+        toast("检测到本机尚未安装 443 网关，正在自动安装 Nginx + Caddy...", {
+          icon: "⚙️",
+          duration: 5000,
+        });
+        const instRes = await installGateway(nid);
+
+        if (instRes.code !== 0) {
+          toast.error(instRes.msg || "自动安装 Nginx + Caddy 失败");
+
+          return;
+        }
+        setGwState("installed");
+      }
+      const saveRes = await saveGatewayRoute({
+        nodeId: nid,
+        domain: dom,
+        mode: "caddy_proxy",
+        backendPort: appPort,
+        useCfHeaders: false,
+        remark: `真实业务站 :${appPort}`,
+        enabled: true,
+      });
+
+      if (saveRes.code !== 0) {
+        toast.error(saveRes.msg || "保存业务站反代失败");
+
+        return;
+      }
+      toast.success(
+        `已配置业务站 ${dom} → :${appPort} 并自动填入伪装域名，点击下方「创建并下发」即可叠加 Reality！`,
+      );
+      setQuickDecoyDomain("");
+      setForm((prev) => ({
+        ...prev,
+        realityMode: "self",
+        reuse443: true,
+        listen: "127.0.0.1",
+        sni: dom,
+        realityDest: `127.0.0.1:${httpsPort}`,
+      }));
+      await reloadSelfDomains(nid);
+    } finally {
+      setQuickDecoySaving(false);
+    }
+  };
 
   const handleQuickConfigureSelfDecoy = async () => {
     const nid = Number(form.nodeId) || 0;
@@ -1557,8 +1706,8 @@ export function InboundFormModal({
                           Reality 伪装与 443 复用
                         </p>
                         <p className="text-[11px] text-default-500">
-                          有自己的域名选 ①；没域名选 ② 扫邻居或 ③ 手动填（默认
-                          yahoo.com）。
+                          本机有真网站选 ①；有域名没真网站选 ②；没域名选 ③
+                          扫邻居或 ④ 手动填（默认 yahoo.com）。
                         </p>
                       </div>
                       <Switch
@@ -1610,33 +1759,38 @@ export function InboundFormModal({
                         </div>
                       )}
 
-                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                       {(
                         [
                           {
-                            key: "self",
-                            title: "① 自己建伪装域名",
-                            desc: "有自己的域名推荐，自动配伪装站",
+                            key: "real_site",
+                            title: "① 本机真实业务站",
+                            desc: "复用本机博客/网盘/AI 反代做伪装（最推荐·零破绽）",
+                          },
+                          {
+                            key: "static_decoy",
+                            title: "② 自建静态伪装站",
+                            desc: "有自己域名但没真网站，托管精美静态模板",
                           },
                           {
                             key: "neighbor",
-                            title: "② 邻居域名",
-                            desc: "没域名推荐，探测同网段真实站点",
+                            title: "③ 邻居域名",
+                            desc: "没域名推荐，温和探测同网段真实站点",
                           },
                           {
                             key: "manual",
-                            title: "③ 手动填域名",
-                            desc: "默认 yahoo.com，可自由填写",
+                            title: "④ 手动填域名",
+                            desc: "默认 yahoo.com，可自由填写公网 TLS1.3 域名",
                           },
                         ] as const
                       ).map((mode) => {
-                        const currentMode =
+                        const currentKey =
                           form.realityMode === "self"
-                            ? "self"
+                            ? selfUiKind
                             : form.realityMode === "neighbor"
                               ? "neighbor"
                               : "manual";
-                        const active = currentMode === mode.key;
+                        const active = currentKey === mode.key;
 
                         return (
                           <button
@@ -1651,7 +1805,30 @@ export function InboundFormModal({
                               const defaultSni =
                                 caps?.defaults.realitySni || "yahoo.com";
 
-                              if (mode.key === "self") {
+                              if (mode.key === "real_site") {
+                                setSelfUiKind("real_site");
+                                const firstReal =
+                                  realSiteDomains[0]?.domain || "";
+
+                                setForm((prev) => {
+                                  const isDefaultOrEmpty =
+                                    !prev.sni.trim() ||
+                                    prev.sni.trim().toLowerCase() ===
+                                      defaultSni.toLowerCase();
+
+                                  return {
+                                    ...prev,
+                                    realityMode: "self",
+                                    reuse443: true,
+                                    listen: "127.0.0.1",
+                                    sni: isDefaultOrEmpty
+                                      ? firstReal
+                                      : prev.sni,
+                                    realityDest: `127.0.0.1:${gwHttpsPort}`,
+                                  };
+                                });
+                              } else if (mode.key === "static_decoy") {
+                                setSelfUiKind("static_decoy");
                                 const firstOwn = selfDomains[0]?.domain || "";
 
                                 setForm((prev) => {
@@ -1729,116 +1906,215 @@ export function InboundFormModal({
                       })}
                     </div>
 
-                    {form.realityMode === "self" && (
-                      <div className="space-y-2 rounded-md border border-primary/25 bg-primary/5 p-2.5 text-xs">
-                        {selfDomains.length > 0 ? (
-                          <div className="space-y-1.5">
-                            <span className="font-medium text-primary-700 dark:text-primary">
-                              本机已配置的伪装域名（点击直接选用）：
-                            </span>
-                            <div className="flex flex-wrap gap-1.5">
-                              {selfDomains.map((d) => {
-                                const picked =
-                                  form.sni.trim().toLowerCase() === d.domain;
+                    {form.realityMode === "self" &&
+                      selfUiKind === "real_site" && (
+                        <div className="space-y-2 rounded-md border border-success/30 bg-success/5 p-2.5 text-xs">
+                          {realSiteDomains.length > 0 ? (
+                            <div className="space-y-1.5">
+                              <span className="font-medium text-success-800 dark:text-success">
+                                本机已配置的真实业务站（点击直接关联复用，删除节点后自动还原纯反代）：
+                              </span>
+                              <div className="flex flex-wrap gap-1.5">
+                                {realSiteDomains.map((d) => {
+                                  const picked =
+                                    form.sni.trim().toLowerCase() === d.domain;
 
-                                return (
-                                  <button
-                                    key={d.domain}
-                                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition ${
-                                      picked
-                                        ? "border-primary bg-primary text-primary-foreground"
-                                        : "border-primary/35 bg-content1 text-foreground hover:bg-primary/10"
-                                    }`}
-                                    type="button"
-                                    onClick={() =>
-                                      setForm((prev) => ({
-                                        ...prev,
-                                        sni: d.domain,
-                                        reuse443: true,
-                                        listen: "127.0.0.1",
-                                        realityDest: `127.0.0.1:${gwHttpsPort}`,
-                                      }))
-                                    }
-                                  >
-                                    <span>{d.domain}</span>
-                                    {d.daysLeft !== undefined && (
-                                      <span className="text-[10px] opacity-80">
-                                        剩{d.daysLeft}天
+                                  return (
+                                    <button
+                                      key={d.domain}
+                                      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-xs transition ${
+                                        picked
+                                          ? "border-success bg-success text-white"
+                                          : "border-success/40 bg-content1 text-foreground hover:bg-success/10"
+                                      }`}
+                                      type="button"
+                                      onClick={() =>
+                                        setForm((prev) => ({
+                                          ...prev,
+                                          sni: d.domain,
+                                          reuse443: true,
+                                          listen: "127.0.0.1",
+                                          realityDest: `127.0.0.1:${gwHttpsPort}`,
+                                        }))
+                                      }
+                                    >
+                                      <span>{d.domain}</span>
+                                      <span className="rounded bg-black/10 px-1 text-[10px]">
+                                        :{d.proxyPort}
                                       </span>
-                                    )}
-                                  </button>
-                                );
-                              })}
+                                      {d.daysLeft !== undefined && (
+                                        <span className="text-[10px] opacity-80">
+                                          剩{d.daysLeft}天
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             </div>
+                          ) : (
+                            <p className="text-[11px] text-default-600">
+                              本机暂未在 443
+                              网关添加真实业务站。在下方填入已解析到本机的业务域名与本地应用端口（如
+                              3000 博客 / 5244 Alist），即可一键配置 Caddy HTTPS
+                              反代并直接关联为 Reality 伪装站！
+                            </p>
+                          )}
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_7.5rem_auto]">
+                            <Input
+                              aria-label="真实业务站域名"
+                              placeholder="业务域名，如 blog.yourdomain.com"
+                              size="sm"
+                              value={quickDecoyDomain}
+                              variant="bordered"
+                              onChange={(e) =>
+                                setQuickDecoyDomain(e.target.value)
+                              }
+                            />
+                            <Input
+                              aria-label="本地业务端口"
+                              placeholder="端口如 3000"
+                              size="sm"
+                              type="number"
+                              value={quickRealPort}
+                              variant="bordered"
+                              onChange={(e) => setQuickRealPort(e.target.value)}
+                            />
+                            <Button
+                              className="shrink-0"
+                              color="success"
+                              isDisabled={
+                                !quickDecoyDomain.trim() ||
+                                !quickRealPort.trim()
+                              }
+                              isLoading={quickDecoySaving}
+                              size="sm"
+                              variant="flat"
+                              onPress={() =>
+                                void handleQuickConfigureRealSite()
+                              }
+                            >
+                              {realSiteDomains.length > 0
+                                ? "新增并关联"
+                                : "确定并关联"}
+                            </Button>
                           </div>
-                        ) : (
-                          <p className="text-[11px] text-default-600">
-                            本机暂未配置自有伪装域名。在下方填入已解析到本机的域名并点「确定并配置」：系统将自动安装
-                            Nginx + Caddy（若未安装）并同步写入「配置 → 443
-                            网关」。
-                          </p>
-                        )}
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,11rem)_auto]">
-                          <Input
-                            aria-label="新增自有伪装域名"
-                            placeholder="已解析到本机的域名，如 decoy.yourdomain.com"
-                            size="sm"
-                            value={quickDecoyDomain}
-                            variant="bordered"
-                            onChange={(e) =>
-                              setQuickDecoyDomain(e.target.value)
-                            }
-                          />
-                          <select
-                            aria-label="选择伪装站模板"
-                            className="h-9 rounded-lg border border-divider bg-content1 px-2 text-xs text-foreground"
-                            value={quickDecoyTemplate}
-                            onChange={(e) =>
-                              setQuickDecoyTemplate(e.target.value)
-                            }
-                          >
-                            {(decoyTemplates.length > 0
-                              ? decoyTemplates
-                              : [
-                                  {
-                                    id: "ai_hub",
-                                    name: "AI 模型镜像站",
-                                    builtin: true,
-                                  },
-                                  {
-                                    id: "cloud_status",
-                                    name: "云监控状态页",
-                                    builtin: true,
-                                  },
-                                  {
-                                    id: "minimal",
-                                    name: "极简学术镜像",
-                                    builtin: true,
-                                  },
-                                ]
-                            ).map((t) => (
-                              <option key={t.id} value={t.id}>
-                                {t.name}
-                                {t.builtin ? "（内置）" : "（自定义）"}
-                              </option>
-                            ))}
-                          </select>
-                          <Button
-                            className="shrink-0"
-                            color="primary"
-                            isDisabled={!quickDecoyDomain.trim()}
-                            isLoading={quickDecoySaving}
-                            size="sm"
-                            variant="flat"
-                            onPress={() => void handleQuickConfigureSelfDecoy()}
-                          >
-                            {selfDomains.length > 0
-                              ? "新增并选用"
-                              : "确定并配置"}
-                          </Button>
                         </div>
-                      </div>
-                    )}
+                      )}
+
+                    {form.realityMode === "self" &&
+                      selfUiKind === "static_decoy" && (
+                        <div className="space-y-2 rounded-md border border-primary/25 bg-primary/5 p-2.5 text-xs">
+                          {selfDomains.length > 0 ? (
+                            <div className="space-y-1.5">
+                              <span className="font-medium text-primary-700 dark:text-primary">
+                                本机已配置的静态伪装域名（点击直接选用）：
+                              </span>
+                              <div className="flex flex-wrap gap-1.5">
+                                {selfDomains.map((d) => {
+                                  const picked =
+                                    form.sni.trim().toLowerCase() === d.domain;
+
+                                  return (
+                                    <button
+                                      key={d.domain}
+                                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition ${
+                                        picked
+                                          ? "border-primary bg-primary text-primary-foreground"
+                                          : "border-primary/35 bg-content1 text-foreground hover:bg-primary/10"
+                                      }`}
+                                      type="button"
+                                      onClick={() =>
+                                        setForm((prev) => ({
+                                          ...prev,
+                                          sni: d.domain,
+                                          reuse443: true,
+                                          listen: "127.0.0.1",
+                                          realityDest: `127.0.0.1:${gwHttpsPort}`,
+                                        }))
+                                      }
+                                    >
+                                      <span>{d.domain}</span>
+                                      {d.daysLeft !== undefined && (
+                                        <span className="text-[10px] opacity-80">
+                                          剩{d.daysLeft}天
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="text-[11px] text-default-600">
+                              本机暂未配置自有静态伪装域名。在下方填入已解析到本机的域名并点「确定并配置」：系统将自动安装
+                              Nginx + Caddy（若未安装）并同步写入「配置 → 443
+                              网关」。
+                            </p>
+                          )}
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,11rem)_auto]">
+                            <Input
+                              aria-label="新增自有伪装域名"
+                              placeholder="已解析到本机的域名，如 decoy.yourdomain.com"
+                              size="sm"
+                              value={quickDecoyDomain}
+                              variant="bordered"
+                              onChange={(e) =>
+                                setQuickDecoyDomain(e.target.value)
+                              }
+                            />
+                            <select
+                              aria-label="选择伪装站模板"
+                              className="h-9 rounded-lg border border-divider bg-content1 px-2 text-xs text-foreground"
+                              value={quickDecoyTemplate}
+                              onChange={(e) =>
+                                setQuickDecoyTemplate(e.target.value)
+                              }
+                            >
+                              {(decoyTemplates.length > 0
+                                ? decoyTemplates
+                                : [
+                                    {
+                                      id: "ai_hub",
+                                      name: "OpenWeights AI 模型站",
+                                      builtin: true,
+                                    },
+                                    {
+                                      id: "video_stream",
+                                      name: "VeloStream 4K 视频站",
+                                      builtin: true,
+                                    },
+                                    {
+                                      id: "tech_blog",
+                                      name: "极客技术博客",
+                                      builtin: true,
+                                    },
+                                  ]
+                              ).map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.name}
+                                  {t.builtin ? "（内置）" : "（自定义）"}
+                                </option>
+                              ))}
+                            </select>
+                            <Button
+                              className="shrink-0"
+                              color="primary"
+                              isDisabled={!quickDecoyDomain.trim()}
+                              isLoading={quickDecoySaving}
+                              size="sm"
+                              variant="flat"
+                              onPress={() =>
+                                void handleQuickConfigureSelfDecoy()
+                              }
+                            >
+                              {selfDomains.length > 0
+                                ? "新增并选用"
+                                : "确定并配置"}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
 
                     {form.realityMode === "neighbor" && (
                       <RealityNeighborModalTrigger

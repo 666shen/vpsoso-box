@@ -14,6 +14,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Cpu,
+  ExternalLink,
   FileCode2,
   Gauge,
   Globe,
@@ -75,27 +76,26 @@ interface ServerConfigLocationState {
   install?: InstallRequest;
 }
 
-const MODE_LABELS: Record<
-  string,
-  { label: string; color: "primary" | "secondary" | "success" }
-> = {
-  reality_self: { label: "Reality · 自有伪装站", color: "primary" },
-  reality_neighbor: {
-    label: "Reality · 邻居/外站 (仅SNI透传)",
-    color: "secondary",
-  },
-  caddy_proxy: { label: "HTTPS 网站反代", color: "success" },
-};
-
 const FALLBACK_DECOY_TEMPLATES: Array<{ id: string; name: string }> = [
   { id: "ai_hub", name: "OpenWeights AI 开源模型镜像站（内置）" },
-  { id: "cloud_status", name: "EdgeNet 云监控状态页（内置）" },
-  { id: "minimal", name: "极简静态学术镜像页（内置）" },
+  { id: "video_stream", name: "VeloStream 4K 影音流媒体站（内置）" },
+  { id: "tech_blog", name: "Systems & Craft 极客技术博客（内置）" },
 ];
+
+type RouteFilter = "all" | "real_site" | "static_decoy" | "neighbor";
+
+function classifyRoute(
+  r: GatewayRouteApiItem,
+): "real_site" | "static_decoy" | "neighbor" {
+  if (r.mode === "reality_neighbor") return "neighbor";
+  if (r.mode === "caddy_proxy" || (r.proxyPort ?? 0) > 0) return "real_site";
+
+  return "static_decoy";
+}
 
 interface RouteDraft {
   domain: string;
-  mode: "reality_self" | "reality_neighbor" | "caddy_proxy";
+  kind: "real_site" | "static_decoy" | "neighbor";
   port: string;
   decoy: string;
   cf: boolean;
@@ -104,19 +104,35 @@ interface RouteDraft {
 
 const EMPTY_ROUTE_DRAFT: RouteDraft = {
   domain: "",
-  mode: "caddy_proxy",
-  port: "8080",
+  kind: "real_site",
+  port: "3000",
   decoy: "ai_hub",
   cf: false,
   remark: "",
 };
 
+function normalizeDecoyId(id?: string): string {
+  if (!id || id === "ai_hub") return "ai_hub";
+  if (id === "cloud_status" || id === "video_stream") return "video_stream";
+  if (id === "minimal" || id === "tech_blog") return "tech_blog";
+
+  return id;
+}
+
 function routeDraftFromItem(r: GatewayRouteApiItem): RouteDraft {
+  const kind = classifyRoute(r);
+  const effectivePort =
+    kind === "real_site"
+      ? (r.proxyPort ?? 0) > 0
+        ? String(r.proxyPort)
+        : String(r.backendPort)
+      : String(r.backendPort);
+
   return {
     domain: r.domain,
-    mode: r.mode,
-    port: String(r.backendPort),
-    decoy: r.decoyTemplate || "ai_hub",
+    kind,
+    port: effectivePort,
+    decoy: normalizeDecoyId(r.decoyTemplate),
     cf: r.useCfHeaders,
     remark: r.remark || "",
   };
@@ -199,6 +215,7 @@ export default function GatewayPage() {
 
   // Route modal state
   const [routeModalOpen, setRouteModalOpen] = useState(false);
+  const [routeFilter, setRouteFilter] = useState<RouteFilter>("all");
   const [editingRoute, setEditingRoute] = useState<GatewayRouteApiItem | null>(
     null,
   );
@@ -401,9 +418,13 @@ export default function GatewayPage() {
     }
   };
 
-  const openNewRoute = () => {
+  const openNewRoute = (kind: RouteDraft["kind"] = "real_site") => {
     setEditingRoute(null);
-    setRouteDraft(EMPTY_ROUTE_DRAFT);
+    setRouteDraft({
+      ...EMPTY_ROUTE_DRAFT,
+      kind,
+      port: kind === "real_site" ? "3000" : kind === "neighbor" ? "28443" : "",
+    });
     setRouteModalOpen(true);
   };
 
@@ -422,38 +443,57 @@ export default function GatewayPage() {
     }
     const cHttp = Number(httpPort) || 81;
     const cHttps = Number(httpsPort) || 444;
-    let backendPort = Number(routeDraft.port) || 0;
+    const enteredPort = Number(routeDraft.port) || 0;
+    let mode: "reality_self" | "reality_neighbor" | "caddy_proxy" =
+      "caddy_proxy";
+    let backendPort = enteredPort;
+    let proxyPort = 0;
 
-    if (routeDraft.mode === "reality_self") {
-      // Pure self-hosted decoy always routes to Caddy HTTPS port until an inbound adopts it.
-      backendPort = editingRoute?.inboundId ? editingRoute.backendPort : cHttps;
-    } else if (routeDraft.mode === "caddy_proxy") {
+    if (routeDraft.kind === "real_site") {
       if (
-        !backendPort ||
-        backendPort < 1 ||
-        backendPort > 65535 ||
-        backendPort === 80 ||
-        backendPort === 443 ||
-        backendPort === cHttp ||
-        backendPort === cHttps
+        !enteredPort ||
+        enteredPort < 1 ||
+        enteredPort > 65535 ||
+        enteredPort === 80 ||
+        enteredPort === 443 ||
+        enteredPort === cHttp ||
+        enteredPort === cHttps
       ) {
         toast.error(
-          `网站反代端口不能为网关端口 (80/443/${cHttp}/${cHttps})，请填写本地应用端口（如 3000 / 6366）`,
+          `业务反代端口不能为网关端口 (80/443/${cHttp}/${cHttps})，请填写本地应用端口（如 3000 / 5244 / 8080）`,
         );
 
         return;
       }
-    } else if (!backendPort || backendPort < 1 || backendPort > 65535) {
-      toast.error("请填写有效的本地节点监听端口 (1-65535)");
+      if (editingRoute && editingRoute.inboundId > 0) {
+        mode = "reality_self";
+        backendPort = editingRoute.backendPort;
+        proxyPort = enteredPort;
+      } else {
+        mode = "caddy_proxy";
+        backendPort = enteredPort;
+        proxyPort = 0;
+      }
+    } else if (routeDraft.kind === "static_decoy") {
+      mode = "reality_self";
+      backendPort = editingRoute?.inboundId ? editingRoute.backendPort : cHttps;
+      proxyPort = 0;
+    } else {
+      mode = "reality_neighbor";
+      proxyPort = 0;
+      if (!enteredPort || enteredPort < 1 || enteredPort > 65535) {
+        toast.error("请填写有效的本地节点监听端口 (1-65535)");
 
-      return;
+        return;
+      }
     }
     const res = await saveGatewayRoute({
       id: editingRoute?.id,
       nodeId,
       domain: routeDraft.domain.trim(),
-      mode: routeDraft.mode,
+      mode,
       backendPort,
+      proxyPort,
       decoyTemplate: routeDraft.decoy,
       useCfHeaders: routeDraft.cf,
       remark: routeDraft.remark.trim(),
@@ -618,6 +658,49 @@ export default function GatewayPage() {
         : FALLBACK_DECOY_TEMPLATES,
     [decoyTemplates],
   );
+
+  const certDaysByDomain = useMemo(() => {
+    const map = new Map<string, number>();
+
+    (st?.certs ?? []).forEach((c) => {
+      if (c.domain) map.set(c.domain.toLowerCase(), c.daysLeft);
+    });
+
+    return map;
+  }, [st?.certs]);
+
+  const routeCounts = useMemo(() => {
+    const c = {
+      all: routes.length,
+      real_site: 0,
+      static_decoy: 0,
+      neighbor: 0,
+    };
+
+    routes.forEach((r) => {
+      c[classifyRoute(r)] += 1;
+    });
+
+    return c;
+  }, [routes]);
+
+  const filteredRoutes = useMemo(
+    () =>
+      routeFilter === "all"
+        ? routes
+        : routes.filter((r) => classifyRoute(r) === routeFilter),
+    [routes, routeFilter],
+  );
+
+  const decoyNameById = useMemo(() => {
+    const map = new Map<string, string>();
+
+    decoyOptionList.forEach((t) => {
+      map.set(t.id, t.name.replace(/（内置）|（自定义）/g, ""));
+    });
+
+    return map;
+  }, [decoyOptionList]);
 
   return (
     <AnimatedPage className="space-y-3 px-3.5 py-3 lg:px-5 lg:py-3.5">
@@ -901,92 +984,280 @@ export default function GatewayPage() {
             </div>
           )}
 
-          {/* 443 SNI 分流与反代路由表 */}
+          {/* 443 反代与分流中心 */}
           <div className="overflow-hidden rounded-xl border border-border bg-content1 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-semibold text-foreground">
-                    443 SNI 分流与反代路由表
-                  </h2>
-                  <span className="rounded-full bg-default-100 px-2 py-0.5 font-mono text-[11px] text-default-600">
-                    {routes.length}
-                  </span>
+            <div className="space-y-2.5 border-b border-border px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-semibold text-foreground">
+                      443 反代与分流中心
+                    </h2>
+                    <span className="rounded-full bg-default-100 px-2 py-0.5 font-mono text-[11px] text-default-600">
+                      {routes.length}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-default-500">
+                    统一管理本机 443
+                    端口上的「真实业务站」「静态伪装站」与「邻居/外站透传」；真实业务站可直接作为
+                    Reality 伪装域名无缝复用。
+                  </p>
                 </div>
-                <p className="mt-0.5 text-[11px] text-default-500">
-                  在「节点」页开启 443 复用的 Reality
-                  节点会自动联动到这里；也可手动新增任意网站 / 面板的 HTTPS
-                  反代。
-                </p>
+                <Button
+                  color="primary"
+                  isDisabled={!nodeId}
+                  size="sm"
+                  startContent={<Plus className="h-3.5 w-3.5" />}
+                  onPress={() => openNewRoute("real_site")}
+                >
+                  添加反代 / 伪装站
+                </Button>
               </div>
-              <Button
-                color="primary"
-                isDisabled={!nodeId}
-                size="sm"
-                startContent={<Plus className="h-3.5 w-3.5" />}
-                onPress={openNewRoute}
-              >
-                新增反代 / 443 路由
-              </Button>
+
+              {/* 分类筛选胶囊 */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { key: "all", label: "全部", dot: "" },
+                    {
+                      key: "real_site",
+                      label: "真实业务站",
+                      dot: "bg-success",
+                    },
+                    {
+                      key: "static_decoy",
+                      label: "静态伪装站",
+                      dot: "bg-primary",
+                    },
+                    {
+                      key: "neighbor",
+                      label: "邻居/外站透传",
+                      dot: "bg-secondary",
+                    },
+                  ] as const
+                ).map((item) => {
+                  const active = routeFilter === item.key;
+
+                  return (
+                    <button
+                      key={item.key}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition ${
+                        active
+                          ? "border-primary/50 bg-primary/10 font-semibold text-primary"
+                          : "border-divider bg-surface-subtle/50 text-default-600 hover:border-default-400 hover:text-foreground"
+                      }`}
+                      type="button"
+                      onClick={() => setRouteFilter(item.key)}
+                    >
+                      {item.dot && (
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${item.dot}`}
+                        />
+                      )}
+                      <span>{item.label}</span>
+                      <span className="font-mono text-[10px] opacity-75">
+                        {routeCounts[item.key]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {routes.length === 0 ? (
+              <div className="flex flex-col items-center gap-3 p-6 text-center">
+                <p className="text-xs text-default-500">
+                  当前服务器暂无 443 路由。你可以先把本机网站做成 HTTPS
+                  反代（后续随时复用于 Reality），或直接创建静态伪装站。
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button
+                    color="primary"
+                    isDisabled={!nodeId}
+                    size="sm"
+                    startContent={<Globe className="h-3.5 w-3.5" />}
+                    variant="flat"
+                    onPress={() => openNewRoute("real_site")}
+                  >
+                    + 添加真实业务站反代
+                  </Button>
+                  <Button
+                    isDisabled={!nodeId}
+                    size="sm"
+                    startContent={<Sparkles className="h-3.5 w-3.5" />}
+                    variant="bordered"
+                    onPress={() => openNewRoute("static_decoy")}
+                  >
+                    + 创建静态伪装站
+                  </Button>
+                </div>
+              </div>
+            ) : filteredRoutes.length === 0 ? (
               <div className="p-4">
-                <EmptyHint text="当前服务器暂无 443 路由。可在「节点」页创建开启 443 复用的 Reality 节点，或点击右上角手动新增反代域名。" />
+                <EmptyHint text="当前分类下暂无路由，切换到「全部」查看其他类型。" />
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[660px] border-collapse text-left text-xs">
+                <table className="w-full min-w-[740px] border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-border bg-surface-header text-[11px] font-semibold text-default-600">
-                      <th className="px-4 py-2">域名 (SNI)</th>
-                      <th className="px-4 py-2">分流模式</th>
-                      <th className="px-4 py-2">本地后端</th>
-                      <th className="px-4 py-2">备注 / 来源</th>
+                      <th className="px-4 py-2">域名 / 类型 / 证书</th>
+                      <th className="px-4 py-2">443 流量走向</th>
+                      <th className="px-4 py-2">关联节点 / 备注</th>
                       <th className="px-4 py-2 text-right">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-divider">
-                    {routes.map((r) => {
-                      const meta =
-                        MODE_LABELS[r.mode] ?? MODE_LABELS.caddy_proxy;
+                    {filteredRoutes.map((r) => {
+                      const kind = classifyRoute(r);
+                      const hasReality =
+                        r.inboundId > 0 || r.mode === "reality_neighbor";
+                      const certDays = certDaysByDomain.get(
+                        r.domain.toLowerCase(),
+                      );
+                      const realAppPort =
+                        kind === "real_site"
+                          ? (r.proxyPort ?? 0) > 0
+                            ? r.proxyPort!
+                            : r.backendPort
+                          : 0;
+                      const tplLabel =
+                        decoyNameById.get(normalizeDecoyId(r.decoyTemplate)) ||
+                        "静态伪装站";
 
                       return (
                         <tr
                           key={r.id}
                           className="transition-colors hover:bg-surface-subtle"
                         >
-                          <td className="px-4 py-2.5 font-mono font-medium text-foreground">
-                            <div className="flex items-center gap-1.5">
-                              <Globe className="h-3.5 w-3.5 shrink-0 text-default-400" />
-                              <span>{r.domain}</span>
+                          <td className="px-4 py-2.5">
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1.5 font-mono font-medium text-foreground">
+                                <Globe className="h-3.5 w-3.5 shrink-0 text-default-400" />
+                                <span>{r.domain}</span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1">
+                                {kind === "real_site" && (
+                                  <Chip
+                                    color="success"
+                                    size="sm"
+                                    variant="flat"
+                                  >
+                                    真实业务站
+                                  </Chip>
+                                )}
+                                {kind === "static_decoy" && (
+                                  <Chip
+                                    color="primary"
+                                    size="sm"
+                                    variant="flat"
+                                  >
+                                    静态伪装站
+                                  </Chip>
+                                )}
+                                {kind === "neighbor" && (
+                                  <Chip
+                                    color="secondary"
+                                    size="sm"
+                                    variant="flat"
+                                  >
+                                    邻居/外站
+                                  </Chip>
+                                )}
+                                {hasReality && kind !== "neighbor" && (
+                                  <Chip
+                                    color="warning"
+                                    size="sm"
+                                    variant="flat"
+                                  >
+                                    + Reality 复用
+                                  </Chip>
+                                )}
+                                {kind === "neighbor" ? (
+                                  <span className="text-[10px] text-default-400">
+                                    不签证书
+                                  </span>
+                                ) : certDays !== undefined ? (
+                                  <span
+                                    className={`text-[10px] font-medium ${
+                                      certDays < 15
+                                        ? "text-warning-700"
+                                        : "text-success-700 dark:text-success"
+                                    }`}
+                                  >
+                                    SSL 剩 {certDays} 天
+                                  </span>
+                                ) : null}
+                              </div>
                             </div>
                           </td>
                           <td className="px-4 py-2.5">
-                            <Chip color={meta.color} size="sm" variant="flat">
-                              {meta.label}
-                            </Chip>
-                          </td>
-                          <td className="px-4 py-2.5 font-mono text-default-600">
-                            {r.mode === "reality_self" && !r.inboundId ? (
-                              <span className="text-default-500">
-                                Caddy 伪装站 (:{httpsPort})
+                            <div className="flex flex-wrap items-center gap-1 font-mono text-[11px] text-default-600">
+                              <span className="rounded bg-default-100 px-1.5 py-0.5 text-foreground">
+                                443
                               </span>
-                            ) : (
-                              <>
-                                127.0.0.1:{r.backendPort}
-                                {r.mode === "reality_self" && (
-                                  <span className="ml-1.5 text-[11px] text-default-400">
-                                    (回落 :{httpsPort})
+                              <ArrowRight className="h-3 w-3 text-default-400" />
+                              {kind === "neighbor" ? (
+                                <>
+                                  <span className="rounded bg-secondary/12 px-1.5 py-0.5 text-secondary-700 dark:text-secondary">
+                                    Xray :{r.backendPort}
                                   </span>
-                                )}
-                                {r.mode === "reality_neighbor" && (
-                                  <span className="ml-1.5 text-[11px] text-default-400">
-                                    (不签证书)
+                                  <span className="font-sans text-[10px] text-default-400">
+                                    （仅 SNI 透传）
                                   </span>
-                                )}
-                              </>
-                            )}
+                                </>
+                              ) : kind === "real_site" ? (
+                                hasReality ? (
+                                  <>
+                                    <span className="rounded bg-warning/15 px-1.5 py-0.5 text-warning-800 dark:text-warning">
+                                      Xray :{r.backendPort}
+                                    </span>
+                                    <ArrowRight className="h-3 w-3 text-default-400" />
+                                    <span className="rounded bg-default-100 px-1.5 py-0.5">
+                                      Caddy
+                                    </span>
+                                    <ArrowRight className="h-3 w-3 text-default-400" />
+                                    <span className="rounded bg-success/15 px-1.5 py-0.5 font-semibold text-success-800 dark:text-success">
+                                      :{realAppPort}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span className="rounded bg-default-100 px-1.5 py-0.5">
+                                      Caddy
+                                    </span>
+                                    <ArrowRight className="h-3 w-3 text-default-400" />
+                                    <span className="rounded bg-success/15 px-1.5 py-0.5 font-semibold text-success-800 dark:text-success">
+                                      :{realAppPort}
+                                    </span>
+                                  </>
+                                )
+                              ) : hasReality ? (
+                                <>
+                                  <span className="rounded bg-warning/15 px-1.5 py-0.5 text-warning-800 dark:text-warning">
+                                    Xray :{r.backendPort}
+                                  </span>
+                                  <ArrowRight className="h-3 w-3 text-default-400" />
+                                  <span className="rounded bg-default-100 px-1.5 py-0.5">
+                                    Caddy
+                                  </span>
+                                  <ArrowRight className="h-3 w-3 text-default-400" />
+                                  <span className="rounded bg-primary/10 px-1.5 py-0.5 font-sans text-primary">
+                                    {tplLabel}
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="rounded bg-default-100 px-1.5 py-0.5">
+                                    Caddy
+                                  </span>
+                                  <ArrowRight className="h-3 w-3 text-default-400" />
+                                  <span className="rounded bg-primary/10 px-1.5 py-0.5 font-sans text-primary">
+                                    {tplLabel}
+                                  </span>
+                                </>
+                              )}
+                            </div>
                           </td>
                           <td className="px-4 py-2.5 text-default-500">
                             {r.remark ||
@@ -994,6 +1265,18 @@ export default function GatewayPage() {
                           </td>
                           <td className="px-4 py-2.5 text-right">
                             <div className="inline-flex items-center gap-1.5">
+                              {kind !== "neighbor" &&
+                                !r.domain.startsWith("*.") && (
+                                  <a
+                                    className="inline-flex h-7 items-center gap-1 rounded-md border border-divider bg-content1 px-2 text-[11px] font-medium text-default-600 transition hover:border-primary/45 hover:text-primary"
+                                    href={`https://${r.domain}`}
+                                    rel="noopener noreferrer"
+                                    target="_blank"
+                                  >
+                                    访问
+                                    <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                )}
                               <RowActionButton onPress={() => openEditRoute(r)}>
                                 编辑
                               </RowActionButton>
@@ -1041,7 +1324,7 @@ export default function GatewayPage() {
       {/* Add / Edit Route Modal */}
       <Modal
         isOpen={routeModalOpen}
-        size="lg"
+        size="xl"
         onOpenChange={(open) => setRouteModalOpen(open)}
       >
         <ModalContent>
@@ -1049,13 +1332,87 @@ export default function GatewayPage() {
             <>
               <ModalHeader>
                 <span>
-                  {editingRoute ? "编辑 443 路由" : "新增 443 路由 / 网站反代"}
+                  {editingRoute ? "编辑 443 路由" : "添加反代 / 443 伪装站"}
                 </span>
               </ModalHeader>
               <ModalBody className="space-y-3">
+                {/* 3 张可视化场景卡 */}
+                <div className="space-y-1.5">
+                  <span className="text-xs font-medium text-default-600">
+                    选择路由类型
+                  </span>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {(
+                      [
+                        {
+                          key: "real_site",
+                          title: "① 真实业务站",
+                          desc: "反代本机服务（博客/网盘/AI），自动签 SSL；可兼作 Reality 伪装",
+                        },
+                        {
+                          key: "static_decoy",
+                          title: "② 静态伪装站",
+                          desc: "没真业务时用，自动签 SSL 托管精品静态模板",
+                        },
+                        {
+                          key: "neighbor",
+                          title: "③ 邻居 / 外站",
+                          desc: "仅 Nginx SNI 透传，不签证书（通常由节点页自动创建）",
+                        },
+                      ] as const
+                    ).map((card) => {
+                      const active = routeDraft.kind === card.key;
+                      const locked =
+                        Boolean(editingRoute?.inboundId) &&
+                        card.key === "neighbor";
+
+                      return (
+                        <button
+                          key={card.key}
+                          className={`rounded-lg border px-3 py-2 text-left transition ${
+                            active
+                              ? "border-primary bg-primary/10 text-primary shadow-xs"
+                              : "border-divider bg-content1 text-foreground hover:border-default-400"
+                          } ${locked ? "cursor-not-allowed opacity-45" : ""}`}
+                          disabled={locked}
+                          type="button"
+                          onClick={() =>
+                            setRouteDraft((prev) => ({
+                              ...prev,
+                              kind: card.key,
+                              port:
+                                card.key === "real_site"
+                                  ? prev.port &&
+                                    prev.port !== (httpsPort || "444")
+                                    ? prev.port
+                                    : "3000"
+                                  : card.key === "neighbor"
+                                    ? prev.port || "28443"
+                                    : "",
+                            }))
+                          }
+                        >
+                          <div className="text-xs font-semibold">
+                            {card.title}
+                          </div>
+                          <div className="mt-0.5 text-[10px] leading-snug opacity-75">
+                            {card.desc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <Input
                   label="域名 (SNI / HTTPS 访问域名)"
-                  placeholder="例如：decoy.vpsoso.com 或 panel.example.com"
+                  placeholder={
+                    routeDraft.kind === "real_site"
+                      ? "例如：blog.yourdomain.com 或 pan.yourdomain.com"
+                      : routeDraft.kind === "static_decoy"
+                        ? "例如：ai.yourdomain.com"
+                        : "例如：yahoo.com"
+                  }
                   size="sm"
                   value={routeDraft.domain}
                   variant="bordered"
@@ -1066,56 +1423,11 @@ export default function GatewayPage() {
                     }))
                   }
                 />
-                <Select
-                  label="分流模式"
-                  selectedKeys={[routeDraft.mode]}
-                  size="sm"
-                  variant="bordered"
-                  onSelectionChange={(keys) => {
-                    const k = String(
-                      Array.from(keys)[0] || "caddy_proxy",
-                    ) as RouteDraft["mode"];
 
-                    setRouteDraft((prev) => {
-                      let nextPort = prev.port;
-
-                      if (!editingRoute) {
-                        if (
-                          k === "reality_self" &&
-                          (!prev.port || prev.port === "8080")
-                        ) {
-                          nextPort = httpsPort || "444";
-                        } else if (
-                          k === "caddy_proxy" &&
-                          prev.port === (httpsPort || "444")
-                        ) {
-                          nextPort = "8080";
-                        }
-                      }
-
-                      return {
-                        ...prev,
-                        mode: k,
-                        port: nextPort,
-                      };
-                    });
-                  }}
-                >
-                  <SelectItem key="caddy_proxy">
-                    HTTPS 网站反代（Caddy 自动申请证书并反代本地端口）
-                  </SelectItem>
-                  <SelectItem key="reality_self">
-                    Reality · 自有伪装站（Nginx 443 分流至 Xray/sing-box，回落
-                    Caddy 伪装站）
-                  </SelectItem>
-                  <SelectItem key="reality_neighbor">
-                    Reality · 邻居/外站域名（Nginx 443 按 SNI 直接透明分发）
-                  </SelectItem>
-                </Select>
-                {routeDraft.mode === "reality_self" ? (
+                {routeDraft.kind === "static_decoy" ? (
                   <div className="space-y-3">
                     <div className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-default-600">
-                      自有伪装站由本机 Caddy（:{httpsPort || "444"}
+                      自有静态伪装站由本机 Caddy（:{httpsPort || "444"}
                       ）自动托管静态页并签发 SSL 证书，无需手动填端口；后续新建
                       Reality 节点绑定该域名时会自动接管分流。
                     </div>
@@ -1150,28 +1462,64 @@ export default function GatewayPage() {
                           setSubTab("decoy");
                         }}
                       >
-                        想要更逼真的专属伪装站？去「③ 伪装站点」上传 HTML / ZIP
-                        →
+                        预览或上传专属 HTML / ZIP 伪装站 → 前往「③ 伪装站点」
                       </button>
                     </div>
                   </div>
+                ) : routeDraft.kind === "real_site" ? (
+                  <div className="space-y-2.5">
+                    <Input
+                      description={`填写本机 Web 服务监听端口，不可填网关占用端口 80/443/${httpPort || "81"}/${httpsPort || "444"}；后续在「节点」页选「本机真实业务站」即可无损复用为 Reality 伪装`}
+                      label="本机业务服务端口"
+                      placeholder="例如：3000 / 5244 / 8080 / 8096"
+                      size="sm"
+                      value={routeDraft.port}
+                      variant="bordered"
+                      onChange={(e) =>
+                        setRouteDraft((prev) => ({
+                          ...prev,
+                          port: e.target.value,
+                        }))
+                      }
+                    />
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-default-400">常用端口速填：</span>
+                      {[
+                        { p: "3000", label: "3000 博客/Node" },
+                        { p: "5244", label: "5244 Alist" },
+                        { p: "8080", label: "8080 OpenWebUI" },
+                        { p: "8096", label: "8096 Emby" },
+                      ].map((s) => (
+                        <button
+                          key={s.p}
+                          className="rounded-md border border-divider bg-surface-subtle/60 px-2 py-0.5 text-default-600 transition hover:border-primary hover:text-primary"
+                          type="button"
+                          onClick={() =>
+                            setRouteDraft((prev) => ({ ...prev, port: s.p }))
+                          }
+                        >
+                          {s.label}
+                        </button>
+                      ))}
+                    </div>
+                    <Switch
+                      isSelected={routeDraft.cf}
+                      size="sm"
+                      onValueChange={(v) =>
+                        setRouteDraft((prev) => ({ ...prev, cf: v }))
+                      }
+                    >
+                      <span className="text-xs">
+                        套用 Cloudflare 反代头（透传 Host / X-Real-IP 并隐藏
+                        Server 头）
+                      </span>
+                    </Switch>
+                  </div>
                 ) : (
                   <Input
-                    description={
-                      routeDraft.mode === "caddy_proxy"
-                        ? `填写你本地应用监听的端口（如 3000 / 6366），不可填网关占用端口 80/443/${httpPort || "81"}/${httpsPort || "444"}`
-                        : "本地 Xray / sing-box 节点监听的 127.0.0.1 内部端口（仅 Nginx SNI 透传，不签证书）"
-                    }
-                    label={
-                      routeDraft.mode === "caddy_proxy"
-                        ? "反代目标端口（本机应用端口）"
-                        : "节点内部端口"
-                    }
-                    placeholder={
-                      routeDraft.mode === "caddy_proxy"
-                        ? "例如：3000 或 6366"
-                        : "例如：28443"
-                    }
+                    description="本地 Xray / sing-box 节点监听的 127.0.0.1 内部端口（仅 Nginx SNI 透传，不经过 Caddy，不签证书）"
+                    label="节点内部端口"
+                    placeholder="例如：28443"
                     size="sm"
                     value={routeDraft.port}
                     variant="bordered"
@@ -1183,22 +1531,10 @@ export default function GatewayPage() {
                     }
                   />
                 )}
-                {routeDraft.mode === "caddy_proxy" && (
-                  <Switch
-                    isSelected={routeDraft.cf}
-                    size="sm"
-                    onValueChange={(v) =>
-                      setRouteDraft((prev) => ({ ...prev, cf: v }))
-                    }
-                  >
-                    <span className="text-xs">
-                      套用 Cloudflare 反代头（透传 Host / X-Real-IP 并隐藏
-                      Server 头）
-                    </span>
-                  </Switch>
-                )}
+
                 <Input
                   label="备注（可选）"
+                  placeholder="例如：我的博客、Alist 网盘"
                   size="sm"
                   value={routeDraft.remark}
                   variant="bordered"

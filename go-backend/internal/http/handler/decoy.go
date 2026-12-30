@@ -64,38 +64,27 @@ func builtinDecoyTemplates() []decoyTemplateMeta {
 		{
 			ID:          "ai_hub",
 			Name:        "OpenWeights AI 开源模型镜像站",
-			Description: "内置模板 · 模拟大流量开源大模型权重下载页，附带 HuggingFace 302 下载跳转",
+			Description: "内置精品 · 模拟大流量开源大模型仓库（分类筛选 / 搜索 / SHA256 / CLI 拉取命令 + HuggingFace 302 跳转）",
 			Builtin:     true,
 			SizeBytes:   int64(len(builtinDecoyHTML("ai_hub"))),
 			FileCount:   1,
 		},
 		{
-			ID:          "cloud_status",
-			Name:        "EdgeNet 云监控状态页",
-			Description: "内置模板 · 模拟全球边缘节点监控与运行状态页",
+			ID:          "video_stream",
+			Name:        "VeloStream 4K 影音流媒体站",
+			Description: "内置精品 · 暗色 4K HDR 创作者视频门户（分类筛选 / 码率角标 / 交互式画质播放预览窗）",
 			Builtin:     true,
-			SizeBytes:   int64(len(builtinDecoyHTML("cloud_status"))),
+			SizeBytes:   int64(len(builtinDecoyHTML("video_stream"))),
 			FileCount:   1,
 		},
 		{
-			ID:          "minimal",
-			Name:        "极简静态学术镜像页",
-			Description: "内置模板 · 极轻量静态科研文档说明页",
+			ID:          "tech_blog",
+			Name:        "Systems & Craft 极客技术博客",
+			Description: "内置精品 · 杂志风工程博客与技术文档站（明暗切换 / 标签检索 / 点击阅读完整技术长文）",
 			Builtin:     true,
-			SizeBytes:   int64(len(builtinDecoyHTML("minimal"))),
+			SizeBytes:   int64(len(builtinDecoyHTML("tech_blog"))),
 			FileCount:   1,
 		},
-	}
-}
-
-func builtinDecoyHTML(id string) string {
-	switch id {
-	case "cloud_status":
-		return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>EdgeNet Status — All Systems Operational</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:48px 20px}.wrap{max-width:720px;margin:0 auto}.banner{background:#10b981;color:#fff;padding:16px 20px;border-radius:10px;font-weight:600;margin-bottom:24px}.row{background:#fff;border:1px solid #e2e8f0;padding:14px 18px;border-radius:8px;margin-bottom:10px;display:flex;justify-content:space-between}.ok{color:#059669;font-weight:500}</style></head><body><div class="wrap"><h1>EdgeNet Global Telemetry</h1><div class="banner">All Systems Operational — 99.98% 30-day uptime</div><div class="row"><span>North America Edge POP</span><span class="ok">Operational</span></div><div class="row"><span>Asia-Pacific Transit Backbone</span><span class="ok">Operational</span></div><div class="row"><span>Europe Anycast Ingress</span><span class="ok">Operational</span></div><div class="row"><span>DNS &amp; TLS Certificate Authority</span><span class="ok">Operational</span></div></div></body></html>`
-	case "minimal":
-		return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Research Mirror</title></head><body style="font-family:sans-serif;max-width:640px;margin:60px auto;color:#222"><h1>Static Archive Mirror</h1><p>This node serves read-only scientific datasets over HTTPS (HTTP/2 &amp; TLS 1.3).</p></body></html>`
-	default:
-		return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>OpenWeights Mirror — Edge Research CDN</title><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0b1120;color:#e2e8f0;margin:0;padding:48px 20px}.wrap{max-width:780px;margin:0 auto}h1{font-size:28px;margin-bottom:8px;color:#f8fafc}p.sub{color:#94a3b8;margin-top:0;margin-bottom:32px}.card{background:#111827;border:1px solid #1e293b;border-radius:12px;padding:18px 22px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center}.name{font-weight:600;color:#f1f5f9}.meta{font-size:13px;color:#64748b;margin-top:4px}a.btn{background:#2563eb;color:#fff;text-decoration:none;padding:8px 16px;border-radius:8px;font-size:13px;font-weight:500}footer{margin-top:40px;font-size:12px;color:#475569;text-align:center}</style></head><body><div class="wrap"><h1>OpenWeights Edge Mirror</h1><p class="sub">High-throughput HTTPS mirror for open-weight machine learning checkpoints.</p><div class="card"><div><div class="name">Meta-Llama-3.1-70B-Instruct (GGUF Q8_0)</div><div class="meta">Format: GGUF · SHA256 verified · Redirected via CDN</div></div><a class="btn" href="#">Download</a></div><div class="card"><div><div class="name">Meta-Llama-3.1-8B-Instruct (Safetensors)</div><div class="meta">Format: Safetensors · FP16 · Edge Accelerated</div></div><a class="btn" href="#">Download</a></div><footer>Status: Operational · TLS 1.3 + HTTP/2 Enabled</footer></div></body></html>`
 	}
 }
 
@@ -146,13 +135,10 @@ func (h *Handler) gatewayDecoyList(w http.ResponseWriter, r *http.Request) {
 	usage := make(map[string]int)
 	if routes, err := h.repo.ListGatewayRoutes(0); err == nil {
 		for _, rt := range routes {
-			if rt.Mode != "reality_self" {
+			if rt.Mode != "reality_self" || rt.ProxyPort > 0 {
 				continue
 			}
-			tpl := strings.TrimSpace(rt.DecoyTemplate)
-			if tpl == "" {
-				tpl = "ai_hub"
-			}
+			tpl := normalizeBuiltinDecoyID(rt.DecoyTemplate)
 			usage[tpl]++
 		}
 	}
@@ -453,8 +439,9 @@ func (h *Handler) gatewayDecoyPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(req.ID)
+	normID := normalizeBuiltinDecoyID(id)
 	for _, b := range builtinDecoyTemplates() {
-		if b.ID == id {
+		if b.ID == normID {
 			response.WriteJSON(w, response.OK(map[string]interface{}{
 				"id":      b.ID,
 				"name":    b.Name,

@@ -262,3 +262,47 @@ func TestManagerApplySyncsCustomDecoyArchiveAndPerTemplateRoot(t *testing.T) {
 		t.Fatalf("custom template Caddyfile should NOT include ai_hub huggingface redirects:\n%s", string(cad))
 	}
 }
+
+func TestRenderRealBusinessSiteAsRealityDecoy(t *testing.T) {
+	req := ApplyRequest{
+		Routes: []Route{
+			{
+				Domain:       "blog.vpsoso.com",
+				Mode:         ModeRealitySelf,
+				BackendPort:  18443,
+				ProxyPort:    3000,
+				UseCFHeaders: true,
+			},
+			{
+				Domain:        "video.vpsoso.com",
+				Mode:          ModeRealitySelf,
+				BackendPort:   18444,
+				DecoyTemplate: "video_stream",
+			},
+		},
+	}
+
+	ng, err := RenderNginxConfig(req)
+	if err != nil {
+		t.Fatalf("RenderNginxConfig failed: %v", err)
+	}
+	if !strings.Contains(ng, "blog.vpsoso.com") || !strings.Contains(ng, "reality_18443;") {
+		t.Fatalf("expected Nginx SNI routing to Xray reality_18443:\n%s", ng)
+	}
+
+	cad, err := RenderCaddyfile(req)
+	if err != nil {
+		t.Fatalf("RenderCaddyfile failed: %v", err)
+	}
+	if !strings.Contains(cad, "blog.vpsoso.com:444 {") || !strings.Contains(cad, "reverse_proxy 127.0.0.1:3000") || !strings.Contains(cad, "CF-Connecting-IP") {
+		t.Fatalf("expected Caddyfile to reverse_proxy real site 127.0.0.1:3000:\n%s", cad)
+	}
+	if !strings.Contains(cad, "video.vpsoso.com:444 {") || !strings.Contains(cad, "root * /var/www/vpsoso-decoy/video_stream") {
+		t.Fatalf("expected video_stream decoy root in Caddyfile:\n%s", cad)
+	}
+	for _, tpl := range []string{"ai_hub", "video_stream", "tech_blog", "cloud_status", "minimal"} {
+		if html := DecoyHTMLForTemplate(tpl); !strings.Contains(html, "<!DOCTYPE html>") {
+			t.Errorf("template %s returned invalid HTML", tpl)
+		}
+	}
+}

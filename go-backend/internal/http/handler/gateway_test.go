@@ -476,40 +476,49 @@ func TestKernelCapsXrayOutboundVersionCompat(t *testing.T) {
 	}
 }
 
-func TestSyncInboundGatewayRouteDoesNotClobberCaddyProxy(t *testing.T) {
+func TestRealityAdoptsCaddyProxyAndRestoresLosslessly(t *testing.T) {
 	h, r := setupLatencyHandler(t, "")
 	now := time.Now().UnixMilli()
-	node := model.Node{Name: "gw-protect", Secret: "sec-gw-protect", ServerIP: "198.51.100.77", Status: 1}
+	node := model.Node{Name: "gw-real-site", Secret: "sec-gw-real", ServerIP: "198.51.100.77", Status: 1}
 	if err := r.DB().Create(&node).Error; err != nil {
 		t.Fatal(err)
 	}
 
 	proxyRoute := model.GatewayRoute{
-		NodeID:      node.ID,
-		InboundID:   0,
-		Domain:      "blog.vpsoso.com",
-		Mode:        model.GatewayModeCaddyProxy,
-		BackendPort: 3000,
-		Remark:      "manual-blog-proxy",
-		Enabled:     1,
-		CreatedTime: now,
-		UpdatedTime: now,
+		NodeID:       node.ID,
+		InboundID:    0,
+		Domain:       "blog.vpsoso.com",
+		Mode:         model.GatewayModeCaddyProxy,
+		BackendPort:  3000,
+		UseCFHeaders: 1,
+		Remark:       "我的博客",
+		Enabled:      1,
+		CreatedTime:  now,
+		UpdatedTime:  now,
 	}
 	if err := r.SaveGatewayRoute(&proxyRoute); err != nil {
 		t.Fatal(err)
 	}
 
-	warn := h.syncInboundGatewayRoute(node.ID, 99, true, true, "self", "blog.vpsoso.com", 18443, "reality-conflict")
-	if warn == "" {
-		t.Fatalf("expected conflict warning when Reality inbound tries to claim a caddy_proxy domain")
+	// 1. A self-hosted Reality inbound adopts the existing real business website:
+	// Mode upgrades to reality_self, BackendPort becomes Xray :18443, ProxyPort preserves :3000!
+	_ = h.syncInboundGatewayRoute(node.ID, 99, true, true, "self", "blog.vpsoso.com", 18443, "reality-blog")
+	adopted, err := r.GetGatewayRouteByNodeDomain(node.ID, "blog.vpsoso.com")
+	if err != nil || adopted == nil {
+		t.Fatalf("expected adopted route, got %+v err=%v", adopted, err)
+	}
+	if adopted.Mode != model.GatewayModeRealitySelf || adopted.InboundID != 99 || adopted.BackendPort != 18443 || adopted.ProxyPort != 3000 || adopted.UseCFHeaders != 1 || adopted.Remark != "我的博客" {
+		t.Fatalf("unexpected adopted real-site Reality route: %+v", adopted)
 	}
 
-	after, err := r.GetGatewayRouteByNodeDomain(node.ID, "blog.vpsoso.com")
-	if err != nil || after == nil {
-		t.Fatalf("expected existing caddy_proxy route preserved, got %+v err=%v", after, err)
+	// 2. Deleting / releasing the Reality inbound losslessly restores pure caddy_proxy on :3000!
+	h.cleanupInboundGatewayRoute(node.ID, 99)
+	restored, err := r.GetGatewayRouteByNodeDomain(node.ID, "blog.vpsoso.com")
+	if err != nil || restored == nil {
+		t.Fatalf("expected real business site preserved after inbound removal, got %+v err=%v", restored, err)
 	}
-	if after.Mode != model.GatewayModeCaddyProxy || after.InboundID != 0 || after.BackendPort != 3000 {
-		t.Fatalf("caddy_proxy route was clobbered: %+v", after)
+	if restored.Mode != model.GatewayModeCaddyProxy || restored.InboundID != 0 || restored.BackendPort != 3000 || restored.ProxyPort != 0 || restored.UseCFHeaders != 1 {
+		t.Fatalf("expected lossless restore back to caddy_proxy :3000, got %+v", restored)
 	}
 }
 

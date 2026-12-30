@@ -132,6 +132,7 @@ func (r *Repository) exportInbounds() (*model.InboundsBackup, error) {
 			Domain:        rt.Domain,
 			Mode:          rt.Mode,
 			BackendPort:   rt.BackendPort,
+			ProxyPort:     rt.ProxyPort,
 			UseCFHeaders:  rt.UseCFHeaders,
 			DecoyTemplate: rt.DecoyTemplate,
 			Remark:        rt.Remark,
@@ -379,6 +380,7 @@ func importInbounds(tx *gorm.DB, b *model.InboundsBackup, now int64) (int, error
 			Domain:        rt.Domain,
 			Mode:          rt.Mode,
 			BackendPort:   rt.BackendPort,
+			ProxyPort:     rt.ProxyPort,
 			UseCFHeaders:  rt.UseCFHeaders,
 			DecoyTemplate: decoy,
 			Remark:        rt.Remark,
@@ -394,7 +396,7 @@ func importInbounds(tx *gorm.DB, b *model.InboundsBackup, now int64) (int, error
 		if err := tx.Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "id"}},
 			DoUpdates: clause.AssignmentColumns([]string{
-				"node_id", "inbound_id", "domain", "mode", "backend_port",
+				"node_id", "inbound_id", "domain", "mode", "backend_port", "proxy_port",
 				"use_cf_headers", "decoy_template", "remark", "enabled", "updated_time",
 			}),
 		}).Create(&item).Error; err != nil {

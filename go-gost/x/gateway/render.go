@@ -59,6 +59,11 @@ func ValidateRoute(r Route) error {
 	if r.BackendPort == 443 || r.BackendPort == 80 {
 		return fmt.Errorf("域名 %s 的后端端口不能为 80 或 443（会形成自环转发）", d)
 	}
+	if r.ProxyPort != 0 {
+		if r.ProxyPort < 1 || r.ProxyPort > 65535 || r.ProxyPort == 80 || r.ProxyPort == 443 {
+			return fmt.Errorf("域名 %s 的业务反代端口无效: %d", d, r.ProxyPort)
+		}
+	}
 	return nil
 }
 
@@ -207,7 +212,7 @@ var decoyTemplateIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 // DecoyRootForTemplate resolves the static site directory served by Caddy for a
 // given decoy template ID. Default "ai_hub" stays at baseDir for backwards compatibility.
 func DecoyRootForTemplate(baseDir, tpl string) string {
-	tpl = strings.TrimSpace(tpl)
+	tpl = NormalizeBuiltinTemplateID(tpl)
 	if tpl == "" || tpl == "ai_hub" {
 		return baseDir
 	}
@@ -250,15 +255,29 @@ func RenderCaddyfile(req ApplyRequest) (string, error) {
 		b.WriteString("\n")
 		switch r.Mode {
 		case ModeRealitySelf:
-			tpl := strings.TrimSpace(r.DecoyTemplate)
 			b.WriteString(fmt.Sprintf("%s:%d {\n", r.Domain, req.HTTPSPort))
-			b.WriteString(fmt.Sprintf("    root * %s\n", DecoyRootForTemplate(req.DecoyDir, tpl)))
-			b.WriteString("    encode gzip zstd\n")
-			if tpl == "" || tpl == "ai_hub" {
-				b.WriteString("    redir /download/llama-3.1-70b.bf16 https://huggingface.co/lmstudio-community/Meta-Llama-3.1-70B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-70B-Instruct-Q8_0.gguf 302\n")
-				b.WriteString("    redir /download/llama-3.1-8b.safetensors https://huggingface.co/meta-llama/Meta-Llama-3.1-8B-Instruct/resolve/main/model.safetensors 302\n")
+			if r.ProxyPort > 0 {
+				// Real local business website acting as the Reality fallback site!
+				if r.UseCFHeaders {
+					b.WriteString(fmt.Sprintf("    reverse_proxy 127.0.0.1:%d {\n", r.ProxyPort))
+					b.WriteString("        header_up Host {host}\n")
+					b.WriteString("        header_up X-Real-IP {http.request.header.CF-Connecting-IP}\n")
+					b.WriteString("        header_up X-Forwarded-For {http.request.header.X-Forwarded-For}\n")
+					b.WriteString("    }\n")
+					b.WriteString("    header -Server\n")
+				} else {
+					b.WriteString(fmt.Sprintf("    reverse_proxy 127.0.0.1:%d\n", r.ProxyPort))
+				}
+			} else {
+				tpl := NormalizeBuiltinTemplateID(r.DecoyTemplate)
+				b.WriteString(fmt.Sprintf("    root * %s\n", DecoyRootForTemplate(req.DecoyDir, tpl)))
+				b.WriteString("    encode gzip zstd\n")
+				if tpl == "" || tpl == "ai_hub" {
+					b.WriteString("    redir /download/llama-3.1-70b.bf16 https://huggingface.co/lmstudio-community/Meta-Llama-3.1-70B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-70B-Instruct-Q8_0.gguf 302\n")
+					b.WriteString("    redir /download/llama-3.1-8b.safetensors https://huggingface.co/meta-llama/Meta-Llama-3.1-8B-Instruct/resolve/main/model.safetensors 302\n")
+				}
+				b.WriteString("    file_server\n")
 			}
-			b.WriteString("    file_server\n")
 			b.WriteString("}\n")
 		case ModeCaddyProxy:
 			b.WriteString(fmt.Sprintf("%s:%d {\n", r.Domain, req.HTTPSPort))
@@ -281,85 +300,3 @@ func RenderCaddyfile(req ApplyRequest) (string, error) {
 
 	return b.String(), nil
 }
-
-// DecoyHTMLForTemplate returns the static HTML for a named decoy template.
-func DecoyHTMLForTemplate(name string) string {
-	switch strings.TrimSpace(name) {
-	case "cloud_status":
-		return CloudStatusDecoyHTML
-	case "minimal":
-		return MinimalDecoyHTML
-	default:
-		return DefaultDecoyHTML
-	}
-}
-
-// CloudStatusDecoyHTML is an infrastructure status page decoy template.
-const CloudStatusDecoyHTML = `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>EdgeNet Status — All Systems Operational</title>
-<style>
-  body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:48px 20px}
-  .wrap{max-width:720px;margin:0 auto}
-  .banner{background:#10b981;color:#fff;padding:16px 20px;border-radius:10px;font-weight:600;margin-bottom:24px}
-  .row{background:#fff;border:1px solid #e2e8f0;padding:14px 18px;border-radius:8px;margin-bottom:10px;display:flex;justify-content:space-between}
-  .ok{color:#059669;font-weight:500}
-</style>
-</head>
-<body><div class="wrap">
-  <h1>EdgeNet Global Telemetry</h1>
-  <div class="banner">All Systems Operational — 99.98% 30-day uptime</div>
-  <div class="row"><span>North America Edge POP</span><span class="ok">Operational</span></div>
-  <div class="row"><span>Asia-Pacific Transit Backbone</span><span class="ok">Operational</span></div>
-  <div class="row"><span>Europe Anycast Ingress</span><span class="ok">Operational</span></div>
-  <div class="row"><span>DNS & TLS Certificate Authority</span><span class="ok">Operational</span></div>
-</div></body></html>`
-
-// MinimalDecoyHTML is a lightweight academic documentation mirror page.
-const MinimalDecoyHTML = `<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><title>Research Mirror</title></head>
-<body style="font-family:sans-serif;max-width:640px;margin:60px auto;color:#222">
-<h1>Static Archive Mirror</h1>
-<p>This node serves read-only scientific datasets over HTTPS (HTTP/2 &amp; TLS 1.3).</p>
-</body></html>`
-
-// DefaultDecoyHTML is a clean, realistic open-source AI model mirror landing
-// page served on Caddy :444 when probes hit an own-domain Reality fallback.
-const DefaultDecoyHTML = `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>OpenWeights Mirror — Edge Research CDN</title>
-<style>
-  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0b1120;color:#e2e8f0;margin:0;padding:48px 20px}
-  .wrap{max-width:780px;margin:0 auto}
-  h1{font-size:28px;margin-bottom:8px;color:#f8fafc}
-  p.sub{color:#94a3b8;margin-top:0;margin-bottom:32px}
-  .card{background:#111827;border:1px solid #1e293b;border-radius:12px;padding:18px 22px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center}
-  .name{font-weight:600;color:#f1f5f9}
-  .meta{font-size:13px;color:#64748b;margin-top:4px}
-  a.btn{background:#2563eb;color:#fff;text-decoration:none;padding:8px 16px;border-radius:8px;font-size:13px;font-weight:500}
-  a.btn:hover{background:#1d4ed8}
-  footer{margin-top:40px;font-size:12px;color:#475569;text-align:center}
-</style>
-</head>
-<body>
-<div class="wrap">
-  <h1>OpenWeights Edge Mirror</h1>
-  <p class="sub">High-throughput HTTPS mirror for open-weight machine learning checkpoints.</p>
-  <div class="card">
-    <div><div class="name">Meta-Llama-3.1-70B-Instruct (GGUF Q8_0)</div><div class="meta">Format: GGUF · SHA256 verified · Redirected via CDN</div></div>
-    <a class="btn" href="/download/llama-3.1-70b.bf16">Download</a>
-  </div>
-  <div class="card">
-    <div><div class="name">Meta-Llama-3.1-8B-Instruct (Safetensors)</div><div class="meta">Format: Safetensors · FP16 · Edge Accelerated</div></div>
-    <a class="btn" href="/download/llama-3.1-8b.safetensors">Download</a>
-  </div>
-  <footer>Status: Operational · TLS 1.3 + HTTP/2 Enabled</footer>
-</div>
-</body>
-</html>
-`

@@ -295,15 +295,15 @@ func syncDecoyTemplates(baseDir string, archives map[string]string) error {
 	if err := ensureDecoySite(baseDir, "ai_hub"); err != nil {
 		return err
 	}
-	if err := ensureDecoySite(filepath.Join(baseDir, "cloud_status"), "cloud_status"); err != nil {
+	if err := ensureDecoySite(filepath.Join(baseDir, "video_stream"), "video_stream"); err != nil {
 		return err
 	}
-	if err := ensureDecoySite(filepath.Join(baseDir, "minimal"), "minimal"); err != nil {
+	if err := ensureDecoySite(filepath.Join(baseDir, "tech_blog"), "tech_blog"); err != nil {
 		return err
 	}
 	for tplID, b64 := range archives {
 		tplID = strings.TrimSpace(tplID)
-		if !decoyTemplateIDPattern.MatchString(tplID) || tplID == "ai_hub" || tplID == "cloud_status" || tplID == "minimal" {
+		if !decoyTemplateIDPattern.MatchString(tplID) || tplID == "ai_hub" || tplID == "video_stream" || tplID == "tech_blog" || tplID == "cloud_status" || tplID == "minimal" {
 			continue
 		}
 		rawZip, err := base64.StdEncoding.DecodeString(b64)

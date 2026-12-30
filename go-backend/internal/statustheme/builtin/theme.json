@@ -1,9 +1,9 @@
 {
-  "name": "FLYX 默认",
+  "name": "Vpsoso Box 默认探针",
   "short": "default",
-  "description": "FLYX 内置状态页：服务器卡片 / 列表、资源与连接数、延迟与回程、30 天可用率和历史图表",
+  "description": "Vpsoso Box 内置公开探针页：服务器卡片 / 列表、资源与连接数、三网延迟与回程、30 天可用率和历史图表",
   "version": "2.0.0",
-  "author": "kure29",
-  "url": "https://github.com/kure29/flyx",
+  "author": "6神 · Vpsoso Box",
+  "url": "https://vpsoso.com",
   "flyxApi": 1
 }

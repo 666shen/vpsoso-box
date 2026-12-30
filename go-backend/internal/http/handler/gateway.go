@@ -34,6 +34,7 @@ type gatewayRoutePayload struct {
 	Domain        string `json:"domain"`
 	Mode          string `json:"mode"`
 	BackendPort   int    `json:"backendPort"`
+	ProxyPort     int    `json:"proxyPort,omitempty"`
 	UseCFHeaders  bool   `json:"useCfHeaders,omitempty"`
 	DecoyTemplate string `json:"decoyTemplate,omitempty"`
 	Remark        string `json:"remark,omitempty"`
@@ -56,6 +57,7 @@ type gatewayRouteView struct {
 	Domain        string `json:"domain"`
 	Mode          string `json:"mode"`
 	BackendPort   int    `json:"backendPort"`
+	ProxyPort     int    `json:"proxyPort"`
 	UseCFHeaders  bool   `json:"useCfHeaders"`
 	DecoyTemplate string `json:"decoyTemplate"`
 	Remark        string `json:"remark"`
@@ -129,11 +131,12 @@ func (h *Handler) applyNodeGateway(nodeID int64) (interface{}, error) {
 			Domain:        r.Domain,
 			Mode:          r.Mode,
 			BackendPort:   r.BackendPort,
+			ProxyPort:     r.ProxyPort,
 			UseCFHeaders:  r.UseCFHeaders == 1,
 			DecoyTemplate: r.DecoyTemplate,
 			Remark:        r.Remark,
 		})
-		if r.Mode == model.GatewayModeRealitySelf && decoyIDPattern.MatchString(r.DecoyTemplate) {
+		if r.Mode == model.GatewayModeRealitySelf && r.ProxyPort == 0 && decoyIDPattern.MatchString(r.DecoyTemplate) {
 			if _, loaded := decoyArchives[r.DecoyTemplate]; !loaded {
 				if b64, ok := h.customDecoyArchiveBase64(r.DecoyTemplate); ok {
 					decoyArchives[r.DecoyTemplate] = b64
@@ -178,6 +181,20 @@ func (h *Handler) releaseOrDeleteInboundGatewayRoute(nodeID int64, route *model.
 		return nil
 	}
 	if route.Mode == model.GatewayModeRealitySelf {
+		// If this Reality route was piggybacking on a real business reverse-proxy
+		// website (ProxyPort > 0), losslessly restore it back to pure caddy_proxy!
+		if route.ProxyPort > 0 {
+			route.Mode = model.GatewayModeCaddyProxy
+			route.BackendPort = route.ProxyPort
+			route.ProxyPort = 0
+			route.InboundID = 0
+			route.Enabled = 1
+			if strings.HasPrefix(route.Remark, "节点联动:") {
+				route.Remark = ""
+			}
+			route.UpdatedTime = time.Now().UnixMilli()
+			return h.repo.SaveGatewayRoute(route)
+		}
 		settings, _ := h.ensureGatewaySettings(nodeID)
 		httpsPort := settings.HTTPSPort
 		if httpsPort <= 0 {
@@ -223,11 +240,12 @@ func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reus
 	}
 
 	// Check conflict with another route on the same node BEFORE mutating any existing route.
-	// Only adopt a standalone reality_self decoy route; never clobber a manual caddy_proxy
-	// website or a mismatched route mode.
+	// For reality_self, allow adopting BOTH standalone static decoy routes (reality_self)
+	// AND standalone real business websites (caddy_proxy -> seamlessly preserves ProxyPort!).
 	var adopted *model.GatewayRoute
 	if conflict, _ := h.repo.GetGatewayRouteByNodeDomain(nodeID, domain); conflict != nil && conflict.InboundID != inboundID {
-		if conflict.InboundID == 0 && conflict.Mode == gwMode && gwMode == model.GatewayModeRealitySelf {
+		if conflict.InboundID == 0 && gwMode == model.GatewayModeRealitySelf &&
+			(conflict.Mode == model.GatewayModeRealitySelf || conflict.Mode == model.GatewayModeCaddyProxy) {
 			adopted = conflict
 		} else if conflict.InboundID == 0 {
 			return fmt.Sprintf("域名 %s 已被该服务器的手动 443 路由（%s）占用，请勿重复使用", domain, conflict.Mode)
@@ -272,8 +290,18 @@ func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reus
 	if adopted != nil {
 		row.ID = adopted.ID
 		row.CreatedTime = adopted.CreatedTime
-		if adopted.DecoyTemplate != "" {
-			row.DecoyTemplate = adopted.DecoyTemplate
+		row.UseCFHeaders = adopted.UseCFHeaders
+		if adopted.Mode == model.GatewayModeCaddyProxy && adopted.BackendPort > 0 {
+			// Losslessly upgrade real business website into Reality + Caddy reverse_proxy fallback!
+			row.ProxyPort = adopted.BackendPort
+			if strings.TrimSpace(adopted.Remark) != "" {
+				row.Remark = adopted.Remark
+			}
+		} else {
+			row.ProxyPort = adopted.ProxyPort
+			if adopted.DecoyTemplate != "" {
+				row.DecoyTemplate = adopted.DecoyTemplate
+			}
 		}
 		if existing != nil && existing.ID != adopted.ID {
 			_ = h.releaseOrDeleteInboundGatewayRoute(nodeID, existing)
@@ -281,8 +309,13 @@ func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reus
 	} else if existing != nil {
 		row.ID = existing.ID
 		row.CreatedTime = existing.CreatedTime
+		row.ProxyPort = existing.ProxyPort
+		row.UseCFHeaders = existing.UseCFHeaders
 		if existing.DecoyTemplate != "" {
 			row.DecoyTemplate = existing.DecoyTemplate
+		}
+		if existing.ProxyPort > 0 && strings.TrimSpace(existing.Remark) != "" && !strings.HasPrefix(existing.Remark, "节点联动:") {
+			row.Remark = existing.Remark
 		}
 	}
 	if err := h.repo.SaveGatewayRoute(&row); err != nil {
@@ -603,6 +636,7 @@ func (h *Handler) gatewayRouteList(w http.ResponseWriter, r *http.Request) {
 			Domain:        row.Domain,
 			Mode:          row.Mode,
 			BackendPort:   row.BackendPort,
+			ProxyPort:     row.ProxyPort,
 			UseCFHeaders:  row.UseCFHeaders == 1,
 			DecoyTemplate: row.DecoyTemplate,
 			Remark:        row.Remark,
@@ -624,6 +658,7 @@ func (h *Handler) gatewayRouteSave(w http.ResponseWriter, r *http.Request) {
 		Domain        string `json:"domain"`
 		Mode          string `json:"mode"`
 		BackendPort   int    `json:"backendPort"`
+		ProxyPort     int    `json:"proxyPort"`
 		UseCFHeaders  bool   `json:"useCfHeaders"`
 		DecoyTemplate string `json:"decoyTemplate"`
 		Remark        string `json:"remark"`
@@ -661,6 +696,12 @@ func (h *Handler) gatewayRouteSave(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("网站反代目标端口不能为网关占用端口 (80/443/%d/%d)，请填写你的本地应用端口", settings.HTTPPort, httpsPort)))
 		return
 	}
+	if req.Mode == model.GatewayModeRealitySelf && req.ProxyPort != 0 {
+		if req.ProxyPort < 1 || req.ProxyPort > 65535 || req.ProxyPort == 80 || req.ProxyPort == 443 || req.ProxyPort == httpsPort || req.ProxyPort == settings.HTTPPort {
+			response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("真实业务反代端口不能为网关占用端口 (80/443/%d/%d)，请填写 1-65535 之间的本地应用端口", settings.HTTPPort, httpsPort)))
+			return
+		}
+	}
 
 	if dup, _ := h.repo.GetGatewayRouteByNodeDomain(req.NodeID, req.Domain); dup != nil && dup.ID != req.ID {
 		response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("域名 %s 在该服务器已存在", req.Domain)))
@@ -674,6 +715,7 @@ func (h *Handler) gatewayRouteSave(w http.ResponseWriter, r *http.Request) {
 		Domain:        req.Domain,
 		Mode:          req.Mode,
 		BackendPort:   req.BackendPort,
+		ProxyPort:     req.ProxyPort,
 		UseCFHeaders:  boolToInt(req.UseCFHeaders),
 		DecoyTemplate: firstNonEmpty(strings.TrimSpace(req.DecoyTemplate), "ai_hub"),
 		Remark:        strings.TrimSpace(req.Remark),
@@ -690,6 +732,11 @@ func (h *Handler) gatewayRouteSave(w http.ResponseWriter, r *http.Request) {
 		row.CreatedTime = existing.CreatedTime
 		row.InboundID = existing.InboundID
 		row.Enabled = existing.Enabled
+		// If editing a reality_self route that is currently bound to an active Reality inbound,
+		// preserve the inbound's Xray loopback port unless explicitly changed.
+		if existing.InboundID > 0 && req.Mode == model.GatewayModeRealitySelf && req.BackendPort == httpsPort && existing.BackendPort != httpsPort {
+			row.BackendPort = existing.BackendPort
+		}
 	}
 	if req.Enabled != nil {
 		row.Enabled = boolToInt(*req.Enabled)

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { toast } from "react-hot-toast";
 import { useNavigate } from "react-router-dom";
 import {
+  Activity,
   ChevronRight,
   Fingerprint,
   GitBranch,
@@ -250,6 +251,13 @@ export default function ProfilePage() {
       description: "入站→路由规则→出站链式编排",
       icon: GitBranch,
       onPress: go("/chain"),
+    },
+    {
+      key: "/probe",
+      label: "公开探针页",
+      description: "免登录实时探针开关、主题与公开链接",
+      icon: Activity,
+      onPress: go("/probe"),
     },
     {
       key: "/config",

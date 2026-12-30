@@ -401,6 +401,30 @@ body {
   background-repeat: no-repeat !important;
 }
 
+.admin-main-surface {
+  background-color: var(--background);
+}
+
+:root.has-custom-bg .admin-main-surface {
+  background-color: rgba(255, 253, 249, 0.72);
+  backdrop-filter: blur(8px);
+}
+
+:root.dark.has-custom-bg .admin-main-surface {
+  background-color: rgba(18, 16, 14, 0.74);
+  backdrop-filter: blur(8px);
+}
+
+:root.has-custom-bg aside.bg-surface-sidebar {
+  background-color: rgba(238, 231, 216, 0.84) !important;
+  backdrop-filter: blur(10px);
+}
+
+:root.dark.has-custom-bg aside.bg-surface-sidebar {
+  background-color: rgba(24, 21, 18, 0.86) !important;
+  backdrop-filter: blur(10px);
+}
+
 @layer utilities {
   .scrollbar-hide {
     /* IE and Edge */

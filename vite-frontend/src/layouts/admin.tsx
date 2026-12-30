@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
+  Activity,
   ChevronsLeft,
   ChevronsRight,
   GitBranch,
@@ -88,6 +89,11 @@ export default function AdminLayout({
       icon: <Rss className="h-4 w-4" strokeWidth={1.85} />,
     },
     {
+      path: "/probe",
+      label: "探针页",
+      icon: <Activity className="h-4 w-4" strokeWidth={1.85} />,
+    },
+    {
       path: "/config",
       section: "系统",
       label: "设置",
@@ -147,7 +153,7 @@ export default function AdminLayout({
 
   return (
     <div
-      className={`flex bg-background ${isMobile ? "min-h-screen" : "h-screen overflow-hidden"}`}
+      className={`flex bg-mesh-gradient ${isMobile ? "min-h-screen" : "h-screen overflow-hidden"}`}
     >
       {/* 移动端遮罩层 */}
       {isMobile && mobileMenuVisible && (
@@ -313,7 +319,7 @@ export default function AdminLayout({
 
       {/* 主内容区域：流式全宽铺满，消除左右大面积空白 */}
       <div
-        className={`relative flex min-w-0 flex-1 flex-col bg-background ${isMobile ? "min-h-0" : "h-full overflow-hidden"}`}
+        className={`admin-main-surface relative flex min-w-0 flex-1 flex-col ${isMobile ? "min-h-0" : "h-full overflow-hidden"}`}
       >
         {isMobile && (
           <header className="flex h-11 items-center gap-2 border-b border-border bg-surface-sidebar px-3">

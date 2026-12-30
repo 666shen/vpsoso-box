@@ -7,7 +7,6 @@ import type {
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
-  Activity,
   Archive,
   Bell,
   Gauge,
@@ -53,10 +52,6 @@ import {
   markInAppBack,
 } from "@/hooks/useRouteTransition";
 import { NotifySettings, notifySummary } from "@/pages/config/notify-card";
-import {
-  StatusPageSettings,
-  statusPageSummary,
-} from "@/pages/config/status-page-card";
 import {
   LATENCY_TARGETS_KEY,
   LatencySettings,
@@ -166,12 +161,6 @@ const CONFIG_ITEMS: ConfigItem[] = [
     key: "hide_footer_brand",
     label: "隐藏底部 Vpsoso Box 版权",
     description: "开启后页面底部不再显示 Vpsoso Box · 6神出品 · vpsoso.com",
-    type: "switch",
-  },
-  {
-    key: "forward_compact_mode",
-    label: "规则页面精简模式",
-    description: "规则列表使用 2.1.6-alpha8 的样式，对所有用户生效",
     type: "switch",
   },
   {
@@ -301,7 +290,6 @@ const getInitialConfigs = (): Record<string, string> => {
     "cloudflare_secret_key",
     "github_login_enabled",
     "github_oauth_client_id",
-    "forward_compact_mode",
     "monitor_tunnel_quality_enabled",
     TUNNEL_QUALITY_INTERVAL_CONFIG_KEY,
     "monitor_retention_days",
@@ -339,7 +327,6 @@ type SectionKey =
   | "network"
   | "latency"
   | "notify"
-  | "statuspage"
   | "backup"
   | "system";
 
@@ -351,7 +338,6 @@ const SECTIONS: Array<[SectionKey, string]> = [
   ["network", "服务器与监控"],
   ["latency", "延迟测试点"],
   ["notify", "通知"],
-  ["statuspage", "状态页"],
   ["backup", "备份与恢复"],
   ["system", "系统与升级"],
 ];
@@ -363,7 +349,6 @@ const SECTION_ICONS: Record<SectionKey, React.ReactNode> = {
   network: <Server />,
   latency: <Gauge />,
   notify: <Bell />,
-  statuspage: <Activity />,
   backup: <Archive />,
   system: <RefreshCw />,
 };
@@ -385,12 +370,6 @@ const SEARCH_EXTRA: Array<[SectionKey, string, string?]> = [
   ["notify", "Webhook", "Webhook 地址"],
   ["notify", "通知哪些事件（全局默认）"],
   ["notify", "每日汇总发送时间"],
-  ["statuspage", "状态页", "开启公开状态页"],
-  ["statuspage", "标题"],
-  ["statuspage", "显示哪些服务器"],
-  ["statuspage", "显示价格", "价格和付款周期"],
-  ["statuspage", "分组方式", "按分组或按地区"],
-  ["statuspage", "主题", "状态页主题"],
   ["backup", "导出数据", "JSON 备份"],
   ["backup", "导入数据"],
   ["backup", "数据库占用"],
@@ -410,12 +389,7 @@ const SECTION_CONFIG_KEYS: Partial<Record<SectionKey, string[]>> = {
     "app_favicon",
     "hide_footer_brand",
   ],
-  appearance: [
-    "app_bg_image",
-    "app_bg_image_light",
-    "app_bg_image_dark",
-    "forward_compact_mode",
-  ],
+  appearance: ["app_bg_image", "app_bg_image_light", "app_bg_image_dark"],
   security: [
     "captcha_enabled",
     "cloudflare_site_key",
@@ -1607,9 +1581,9 @@ export default function ConfigPage() {
   }
 
   const sectionChanged = (key: SectionKey) =>
-    (key === "notify" || key === "statuspage"
+    (key === "notify"
       ? Object.keys({ ...configs, ...originalConfigs }).filter((k) =>
-          k.startsWith(key === "notify" ? "notify_" : "status_page_"),
+          k.startsWith("notify_"),
         )
       : (SECTION_CONFIG_KEYS[key] ?? [])
     ).some((k) => configs[k] !== originalConfigs[k]);
@@ -1648,9 +1622,7 @@ export default function ConfigPage() {
     basic: `${configs.app_name || "未设置名称"} · ${
       configs.ip || "未填后端地址"
     }`,
-    appearance: `${describeBackground(configs.app_bg_image)} · 规则精简模式${onOff(
-      "forward_compact_mode",
-    )}`,
+    appearance: describeBackground(configs.app_bg_image),
     security: `登录验证码${onOff("captcha_enabled")} · GitHub 登录${onOff(
       "github_login_enabled",
     )} · 拉取内网订阅${onOff("fetch_allow_local", "允许", "禁止")}`,
@@ -1659,7 +1631,6 @@ export default function ConfigPage() {
     } 天 · GitHub 加速${onOff("github_proxy_enabled")}`,
     latency: latencySummary(configs),
     notify: notifySummary(configs),
-    statuspage: statusPageSummary(configs),
     backup: importing
       ? "正在导入..."
       : exporting
@@ -1782,7 +1753,6 @@ export default function ConfigPage() {
             title="外观"
           >
             {renderItem("app_bg_image")}
-            {renderItem("forward_compact_mode")}
             <SubHeading>主题（点选即生效，不需要保存）</SubHeading>
             <div className="[&_[data-slot=card-content]]:p-0! [&_h2]:hidden [&>[data-slot=card]]:rounded-none! [&>[data-slot=card]]:border-0! [&>[data-slot=card]]:bg-none! [&>[data-slot=card]]:shadow-none! [&>[data-slot=card]]:backdrop-blur-none!">
               <ThemeSettings />
@@ -1830,18 +1800,6 @@ export default function ConfigPage() {
             title="通知"
           >
             <NotifySettings
-              configs={configs}
-              originalConfigs={originalConfigs}
-              onChange={handleConfigChange}
-            />
-          </ConfigSection>
-
-          <ConfigSection
-            {...sectionProps("statuspage")}
-            summary={summaries.statuspage}
-            title="状态页"
-          >
-            <StatusPageSettings
               configs={configs}
               originalConfigs={originalConfigs}
               onChange={handleConfigChange}

@@ -1,0 +1,93 @@
+import type { ThemePackage } from "../types";
+
+const oceanTealTheme: ThemePackage = {
+  id: "ocean-teal",
+  name: "深邃青蓝（护眼极客）",
+  author: "Vpsoso Box",
+  version: "1.0.0",
+  description: "低饱和薄荷青灰与北欧深海暗色，长时间运维不疲劳",
+
+  tokens: {
+    light: {
+      "--background": "#f1f6f5",
+      "--foreground": "#0f2424",
+      "--border": "#d5e4e2",
+      "--input": "#bfd4d1",
+      "--ring": "#0d9488",
+      "--content1": "#ffffff",
+      "--divider": "#dceae8",
+      "--surface-sidebar": "#e6f0ee",
+      "--surface-header": "#eaf3f1",
+      "--surface-subtle": "#f5faf9",
+
+      "--default-50": "#f4f9f8",
+      "--default-100": "#e7f1ef",
+      "--default-200": "#d2e3e0",
+      "--default-300": "#b4ccc8",
+      "--default-400": "#7c9b96",
+      "--default-500": "#557470",
+      "--default-600": "#3f5956",
+      "--default-700": "#2c4240",
+      "--default-800": "#1c2e2c",
+      "--default-900": "#0f201e",
+
+      "--primary": "#0f766e",
+      "--primary-foreground": "#ffffff",
+      "--primary-50": "#f0fdfa",
+      "--primary-100": "#ccfbf1",
+      "--primary-200": "#99f6e4",
+      "--primary-300": "#5eead4",
+      "--primary-400": "#2dd4bf",
+      "--primary-500": "#14b8a6",
+      "--primary-600": "#0d9488",
+      "--primary-700": "#0f766e",
+      "--primary-800": "#115e59",
+      "--primary-900": "#134e4a",
+
+      "--secondary": "#0369a1",
+      "--secondary-foreground": "#ffffff",
+    },
+
+    dark: {
+      "--background": "#0a1214",
+      "--foreground": "#e6f2f1",
+      "--border": "#1b2e33",
+      "--input": "#253e45",
+      "--ring": "#14b8a6",
+      "--content1": "#101b1f",
+      "--divider": "#1a2b30",
+      "--surface-sidebar": "#0d1619",
+      "--surface-header": "#142328",
+      "--surface-subtle": "#132025",
+
+      "--default-50": "#0f1a1d",
+      "--default-100": "#16252a",
+      "--default-200": "#21363c",
+      "--default-300": "#314d55",
+      "--default-400": "#5a7c84",
+      "--default-500": "#83a4ac",
+      "--default-600": "#a9c4ca",
+      "--default-700": "#cce0e4",
+      "--default-800": "#e2eff2",
+      "--default-900": "#f2f9fa",
+
+      "--primary": "#14b8a6",
+      "--primary-foreground": "#06201d",
+      "--primary-50": "#134e4a",
+      "--primary-100": "#115e59",
+      "--primary-200": "#0f766e",
+      "--primary-300": "#0d9488",
+      "--primary-400": "#14b8a6",
+      "--primary-500": "#2dd4bf",
+      "--primary-600": "#5eead4",
+      "--primary-700": "#99f6e4",
+      "--primary-800": "#ccfbf1",
+      "--primary-900": "#f0fdfa",
+
+      "--secondary": "#38bdf8",
+      "--secondary-foreground": "#082032",
+    },
+  },
+};
+
+export default oceanTealTheme;

@@ -701,7 +701,7 @@ export default function StatusPage() {
         </div>
       ) : !data || !t ? (
         disabled ? (
-          <Notice title={error}>管理员可在「网站配置 → 状态页」中开启</Notice>
+          <Notice title={error}>管理员可在「分发 → 探针页」中开启</Notice>
         ) : (
           <Notice title={error || "状态数据暂时不可用"} onRetry={retry}>
             请稍后再试
@@ -903,7 +903,15 @@ export default function StatusPage() {
           <footer className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-default-500">
             <span>
               延迟为最近一次测试，回程每天检测一次 · 点击服务器查看历史 · 按{" "}
-              {data.timezone} 统计
+              {data.timezone} 统计 ·{" "}
+              <a
+                className="text-default-500 underline-offset-2 hover:text-foreground hover:underline"
+                href="https://vpsoso.com/"
+                rel="noopener noreferrer"
+                target="_blank"
+              >
+                Vpsoso Box · vpsoso.com
+              </a>
             </span>
             <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className="inline-flex items-center gap-1">
