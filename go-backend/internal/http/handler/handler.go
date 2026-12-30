@@ -80,6 +80,8 @@ type Handler struct {
 	statusHistory *statusHistoryCache
 	// statusThemes holds the status page's installed themes.
 	statusThemes *statustheme.Store
+	// decoyTemplatesDir holds uploaded custom Reality static decoy templates.
+	decoyTemplatesDir string
 	// geoip finds the country of a node's address; nil when detection is off.
 	geoip *geoip.DB
 	// regionNudge asks the region loop to look at the nodes again now.
@@ -293,6 +295,10 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/gateway/apply", h.gatewayApply)
 	mux.HandleFunc("/api/v1/gateway/certs", h.gatewayListCerts)
 	mux.HandleFunc("/api/v1/gateway/scan-neighbors", h.gatewayScanNeighbors)
+	mux.HandleFunc("/api/v1/gateway/decoy/list", h.gatewayDecoyList)
+	mux.HandleFunc("/api/v1/gateway/decoy/upload", h.gatewayDecoyUpload)
+	mux.HandleFunc("/api/v1/gateway/decoy/delete", h.gatewayDecoyDelete)
+	mux.HandleFunc("/api/v1/gateway/decoy/preview", h.gatewayDecoyPreview)
 	mux.HandleFunc("/api/v1/node/unlock-probe", h.nodeUnlockProbe)
 	mux.HandleFunc("/api/v1/inbound/list", h.inboundList)
 	mux.HandleFunc("/api/v1/inbound/create", h.inboundCreate)

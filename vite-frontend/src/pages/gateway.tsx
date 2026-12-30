@@ -1,6 +1,8 @@
 import type {
+  DecoyTemplateApiItem,
   GatewayRouteApiItem,
   GatewayStatusResponse,
+  KernelApiItem,
   NodeApiItem,
 } from "@/api/types";
 import type { InstallRequest } from "@/pages/inbound/kernel-panel";
@@ -21,6 +23,7 @@ import {
   Server,
   Settings2,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Wrench,
 } from "lucide-react";
@@ -30,8 +33,10 @@ import {
   controlGateway,
   deleteGatewayRoute,
   getGatewayStatus,
+  getKernelList,
   getNodeList,
   installGateway,
+  listGatewayDecoys,
   listGatewayRoutes,
   saveGatewayRoute,
   saveGatewaySettings,
@@ -46,6 +51,7 @@ import {
   StatusPill,
 } from "@/components/page-kit";
 import { useLatestRequest } from "@/hooks/use-latest-request";
+import { DecoySitesPanel } from "@/pages/gateway/decoy-panel";
 import { KernelsTab } from "@/pages/node/kernels-tab";
 import { NodeTunePanel } from "@/pages/node/tune-modal";
 import { Button } from "@/shadcn-bridge/heroui/button";
@@ -61,7 +67,7 @@ import {
 import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
 import { Switch } from "@/shadcn-bridge/heroui/switch";
 
-type ConfigTab = "kernels" | "gateway" | "tune";
+type ConfigTab = "kernels" | "gateway" | "decoy" | "tune";
 
 interface ServerConfigLocationState {
   tab?: ConfigTab;
@@ -74,14 +80,17 @@ const MODE_LABELS: Record<
   { label: string; color: "primary" | "secondary" | "success" }
 > = {
   reality_self: { label: "Reality · 自有伪装站", color: "primary" },
-  reality_neighbor: { label: "Reality · 邻居/外站", color: "secondary" },
+  reality_neighbor: {
+    label: "Reality · 邻居/外站 (仅SNI透传)",
+    color: "secondary",
+  },
   caddy_proxy: { label: "HTTPS 网站反代", color: "success" },
 };
 
-const DECOY_TEMPLATES = [
-  { key: "ai_hub", label: "OpenWeights AI 开源模型镜像站（推荐）" },
-  { key: "cloud_status", label: "EdgeNet 云监控状态页" },
-  { key: "minimal", label: "极简静态学术镜像页" },
+const FALLBACK_DECOY_TEMPLATES: Array<{ id: string; name: string }> = [
+  { id: "ai_hub", name: "OpenWeights AI 开源模型镜像站（内置）" },
+  { id: "cloud_status", name: "EdgeNet 云监控状态页（内置）" },
+  { id: "minimal", name: "极简静态学术镜像页（内置）" },
 ];
 
 interface RouteDraft {
@@ -176,6 +185,10 @@ export default function GatewayPage() {
     null,
   );
   const [routes, setRoutes] = useState<GatewayRouteApiItem[]>([]);
+  const [decoyTemplates, setDecoyTemplates] = useState<DecoyTemplateApiItem[]>(
+    [],
+  );
+  const [allKernels, setAllKernels] = useState<KernelApiItem[]>([]);
 
   // Settings modal state
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -218,11 +231,11 @@ export default function GatewayPage() {
   }, []);
 
   const loadGateway = useCallback(
-    async (id: number, withLogs = false) => {
+    async (id: number, withLogs = false, silent = false) => {
       if (!id) return;
       const isCurrent = isLatestGateway();
 
-      setLoading(true);
+      if (!silent) setLoading(true);
       try {
         const [res, routesRes] = await Promise.all([
           getGatewayStatus(id, withLogs),
@@ -242,22 +255,48 @@ export default function GatewayPage() {
             setNginxConfText(res.data.agent.nginxConfig || "尚未生成");
             setCaddyfileText(res.data.agent.caddyConfig || "尚未生成");
           }
-        } else {
+        } else if (!silent) {
           toast.error(res.msg || "获取 443 网关状态失败");
         }
         if (routesRes.code === 0 && Array.isArray(routesRes.data)) {
           setRoutes(routesRes.data);
         }
       } finally {
-        if (isCurrent()) setLoading(false);
+        if (!silent && isCurrent()) setLoading(false);
       }
     },
     [isLatestGateway],
   );
 
+  const loadDecoyTemplates = useCallback(async () => {
+    try {
+      const res = await listGatewayDecoys();
+
+      if (res.code === 0 && Array.isArray(res.data)) {
+        setDecoyTemplates(res.data);
+      }
+    } catch {
+      // keep fallback templates
+    }
+  }, []);
+
+  const loadKernelsSummary = useCallback(async () => {
+    try {
+      const res = await getKernelList();
+
+      if (res.code === 0 && Array.isArray(res.data)) {
+        setAllKernels(res.data);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     void loadNodes();
-  }, [loadNodes]);
+    void loadDecoyTemplates();
+    void loadKernelsSummary();
+  }, [loadNodes, loadDecoyTemplates, loadKernelsSummary]);
 
   // Immediately reset server-specific gateway state when switching servers so
   // previous server's status/routes/settings can never bleed into the new one.
@@ -274,8 +313,8 @@ export default function GatewayPage() {
   }, [nodeId]);
 
   useEffect(() => {
-    if (nodeId > 0 && subTab === "gateway") {
-      void loadGateway(nodeId, false);
+    if (nodeId > 0) {
+      void loadGateway(nodeId, false, subTab !== "gateway");
     }
   }, [nodeId, subTab, loadGateway]);
 
@@ -379,14 +418,40 @@ export default function GatewayPage() {
 
       return;
     }
-    const fallbackPort =
-      routeDraft.mode === "reality_self" ? Number(httpsPort) || 444 : 8080;
+    const cHttp = Number(httpPort) || 81;
+    const cHttps = Number(httpsPort) || 444;
+    let backendPort = Number(routeDraft.port) || 0;
+
+    if (routeDraft.mode === "reality_self") {
+      // Pure self-hosted decoy always routes to Caddy HTTPS port until an inbound adopts it.
+      backendPort = editingRoute?.inboundId ? editingRoute.backendPort : cHttps;
+    } else if (routeDraft.mode === "caddy_proxy") {
+      if (
+        !backendPort ||
+        backendPort < 1 ||
+        backendPort > 65535 ||
+        backendPort === 80 ||
+        backendPort === 443 ||
+        backendPort === cHttp ||
+        backendPort === cHttps
+      ) {
+        toast.error(
+          `网站反代端口不能为网关端口 (80/443/${cHttp}/${cHttps})，请填写本地应用端口（如 3000 / 6366）`,
+        );
+
+        return;
+      }
+    } else if (!backendPort || backendPort < 1 || backendPort > 65535) {
+      toast.error("请填写有效的本地节点监听端口 (1-65535)");
+
+      return;
+    }
     const res = await saveGatewayRoute({
       id: editingRoute?.id,
       nodeId,
       domain: routeDraft.domain.trim(),
       mode: routeDraft.mode,
-      backendPort: Number(routeDraft.port) || fallbackPort,
+      backendPort,
       decoyTemplate: routeDraft.decoy,
       useCfHeaders: routeDraft.cf,
       remark: routeDraft.remark.trim(),
@@ -433,130 +498,226 @@ export default function GatewayPage() {
     await loadGateway(nodeId, true);
   };
 
-  const configTabs: Array<{ key: ConfigTab; label: string }> = [
-    { key: "kernels", label: "① 内核管理" },
-    { key: "gateway", label: "② 443 网关" },
-    { key: "tune", label: "③ TCP 调优" },
+  const hasInstalledKernel = useMemo(
+    () =>
+      allKernels.some(
+        (k) =>
+          k.nodeId === nodeId &&
+          k.kernelType !== "gost" &&
+          k.status !== "removed",
+      ),
+    [allKernels, nodeId],
+  );
+  const gatewayInstalled = Boolean(st?.nginxInstalled && st?.caddyInstalled);
+
+  const configTabs: Array<{
+    key: ConfigTab;
+    label: string;
+    badge: React.ReactNode;
+  }> = [
+    {
+      key: "kernels",
+      label: "① 内核管理",
+      badge: hasInstalledKernel ? (
+        <span className="rounded bg-success/20 px-1.5 py-0.5 font-sans text-[10px] font-medium text-success-800 dark:text-success">
+          ✓ 已装
+        </span>
+      ) : (
+        <span className="rounded bg-warning/25 px-1.5 py-0.5 font-sans text-[10px] font-medium text-warning-800 dark:text-warning">
+          必装
+        </span>
+      ),
+    },
+    {
+      key: "gateway",
+      label: "② 443 网关",
+      badge: gatewayInstalled ? (
+        <span className="rounded bg-success/20 px-1.5 py-0.5 font-sans text-[10px] font-medium text-success-800 dark:text-success">
+          ✓ 已装
+        </span>
+      ) : (
+        <span className="rounded bg-default-200/80 px-1.5 py-0.5 font-sans text-[10px] font-medium text-default-600 dark:bg-default-100">
+          可选
+        </span>
+      ),
+    },
+    {
+      key: "decoy",
+      label: "③ 伪装站点",
+      badge: (
+        <span className="rounded bg-default-200/80 px-1.5 py-0.5 font-sans text-[10px] font-medium text-default-600 dark:bg-default-100">
+          全局·可选
+        </span>
+      ),
+    },
+    {
+      key: "tune",
+      label: "④ TCP 调优",
+      badge: (
+        <span className="rounded bg-primary/20 px-1.5 py-0.5 font-sans text-[10px] font-medium text-primary-700 dark:text-primary">
+          推荐
+        </span>
+      ),
+    },
   ];
+
+  const TAB_HINTS: Record<
+    ConfigTab,
+    {
+      icon: React.ReactNode;
+      tag: string;
+      tagClass: string;
+      benefit: string;
+      skip: string;
+    }
+  > = {
+    kernels: {
+      icon: <Cpu className="h-3.5 w-3.5 shrink-0 text-warning-700" />,
+      tag: "必装",
+      tagClass: "text-warning-700 dark:text-warning",
+      benefit:
+        "提供 Xray / sing-box 代理核心，装完即可搭建节点（默认已选兼容小火箭的 Xray v26.7.28；需要 Hysteria2 / TUIC 再装 sing-box）",
+      skip: "不装无法创建任何节点",
+    },
+    gateway: {
+      icon: <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-primary" />,
+      tag: "按需安装",
+      tagClass: "text-foreground",
+      benefit:
+        "让自有伪装站、多个 Reality 节点和普通 HTTPS 网站共用 443 端口并自动签 SSL 证书",
+      skip: "不装也能正常建节点（无域名时单个 Reality 可直接独占 443 或使用随机端口）",
+    },
+    decoy: {
+      icon: <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" />,
+      tag: "全局共享 · 按需上传",
+      tagClass: "text-foreground",
+      benefit:
+        "上传 AI 生成的大流量静态伪装页，配合「443 网关」让自有域名更逼真抗主动探测",
+      skip: "不传默认使用内置 3 套模板，不使用自有伪装域名可直接忽略",
+    },
+    tune: {
+      icon: <Gauge className="h-3.5 w-3.5 shrink-0 text-primary" />,
+      tag: "可选但推荐",
+      tagClass: "text-primary",
+      benefit:
+        "一键开启 BBR 拥塞控制与大窗口缓冲，明显改善跨国晚高峰丢包与提速",
+      skip: "不调也能正常连接，只是高延迟线路峰值速度可能偏低",
+    },
+  };
+  const activeHint = TAB_HINTS[subTab];
+
+  const decoyOptionList = useMemo(
+    () =>
+      decoyTemplates.length > 0
+        ? decoyTemplates.map((t) => ({
+            id: t.id,
+            name: `${t.name}${t.builtin ? "（内置）" : "（自定义）"}`,
+          }))
+        : FALLBACK_DECOY_TEMPLATES,
+    [decoyTemplates],
+  );
 
   return (
     <AnimatedPage className="space-y-3 px-3.5 py-3 lg:px-5 lg:py-3.5">
       <PageHeader
-        description="按单台服务器集中配置内核（Xray / sing-box）、443 复用网关与 TCP/BBR 调优"
-        extra={
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="flat"
-              onPress={() => navigate("/inbound")}
-            >
-              配置完成？去「节点」搭建 →
-            </Button>
-          </div>
-        }
+        description="按单台服务器集中配置内核（Xray / sing-box）、443 复用网关、伪装站点与 TCP/BBR 调优"
         title="服务器配置"
       />
 
       {/* 第一行 Tab：选择目标服务器 */}
-      <div className="rounded-xl border border-border bg-content1 px-3.5 py-2.5 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-default-600">
-            <Server className="h-3.5 w-3.5 text-primary" />
-            选择服务器：
-          </span>
-          {nodes.length === 0 ? (
-            <span className="text-xs text-default-400">
-              暂无服务器，请先在「服务器列表」添加并上线 Agent
+      <div
+        className={`rounded-xl border border-border bg-content1 px-3.5 py-2.5 shadow-[0_1px_2px_rgba(60,42,20,0.04)] transition ${
+          subTab === "decoy" ? "opacity-80" : ""
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-default-600">
+              <Server className="h-3.5 w-3.5 text-primary" />
+              选择服务器：
             </span>
-          ) : (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {nodes.map((n) => {
-                const selected = n.id === nodeId;
-                const online = n.status === 1;
-                const ip = nodePrimaryIp(n);
+            {nodes.length === 0 ? (
+              <span className="text-xs text-default-400">
+                暂无服务器，请先在「服务器列表」添加并上线 Agent
+              </span>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {nodes.map((n) => {
+                  const selected = n.id === nodeId;
+                  const online = n.status === 1;
+                  const ip = nodePrimaryIp(n);
 
-                return (
-                  <button
-                    key={n.id}
-                    className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition ${
-                      selected
-                        ? "border-primary bg-primary/10 font-semibold text-primary shadow-xs"
-                        : "border-divider bg-surface-subtle/50 text-default-700 hover:border-default-400 hover:bg-content1"
-                    }`}
-                    type="button"
-                    onClick={() => setNodeId(n.id)}
-                  >
-                    <span
-                      className={`h-2 w-2 rounded-full ${
-                        online ? "bg-success" : "bg-danger/70"
+                  return (
+                    <button
+                      key={n.id}
+                      className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition ${
+                        selected
+                          ? "border-primary bg-primary/10 font-semibold text-primary shadow-xs"
+                          : "border-divider bg-surface-subtle/50 text-default-700 hover:border-default-400 hover:bg-content1"
                       }`}
-                    />
-                    <span>{n.name}</span>
-                    {ip && (
-                      <span className="font-mono text-[11px] opacity-75">
-                        {ip}
-                      </span>
-                    )}
-                    {!online && (
-                      <span className="text-[10px] text-danger">离线</span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+                      type="button"
+                      onClick={() => setNodeId(n.id)}
+                    >
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          online ? "bg-success" : "bg-danger/70"
+                        }`}
+                      />
+                      <span>{n.name}</span>
+                      {ip && (
+                        <span className="font-mono text-[11px] opacity-75">
+                          {ip}
+                        </span>
+                      )}
+                      {!online && (
+                        <span className="text-[10px] text-danger">离线</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          {subTab === "decoy" && (
+            <span className="rounded-md bg-default-100 px-2 py-0.5 text-[11px] text-default-500">
+              当前为全局模板库，所有服务器共享，无需按服务器重复上传
+            </span>
           )}
         </div>
       </div>
 
-      {/* 第二行 Tab + 推荐配置顺序引导 */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border bg-content1 px-3.5 py-2 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
-        <PageTabs tabs={configTabs} value={subTab} onChange={setSubTab} />
+      {/* 第二行 Tab + 当前 Tab 精简说明 */}
+      <div className="space-y-2 rounded-xl border border-border bg-content1 px-3.5 py-2.5 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="[&_.page-tabs]:mb-0">
+            <PageTabs tabs={configTabs} value={subTab} onChange={setSubTab} />
+          </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-default-500">
-          <span className="font-medium text-default-600">推荐顺序：</span>
-          <button
-            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition ${
-              subTab === "kernels"
-                ? "bg-primary/12 font-medium text-primary"
-                : "hover:text-foreground"
-            }`}
-            type="button"
-            onClick={() => setSubTab("kernels")}
-          >
-            <Cpu className="h-3 w-3" />① 装内核
-          </button>
-          <ArrowRight className="h-3 w-3 text-default-400" />
-          <button
-            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition ${
-              subTab === "gateway"
-                ? "bg-primary/12 font-medium text-primary"
-                : "hover:text-foreground"
-            }`}
-            type="button"
-            onClick={() => setSubTab("gateway")}
-          >
-            <ShieldCheck className="h-3 w-3" />② 配 443 网关（按需）
-          </button>
-          <ArrowRight className="h-3 w-3 text-default-400" />
-          <button
-            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition ${
-              subTab === "tune"
-                ? "bg-primary/12 font-medium text-primary"
-                : "hover:text-foreground"
-            }`}
-            type="button"
-            onClick={() => setSubTab("tune")}
-          >
-            <Gauge className="h-3 w-3" />③ TCP 调优
-          </button>
-          <ArrowRight className="h-3 w-3 text-default-400" />
-          <button
-            className="rounded-md px-1.5 py-0.5 text-primary hover:underline"
-            type="button"
-            onClick={() => navigate("/inbound")}
-          >
-            ④ 去搭建节点
-          </button>
+          {hasInstalledKernel ? (
+            <Button
+              color="primary"
+              endContent={<ArrowRight className="h-3.5 w-3.5" />}
+              size="sm"
+              variant="flat"
+              onPress={() => navigate("/inbound")}
+            >
+              ✓ 内核已就绪，去「节点」搭建
+            </Button>
+          ) : (
+            <span className="text-[11px] text-default-500">
+              只需先安装 <strong className="text-foreground">① 内核</strong>
+              ，即可去「节点」搭建；其余三项均按需可选
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-surface-subtle/60 px-2.5 py-1.5 text-[11px] leading-relaxed text-default-600">
+          {activeHint.icon}
+          <span>
+            <strong className={activeHint.tagClass}>{activeHint.tag}：</strong>
+            {activeHint.benefit}；
+            <span className="text-default-500">{activeHint.skip}。</span>
+          </span>
         </div>
       </div>
 
@@ -566,6 +727,7 @@ export default function GatewayPage() {
           fixedNodeId={nodeId || undefined}
           installRequest={installReq}
           onInstallRequestHandled={() => setInstallReq(null)}
+          onKernelsLoaded={setAllKernels}
         />
       )}
 
@@ -644,7 +806,7 @@ export default function GatewayPage() {
                         <span className="font-mono">
                           {cleanCaddyVersion(st?.caddyVersion) || "未检测"}
                         </span>
-                        {st?.decoyReady && (
+                        {st?.caddyInstalled && st?.decoyReady && (
                           <span className="inline-flex items-center gap-1 text-success">
                             <CheckCircle2 className="h-3 w-3" />
                             伪装站就绪
@@ -804,11 +966,24 @@ export default function GatewayPage() {
                             </Chip>
                           </td>
                           <td className="px-4 py-2.5 font-mono text-default-600">
-                            127.0.0.1:{r.backendPort}
-                            {r.mode === "reality_self" && (
-                              <span className="ml-1.5 text-[11px] text-default-400">
-                                (回落 :{httpsPort})
+                            {r.mode === "reality_self" && !r.inboundId ? (
+                              <span className="text-default-500">
+                                Caddy 伪装站 (:{httpsPort})
                               </span>
+                            ) : (
+                              <>
+                                127.0.0.1:{r.backendPort}
+                                {r.mode === "reality_self" && (
+                                  <span className="ml-1.5 text-[11px] text-default-400">
+                                    (回落 :{httpsPort})
+                                  </span>
+                                )}
+                                {r.mode === "reality_neighbor" && (
+                                  <span className="ml-1.5 text-[11px] text-default-400">
+                                    (不签证书)
+                                  </span>
+                                )}
+                              </>
                             )}
                           </td>
                           <td className="px-4 py-2.5 text-default-500">
@@ -841,7 +1016,12 @@ export default function GatewayPage() {
         </div>
       )}
 
-      {/* 内容区：Tab 3 TCP 调优 */}
+      {/* 内容区：Tab 3 伪装站点（全局模板库） */}
+      {subTab === "decoy" && (
+        <DecoySitesPanel onChanged={() => void loadDecoyTemplates()} />
+      )}
+
+      {/* 内容区：Tab 4 TCP 调优 */}
       {subTab === "tune" && (
         <NodeTunePanel
           node={
@@ -930,39 +1110,76 @@ export default function GatewayPage() {
                     Reality · 邻居/外站域名（Nginx 443 按 SNI 直接透明分发）
                   </SelectItem>
                 </Select>
-                <Input
-                  description={
-                    routeDraft.mode === "caddy_proxy"
-                      ? "本地网站或面板监听端口（例如 Vpsoso Box 前端 6366 / 博客 3000）"
-                      : routeDraft.mode === "reality_self"
-                        ? `纯伪装站直接填 ${httpsPort || "444"}（直连 Caddy 展示伪装站并签发证书），后续新建 Reality 节点时会自动联动接管`
-                        : "本地 Xray / sing-box 入站监听的 127.0.0.1 端口"
-                  }
-                  label="本地后端端口"
-                  size="sm"
-                  value={routeDraft.port}
-                  variant="bordered"
-                  onChange={(e) =>
-                    setRouteDraft((prev) => ({ ...prev, port: e.target.value }))
-                  }
-                />
-                {routeDraft.mode === "reality_self" && (
-                  <Select
-                    label="内置伪装站模板（被探测时展示）"
-                    selectedKeys={[routeDraft.decoy]}
+                {routeDraft.mode === "reality_self" ? (
+                  <div className="space-y-3">
+                    <div className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-default-600">
+                      自有伪装站由本机 Caddy（:{httpsPort || "444"}
+                      ）自动托管静态页并签发 SSL 证书，无需手动填端口；后续新建
+                      Reality 节点绑定该域名时会自动接管分流。
+                    </div>
+                    <div className="space-y-1.5">
+                      <Select
+                        label="伪装站模板（被探测时展示）"
+                        selectedKeys={[
+                          decoyOptionList.some((t) => t.id === routeDraft.decoy)
+                            ? routeDraft.decoy
+                            : decoyOptionList[0].id,
+                        ]}
+                        size="sm"
+                        variant="bordered"
+                        onSelectionChange={(keys) =>
+                          setRouteDraft((prev) => ({
+                            ...prev,
+                            decoy: String(Array.from(keys)[0] || "ai_hub"),
+                          }))
+                        }
+                      >
+                        {decoyOptionList.map((t) => (
+                          <SelectItem key={t.id} textValue={t.name}>
+                            {t.name}
+                          </SelectItem>
+                        ))}
+                      </Select>
+                      <button
+                        className="text-[11px] text-primary hover:underline"
+                        type="button"
+                        onClick={() => {
+                          setRouteModalOpen(false);
+                          setSubTab("decoy");
+                        }}
+                      >
+                        想要更逼真的专属伪装站？去「③ 伪装站点」上传 HTML / ZIP
+                        →
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <Input
+                    description={
+                      routeDraft.mode === "caddy_proxy"
+                        ? `填写你本地应用监听的端口（如 3000 / 6366），不可填网关占用端口 80/443/${httpPort || "81"}/${httpsPort || "444"}`
+                        : "本地 Xray / sing-box 节点监听的 127.0.0.1 内部端口（仅 Nginx SNI 透传，不签证书）"
+                    }
+                    label={
+                      routeDraft.mode === "caddy_proxy"
+                        ? "反代目标端口（本机应用端口）"
+                        : "节点内部端口"
+                    }
+                    placeholder={
+                      routeDraft.mode === "caddy_proxy"
+                        ? "例如：3000 或 6366"
+                        : "例如：28443"
+                    }
                     size="sm"
+                    value={routeDraft.port}
                     variant="bordered"
-                    onSelectionChange={(keys) =>
+                    onChange={(e) =>
                       setRouteDraft((prev) => ({
                         ...prev,
-                        decoy: String(Array.from(keys)[0] || "ai_hub"),
+                        port: e.target.value,
                       }))
                     }
-                  >
-                    {DECOY_TEMPLATES.map((t) => (
-                      <SelectItem key={t.key}>{t.label}</SelectItem>
-                    ))}
-                  </Select>
+                  />
                 )}
                 {routeDraft.mode === "caddy_proxy" && (
                   <Switch

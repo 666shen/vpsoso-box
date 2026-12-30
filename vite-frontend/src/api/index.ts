@@ -23,6 +23,8 @@ import type {
   ServiceMonitorLimitsApiData,
   ServiceMonitorMutationPayload,
   MonitorNodeApiItem,
+  DecoyPreviewResponse,
+  DecoyTemplateApiItem,
   GatewayCertItem,
   GatewayRouteApiItem,
   GatewayStatusResponse,
@@ -1603,3 +1605,36 @@ export const scanRealityNeighbors = (payload: {
   Network.post<NeighborScanResponse>("/gateway/scan-neighbors", payload, {
     timeout: 95_000,
   });
+
+export const listGatewayDecoys = () =>
+  Network.post<DecoyTemplateApiItem[]>("/gateway/decoy/list");
+
+export async function uploadGatewayDecoy(
+  file: File,
+  name: string,
+  description?: string,
+  id?: string,
+): Promise<{ code: number; msg: string; data: DecoyTemplateApiItem | null }> {
+  const form = new FormData();
+
+  form.append("file", file);
+  if (name) form.append("name", name);
+  if (description) form.append("description", description);
+  if (id) form.append("id", id);
+  try {
+    const res = await axios.post("/gateway/decoy/upload", form, {
+      timeout: 60_000,
+      headers: { Authorization: getToken() ?? "" },
+    });
+
+    return res.data;
+  } catch (error) {
+    return { code: -1, msg: extractApiErrorMessage(error), data: null };
+  }
+}
+
+export const deleteGatewayDecoy = (id: string) =>
+  Network.post<{ deleted: boolean }>("/gateway/decoy/delete", { id });
+
+export const previewGatewayDecoy = (id: string) =>
+  Network.post<DecoyPreviewResponse>("/gateway/decoy/preview", { id });

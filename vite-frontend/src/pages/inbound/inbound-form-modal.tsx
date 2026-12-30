@@ -1,4 +1,5 @@
 import type {
+  DecoyTemplateApiItem,
   GatewayCertItem,
   GatewayRouteApiItem,
   InboundApiItem,
@@ -8,7 +9,15 @@ import type {
   NodeApiItem,
 } from "@/api/types";
 
-import { ChevronDown, ChevronRight, Radar } from "lucide-react";
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Info,
+  Radar,
+  ShieldAlert,
+  Wrench,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
 
@@ -21,6 +30,7 @@ import {
   type InboundForm,
   applyPreset,
   buildAutoInboundName,
+  emptyForm,
   isAutoName,
   passwordProtocols,
   presetsFor,
@@ -41,6 +51,7 @@ import {
   getGatewayStatus,
   installGateway,
   listGatewayCerts,
+  listGatewayDecoys,
   listGatewayRoutes,
   saveGatewayRoute,
   scanRealityNeighbors,
@@ -100,7 +111,9 @@ function nodeFamilyIP(node: NodeApiItem | undefined, v6: boolean): string {
 }
 
 /** Templates shown before "更多模板". */
-const PRESETS_SHOWN = 3;
+const PRESETS_SHOWN = 4;
+
+type GatewayInstallState = "loading" | "installed" | "uninstalled" | "unknown";
 
 export function InboundFormModal({
   isOpen,
@@ -121,10 +134,22 @@ export function InboundFormModal({
     Array<{ domain: string; daysLeft?: number }>
   >([]);
   const [quickDecoyDomain, setQuickDecoyDomain] = useState("");
+  const [quickDecoyTemplate, setQuickDecoyTemplate] = useState("ai_hub");
   const [quickDecoySaving, setQuickDecoySaving] = useState(false);
-  // New inbounds show only the essentials; editing opens the details.
+  const [decoyTemplates, setDecoyTemplates] = useState<DecoyTemplateApiItem[]>(
+    [],
+  );
+  const [gwState, setGwState] = useState<GatewayInstallState>("unknown");
+  const [gwHttpsPort, setGwHttpsPort] = useState(444);
+  const [gwInstalling, setGwInstalling] = useState(false);
+  // Only genuinely advanced/rare fields live inside the folded section.
   const advancedOpen = (f: InboundForm) =>
-    Boolean(f.id) || f.outboundIpStrategy !== "auto";
+    Boolean(f.id) &&
+    (f.outboundIpStrategy !== "auto" ||
+      f.relayOnly ||
+      f.acceptProxyProtocol ||
+      f.relayWhitelist ||
+      Boolean(f.rateUpMbps || f.rateDownMbps || f.extra.trim()));
   const [showAdvanced, setShowAdvanced] = useState(() => advancedOpen(initial));
   const [showAllPresets, setShowAllPresets] = useState(false);
   const isEdit = Boolean(initial.id);
@@ -229,6 +254,116 @@ export function InboundFormModal({
     }
   };
 
+  // Load custom & built-in decoy templates once when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    let alive = true;
+
+    void listGatewayDecoys()
+      .then((res) => {
+        if (alive && res.code === 0 && Array.isArray(res.data)) {
+          setDecoyTemplates(res.data);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      alive = false;
+    };
+  }, [isOpen]);
+
+  // Detect whether the selected server has native 443 Gateway (Nginx + Caddy) installed
+  useEffect(() => {
+    const nid = Number(form.nodeId) || 0;
+
+    if (!isOpen || !nid) {
+      setGwState("unknown");
+      setGwHttpsPort(444);
+
+      return;
+    }
+    let alive = true;
+
+    setGwState("loading");
+    void getGatewayStatus(nid, false)
+      .then((res) => {
+        if (!alive) return;
+        if (res.code === 0 && res.data) {
+          const agent = res.data.agent;
+          const installed = Boolean(
+            agent?.nginxInstalled && agent?.caddyInstalled,
+          );
+          const hp = res.data.settings?.httpsPort || 444;
+
+          setGwHttpsPort(hp);
+          setGwState(installed ? "installed" : "uninstalled");
+          // For brand-new Reality inbounds, align reuse443 cleanly with actual 443 Gateway availability
+          if (!isEdit) {
+            setForm((prev) => {
+              if (String(prev.nodeId) !== String(nid)) return prev;
+              if (prev.securityType !== "reality") return prev;
+              if (prev.realityMode === "self") return prev;
+              if (installed && !prev.reuse443) {
+                return { ...prev, reuse443: true, listen: "127.0.0.1" };
+              }
+              if (!installed && prev.reuse443) {
+                return {
+                  ...prev,
+                  reuse443: false,
+                  listen: prev.listen === "127.0.0.1" ? "::" : prev.listen,
+                };
+              }
+
+              return prev;
+            });
+          }
+        } else {
+          setGwState("unknown");
+        }
+      })
+      .catch(() => {
+        if (alive) setGwState("unknown");
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [isOpen, isEdit, form.nodeId]);
+
+  const handleQuickInstallGateway = async () => {
+    const nid = Number(form.nodeId) || 0;
+
+    if (!nid) {
+      toast.error("请先选择服务器");
+
+      return;
+    }
+    setGwInstalling(true);
+    try {
+      toast("正在为该服务器安装原生 Nginx + Caddy 443 网关，约需 30 秒...", {
+        icon: "⚙️",
+        duration: 5000,
+      });
+      const res = await installGateway(nid);
+
+      if (res.code === 0) {
+        toast.success("443 网关安装完成！现在可以开启「复用 443 端口」了");
+        setGwState("installed");
+        if (form.securityType === "reality") {
+          setForm((prev) => ({
+            ...prev,
+            reuse443: true,
+            listen: "127.0.0.1",
+          }));
+        }
+      } else {
+        toast.error(res.msg || "安装 443 网关失败");
+      }
+    } finally {
+      setGwInstalling(false);
+    }
+  };
+
   // Load existing 443 Gateway own decoy domains & Caddy certs for selected node
   useEffect(() => {
     const nid = Number(form.nodeId) || 0;
@@ -317,7 +452,7 @@ export function InboundFormModal({
         domain: dom,
         mode: "reality_self",
         backendPort: httpsPort,
-        decoyTemplate: "ai_hub",
+        decoyTemplate: quickDecoyTemplate || "ai_hub",
         useCfHeaders: false,
         remark: "自有伪装站",
         enabled: true,
@@ -329,6 +464,7 @@ export function InboundFormModal({
         return;
       }
       toast.success(`已配置自有伪装域名 ${dom} 并同步到 443 网关`);
+      setGwState("installed");
       setQuickDecoyDomain("");
       setForm((prev) => ({
         ...prev,
@@ -388,29 +524,57 @@ export function InboundFormModal({
     return borrowed(prevSecurity) ? "" : prevSni;
   };
 
+  const handleNodeChange = (nextNodeId: string) => {
+    setQuickDecoyDomain("");
+    setSelfDomains([]);
+    if (!isEdit) {
+      nameManuallyEditedRef.current = false;
+      lastAutoNameRef.current = "";
+    }
+    setForm((prev) => {
+      const defaultSni = caps?.defaults.realitySni || "yahoo.com";
+      const clearSelf = !isEdit && prev.realityMode === "self";
+
+      return {
+        ...prev,
+        nodeId: nextNodeId,
+        name: !isEdit ? "" : prev.name,
+        sni: clearSelf ? defaultSni : prev.sni,
+        realityMode: clearSelf ? "manual" : prev.realityMode,
+        realityDest: clearSelf ? `${defaultSni}:443` : prev.realityDest,
+        reuse443: clearSelf ? false : prev.reuse443,
+        listen: clearSelf ? "::" : prev.listen,
+      };
+    });
+  };
+
   const changeKernel = (kernelType: string) => {
     const info = caps?.kernels.find((k) => k.type === kernelType);
     const first = presetsFor(caps, kernelType)[0];
 
+    if (!isEdit) {
+      nameManuallyEditedRef.current = false;
+      lastAutoNameRef.current = "";
+    }
     setForm((prev) => {
-      const next: InboundForm = {
-        ...prev,
+      // Rebuild a completely clean form for the new kernel so ZERO residue leaks across kernels.
+      const base: InboundForm = {
+        ...emptyForm(caps, prev.nodeId),
+        id: prev.id,
         kernelType,
-        outboundIpStrategy:
-          kernelType === "xray" || kernelType === "singbox"
-            ? prev.outboundIpStrategy
-            : "auto",
+        enabled: prev.enabled,
       };
 
-      if (info?.protocols?.some((p) => p.protocol === prev.protocol)) {
-        return next;
+      if (first) {
+        return applyPreset(base, first, caps, {
+          gatewayInstalled: gwState === "installed",
+        });
       }
-      if (first) return applyPreset(next, first, caps);
       const proto = info?.protocols?.[0];
 
       return {
-        ...next,
-        protocol: proto?.protocol ?? prev.protocol,
+        ...base,
+        protocol: proto?.protocol ?? "vless",
         transportType: proto?.transports[0]?.type ?? "tcp",
         securityType: proto?.transports[0]?.securities[0] ?? "none",
       };
@@ -516,6 +680,13 @@ export function InboundFormModal({
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
         return "端口必须在 1-65535 之间";
       }
+    }
+    if (
+      form.securityType === "reality" &&
+      form.reuse443 &&
+      gwState === "uninstalled"
+    ) {
+      return "该服务器尚未安装 443 网关：若仅搭建单节点，请关闭「复用 443 端口」并把端口填 443；如需复用 443，请先点击「一键安装 443 网关」";
     }
     if (
       form.securityType === "tls" &&
@@ -652,7 +823,7 @@ export function InboundFormModal({
                     placeholder="选择服务器"
                     selectedKeys={form.nodeId ? [form.nodeId] : []}
                     onSelectionChange={(keys) =>
-                      set("nodeId", String(Array.from(keys)[0] ?? ""))
+                      handleNodeChange(String(Array.from(keys)[0] ?? ""))
                     }
                   >
                     {nodeOptions.map((n) => (
@@ -681,6 +852,43 @@ export function InboundFormModal({
                     ))}
                   </Select>
                 </div>
+
+                {form.nodeId && gwState !== "unknown" && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                      gwState === "installed"
+                        ? "border-success/30 bg-success/10 text-success-800 dark:text-success-400"
+                        : "border-divider bg-surface-subtle/70 text-default-600"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      {gwState === "installed" ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
+                      ) : (
+                        <Info className="h-3.5 w-3.5 shrink-0 text-primary" />
+                      )}
+                      <span>
+                        {gwState === "loading"
+                          ? "正在检测该服务器 443 网关状态..."
+                          : gwState === "installed"
+                            ? "该服务器已安装 443 网关（Nginx + Caddy）：Reality 节点将自动复用 443 端口"
+                            : "该服务器未安装 443 网关：单节点可直接监听 443（无需 Nginx）；如需自建伪装站或多域名共用 443 可一键安装"}
+                      </span>
+                    </div>
+                    {gwState === "uninstalled" && (
+                      <Button
+                        color="primary"
+                        isLoading={gwInstalling}
+                        size="sm"
+                        startContent={<Wrench className="h-3 w-3" />}
+                        variant="flat"
+                        onPress={() => void handleQuickInstallGateway()}
+                      >
+                        一键安装 443 网关
+                      </Button>
+                    )}
+                  </div>
+                )}
 
                 {form.nodeId && !installedKernel && (
                   <div className="flex items-center justify-between gap-3 rounded-lg bg-warning/10 px-3 py-2 text-sm">
@@ -730,9 +938,15 @@ export function InboundFormModal({
                                     : "border-divider hover:bg-default-50"
                                 }`}
                                 type="button"
-                                onClick={() =>
-                                  setForm((prev) => applyPreset(prev, p, caps))
-                                }
+                                onClick={() => {
+                                  nameManuallyEditedRef.current = false;
+                                  lastAutoNameRef.current = "";
+                                  setForm((prev) =>
+                                    applyPreset(prev, p, caps, {
+                                      gatewayInstalled: gwState === "installed",
+                                    }),
+                                  );
+                                }}
                               >
                                 <div className="text-sm">{p.label}</div>
                                 <div className="truncate text-xs text-default-400">
@@ -770,27 +984,46 @@ export function InboundFormModal({
                       set("name", val);
                     }}
                   />
-                  <Input
-                    description={
-                      form.reuse443 && form.securityType === "reality"
-                        ? "已开启 443 复用：对外分享统一走 443，此处为本机内部端口，留空自动分配即可"
-                        : undefined
-                    }
-                    label={
-                      form.reuse443 && form.securityType === "reality"
-                        ? "内部转发端口（对外固定 443）"
-                        : "端口"
-                    }
-                    placeholder={
-                      form.reuse443 && form.securityType === "reality"
-                        ? "留空自动分配（客户端连 443）"
-                        : "留空随机"
-                    }
-                    type="number"
-                    value={form.port}
-                    variant="bordered"
-                    onChange={(e) => set("port", e.target.value)}
-                  />
+                  <div className="space-y-1">
+                    <Input
+                      description={
+                        form.reuse443 && form.securityType === "reality"
+                          ? "已开启 443 复用：对外分享统一走 443，此处为本机内部端口，留空自动分配即可"
+                          : form.securityType === "reality" &&
+                              gwState === "uninstalled"
+                            ? "未装 443 网关时可直接填 443 独占监听，或留空随机端口"
+                            : undefined
+                      }
+                      endContent={
+                        form.securityType === "reality" &&
+                        !form.reuse443 &&
+                        gwState !== "installed" &&
+                        form.port !== "443" ? (
+                          <button
+                            className="shrink-0 whitespace-nowrap rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+                            type="button"
+                            onClick={() => set("port", "443")}
+                          >
+                            填 443
+                          </button>
+                        ) : undefined
+                      }
+                      label={
+                        form.reuse443 && form.securityType === "reality"
+                          ? "内部转发端口（对外固定 443）"
+                          : "端口"
+                      }
+                      placeholder={
+                        form.reuse443 && form.securityType === "reality"
+                          ? "留空自动分配（客户端连 443）"
+                          : "留空随机"
+                      }
+                      type="number"
+                      value={form.port}
+                      variant="bordered"
+                      onChange={(e) => set("port", e.target.value)}
+                    />
+                  </div>
                 </div>
 
                 {(form.protocol === "socks" || form.protocol === "http") && (
@@ -946,6 +1179,598 @@ export function InboundFormModal({
                   </div>
                 )}
 
+                {/* 核心协议参数（始终展开，绝不折叠） */}
+                {visionAllowed(form) && (
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      isSelected={form.flowVision}
+                      size="sm"
+                      onValueChange={(v) => set("flowVision", v)}
+                    />
+                    <span className="text-sm">启用 XTLS Vision 流控</span>
+                  </div>
+                )}
+
+                {form.protocol === "shadowsocks" && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Select
+                      label="加密方式"
+                      selectedKeys={[form.method]}
+                      onSelectionChange={(keys) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          method: String(Array.from(keys)[0] ?? prev.method),
+                          password: "",
+                        }))
+                      }
+                    >
+                      {(caps?.ssMethods ?? []).map((m) => (
+                        <SelectItem key={m} textValue={m}>
+                          {m}
+                        </SelectItem>
+                      ))}
+                    </Select>
+                    <Input
+                      description={
+                        form.method.startsWith("2022-")
+                          ? "SS2022 需要 base64 密钥，建议留空自动生成"
+                          : undefined
+                      }
+                      label="密码"
+                      placeholder="留空自动生成"
+                      value={form.password}
+                      variant="bordered"
+                      onChange={(e) => set("password", e.target.value)}
+                    />
+                  </div>
+                )}
+
+                {form.protocol !== "shadowsocks" &&
+                  (usernameProtocols.includes(form.protocol) ||
+                    passwordProtocols.includes(form.protocol)) && (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {usernameProtocols.includes(form.protocol) && (
+                        <Input
+                          label="用户名"
+                          placeholder="留空自动生成"
+                          value={form.username}
+                          variant="bordered"
+                          onChange={(e) => set("username", e.target.value)}
+                        />
+                      )}
+                      {passwordProtocols.includes(form.protocol) && (
+                        <Input
+                          label={form.protocol === "snell" ? "PSK" : "密码"}
+                          placeholder="留空自动生成"
+                          value={form.password}
+                          variant="bordered"
+                          onChange={(e) => set("password", e.target.value)}
+                        />
+                      )}
+                    </div>
+                  )}
+
+                {form.protocol === "snell" && (
+                  <Select
+                    description={
+                      form.kernelType === "singbox"
+                        ? "客户端使用的协议版本；sing-box 内置 Snell 需要 1.14 及以上，v6 的 PSK 至少 12 位"
+                        : "客户端使用的协议版本，要和服务器上的 Snell 一致"
+                    }
+                    label="Snell 版本"
+                    selectedKeys={[form.snellVersion || defaultSnellVersion]}
+                    onSelectionChange={(keys) =>
+                      set("snellVersion", String(Array.from(keys)[0] ?? "5"))
+                    }
+                  >
+                    {["6", "5", "4"].map((v) => (
+                      <SelectItem key={v} textValue={`v${v}`}>
+                        {`v${v}`}
+                      </SelectItem>
+                    ))}
+                  </Select>
+                )}
+
+                {(form.protocol === "hysteria2" ||
+                  form.protocol === "tuic") && (
+                  <Udp443AndCaddyCertBox
+                    form={form}
+                    nodeId={Number(form.nodeId) || 0}
+                    onApplyCert={(cert) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        certMode: "file",
+                        sni: cert.domain,
+                        certFile: cert.certFile,
+                        keyFile: cert.keyFile,
+                      }))
+                    }
+                    onToggleUdp443={(enabled) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        reuse443: enabled,
+                        port: enabled
+                          ? "443"
+                          : prev.port === "443"
+                            ? ""
+                            : prev.port,
+                        listen: enabled ? "::" : prev.listen,
+                      }))
+                    }
+                  />
+                )}
+
+                {form.protocol === "wireguard" && (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <Input
+                        description="服务端用同一网段的 .1"
+                        label="客户端地址"
+                        placeholder="10.66.66.2"
+                        value={form.wgPeerAddress}
+                        variant="bordered"
+                        onChange={(e) => set("wgPeerAddress", e.target.value)}
+                      />
+                      <Input
+                        label="MTU"
+                        placeholder="1420"
+                        value={form.wgMtu}
+                        variant="bordered"
+                        onChange={(e) => set("wgMtu", e.target.value)}
+                      />
+                    </div>
+                    <p className="text-xs text-default-500">
+                      密钥自动生成，所有人共用一份客户端配置（在“分享”里）；需要更换时用“换密钥”
+                    </p>
+                  </div>
+                )}
+
+                {form.protocol === "hysteria2" && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Input
+                      description="非客户端访问时返回此网站内容，留空不伪装"
+                      label="伪装网站（可选）"
+                      placeholder="https://www.bing.com"
+                      value={form.masquerade}
+                      variant="bordered"
+                      onChange={(e) => set("masquerade", e.target.value)}
+                    />
+                    <Input
+                      description="UDP 端口跳跃范围（需 nftables）"
+                      label="端口跳跃（可选）"
+                      placeholder="例如 20000-30000"
+                      value={form.portHopping}
+                      variant="bordered"
+                      onChange={(e) => set("portHopping", e.target.value)}
+                    />
+                  </div>
+                )}
+
+                {(form.transportType === "ws" ||
+                  form.transportType === "xhttp") && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <Input
+                      label="路径"
+                      placeholder="留空随机"
+                      value={form.path}
+                      variant="bordered"
+                      onChange={(e) => set("path", e.target.value)}
+                    />
+                    <Input
+                      label="Host（可选）"
+                      value={form.host}
+                      variant="bordered"
+                      onChange={(e) => set("host", e.target.value)}
+                    />
+                  </div>
+                )}
+                {form.transportType === "xhttp" && (
+                  <Select
+                    label="XHTTP 模式"
+                    selectedKeys={[form.xhttpMode]}
+                    onSelectionChange={(keys) =>
+                      set("xhttpMode", String(Array.from(keys)[0] ?? "auto"))
+                    }
+                  >
+                    {XHTTP_MODES.map((m) => (
+                      <SelectItem key={m} textValue={m}>
+                        {m}
+                      </SelectItem>
+                    ))}
+                  </Select>
+                )}
+                {form.transportType === "grpc" && (
+                  <Input
+                    label="gRPC serviceName"
+                    placeholder="grpc"
+                    value={form.serviceName}
+                    variant="bordered"
+                    onChange={(e) => set("serviceName", e.target.value)}
+                  />
+                )}
+
+                {form.securityType === "reality" && (
+                  <div className="space-y-3 rounded-lg border border-divider p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-medium">
+                          Reality 伪装与 443 复用
+                        </p>
+                        <p className="text-[11px] text-default-500">
+                          有自己的域名选 ①；没域名选 ② 扫邻居或 ③ 手动填（默认
+                          yahoo.com）。
+                        </p>
+                      </div>
+                      <Switch
+                        isSelected={form.reuse443}
+                        size="sm"
+                        onValueChange={(v) => {
+                          setForm((prev) => ({
+                            ...prev,
+                            reuse443: v,
+                            listen: v ? "127.0.0.1" : "::",
+                            realityMode:
+                              prev.realityMode || (v ? "self" : "manual"),
+                            realityDest:
+                              v &&
+                              (prev.realityMode === "self" || !prev.realityMode)
+                                ? `127.0.0.1:${gwHttpsPort}`
+                                : prev.realityDest,
+                          }));
+                        }}
+                      >
+                        <span className="text-xs font-medium">
+                          复用 443 端口
+                        </span>
+                      </Switch>
+                    </div>
+
+                    {form.reuse443 &&
+                      gwState === "uninstalled" &&
+                      form.realityMode !== "self" && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-800 dark:text-warning-300">
+                          <div className="flex items-start gap-1.5">
+                            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                            <span>
+                              本机尚未安装 443 网关：若仅建单节点，请关闭「复用
+                              443」并直接把端口填{" "}
+                              <strong className="font-mono">443</strong>
+                              ；若需多域名共用 443，请先一键安装网关。
+                            </span>
+                          </div>
+                          <Button
+                            color="warning"
+                            isLoading={gwInstalling}
+                            size="sm"
+                            variant="flat"
+                            onPress={() => void handleQuickInstallGateway()}
+                          >
+                            一键安装 443 网关
+                          </Button>
+                        </div>
+                      )}
+
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                      {(
+                        [
+                          {
+                            key: "self",
+                            title: "① 自己建伪装域名",
+                            desc: "有自己的域名推荐，自动配伪装站",
+                          },
+                          {
+                            key: "neighbor",
+                            title: "② 邻居域名",
+                            desc: "没域名推荐，探测同网段真实站点",
+                          },
+                          {
+                            key: "manual",
+                            title: "③ 手动填域名",
+                            desc: "默认 yahoo.com，可自由填写",
+                          },
+                        ] as const
+                      ).map((mode) => {
+                        const currentMode =
+                          form.realityMode === "self"
+                            ? "self"
+                            : form.realityMode === "neighbor"
+                              ? "neighbor"
+                              : "manual";
+                        const active = currentMode === mode.key;
+
+                        return (
+                          <button
+                            key={mode.key}
+                            className={`rounded-lg border px-2.5 py-2 text-left transition ${
+                              active
+                                ? "border-primary bg-primary/10 text-primary shadow-xs"
+                                : "border-divider bg-content1 text-foreground hover:border-default-400"
+                            }`}
+                            type="button"
+                            onClick={() => {
+                              const defaultSni =
+                                caps?.defaults.realitySni || "yahoo.com";
+
+                              if (mode.key === "self") {
+                                const firstOwn = selfDomains[0]?.domain || "";
+
+                                setForm((prev) => {
+                                  const isDefaultOrEmpty =
+                                    !prev.sni.trim() ||
+                                    prev.sni.trim().toLowerCase() ===
+                                      defaultSni.toLowerCase();
+
+                                  return {
+                                    ...prev,
+                                    realityMode: "self",
+                                    reuse443: true,
+                                    listen: "127.0.0.1",
+                                    sni: isDefaultOrEmpty ? firstOwn : prev.sni,
+                                    realityDest: `127.0.0.1:${gwHttpsPort}`,
+                                  };
+                                });
+                              } else if (mode.key === "neighbor") {
+                                setForm((prev) => {
+                                  const wasSelfOrDefault =
+                                    prev.realityMode === "self" ||
+                                    prev.sni.trim().toLowerCase() ===
+                                      defaultSni.toLowerCase();
+                                  const keepReuse = gwState === "installed";
+
+                                  return {
+                                    ...prev,
+                                    realityMode: "neighbor",
+                                    reuse443: keepReuse,
+                                    listen: keepReuse ? "127.0.0.1" : "::",
+                                    sni: wasSelfOrDefault ? "" : prev.sni,
+                                    realityDest: wasSelfOrDefault
+                                      ? ""
+                                      : prev.realityDest.startsWith(
+                                            "127.0.0.1:",
+                                          )
+                                        ? prev.sni
+                                          ? `${prev.sni}:443`
+                                          : ""
+                                        : prev.realityDest,
+                                  };
+                                });
+                              } else {
+                                setForm((prev) => {
+                                  const keepReuse = gwState === "installed";
+                                  const nextSniVal =
+                                    prev.realityMode === "self"
+                                      ? defaultSni
+                                      : prev.sni || defaultSni;
+
+                                  return {
+                                    ...prev,
+                                    realityMode: "manual",
+                                    reuse443: keepReuse,
+                                    listen: keepReuse ? "127.0.0.1" : "::",
+                                    sni: nextSniVal,
+                                    realityDest: prev.realityDest.startsWith(
+                                      "127.0.0.1:",
+                                    )
+                                      ? `${nextSniVal}:443`
+                                      : prev.realityDest,
+                                  };
+                                });
+                              }
+                            }}
+                          >
+                            <div className="text-xs font-semibold">
+                              {mode.title}
+                            </div>
+                            <div className="mt-0.5 text-[10px] opacity-75">
+                              {mode.desc}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {form.realityMode === "self" && (
+                      <div className="space-y-2 rounded-md border border-primary/25 bg-primary/5 p-2.5 text-xs">
+                        {selfDomains.length > 0 ? (
+                          <div className="space-y-1.5">
+                            <span className="font-medium text-primary-700 dark:text-primary">
+                              本机已配置的伪装域名（点击直接选用）：
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {selfDomains.map((d) => {
+                                const picked =
+                                  form.sni.trim().toLowerCase() === d.domain;
+
+                                return (
+                                  <button
+                                    key={d.domain}
+                                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition ${
+                                      picked
+                                        ? "border-primary bg-primary text-primary-foreground"
+                                        : "border-primary/35 bg-content1 text-foreground hover:bg-primary/10"
+                                    }`}
+                                    type="button"
+                                    onClick={() =>
+                                      setForm((prev) => ({
+                                        ...prev,
+                                        sni: d.domain,
+                                        reuse443: true,
+                                        listen: "127.0.0.1",
+                                        realityDest: `127.0.0.1:${gwHttpsPort}`,
+                                      }))
+                                    }
+                                  >
+                                    <span>{d.domain}</span>
+                                    {d.daysLeft !== undefined && (
+                                      <span className="text-[10px] opacity-80">
+                                        剩{d.daysLeft}天
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-default-600">
+                            本机暂未配置自有伪装域名。在下方填入已解析到本机的域名并点「确定并配置」：系统将自动安装
+                            Nginx + Caddy（若未安装）并同步写入「配置 → 443
+                            网关」。
+                          </p>
+                        )}
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,11rem)_auto]">
+                          <Input
+                            aria-label="新增自有伪装域名"
+                            placeholder="已解析到本机的域名，如 decoy.yourdomain.com"
+                            size="sm"
+                            value={quickDecoyDomain}
+                            variant="bordered"
+                            onChange={(e) =>
+                              setQuickDecoyDomain(e.target.value)
+                            }
+                          />
+                          <select
+                            aria-label="选择伪装站模板"
+                            className="h-9 rounded-lg border border-divider bg-content1 px-2 text-xs text-foreground"
+                            value={quickDecoyTemplate}
+                            onChange={(e) =>
+                              setQuickDecoyTemplate(e.target.value)
+                            }
+                          >
+                            {(decoyTemplates.length > 0
+                              ? decoyTemplates
+                              : [
+                                  {
+                                    id: "ai_hub",
+                                    name: "AI 模型镜像站",
+                                    builtin: true,
+                                  },
+                                  {
+                                    id: "cloud_status",
+                                    name: "云监控状态页",
+                                    builtin: true,
+                                  },
+                                  {
+                                    id: "minimal",
+                                    name: "极简学术镜像",
+                                    builtin: true,
+                                  },
+                                ]
+                            ).map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name}
+                                {t.builtin ? "（内置）" : "（自定义）"}
+                              </option>
+                            ))}
+                          </select>
+                          <Button
+                            className="shrink-0"
+                            color="primary"
+                            isDisabled={!quickDecoyDomain.trim()}
+                            isLoading={quickDecoySaving}
+                            size="sm"
+                            variant="flat"
+                            onPress={() => void handleQuickConfigureSelfDecoy()}
+                          >
+                            {selfDomains.length > 0
+                              ? "新增并选用"
+                              : "确定并配置"}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
+                    {form.realityMode === "neighbor" && (
+                      <RealityNeighborModalTrigger
+                        agentVersion={String(selectedNode?.version ?? "")}
+                        nodeId={Number(form.nodeId) || 0}
+                        nodeIp={shareV4}
+                        nodeName={selectedNode?.name || ""}
+                        onPick={(dom) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            sni: dom,
+                            realityDest: `${dom}:443`,
+                          }))
+                        }
+                      />
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <Input
+                        description={
+                          form.realityMode === "self"
+                            ? "已解析到本机的自有域名（对外自动走 443）"
+                            : form.realityMode === "neighbor"
+                              ? "点上方按钮探测并一键填入邻居域名"
+                              : "支持 TLS 1.3 + H2 的公网域名（默认 yahoo.com）"
+                        }
+                        label="伪装域名 (SNI)"
+                        placeholder={
+                          form.realityMode === "self"
+                            ? "例如：decoy.yourdomain.com"
+                            : form.realityMode === "neighbor"
+                              ? "请点击上方按钮探测邻居域名"
+                              : "例如：yahoo.com"
+                        }
+                        value={form.sni}
+                        variant="bordered"
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+
+                          setForm((prev) => ({
+                            ...prev,
+                            sni: nextVal,
+                            realityDest:
+                              prev.realityMode === "self"
+                                ? `127.0.0.1:${gwHttpsPort}`
+                                : nextVal.trim()
+                                  ? `${nextVal.trim()}:443`
+                                  : "",
+                          }));
+                        }}
+                      />
+                      <Input
+                        description={
+                          form.realityMode === "self"
+                            ? `自有域名已自动锁定为本机伪装站 :${gwHttpsPort}`
+                            : "留空默认 伪装域名:443"
+                        }
+                        isDisabled={form.realityMode === "self"}
+                        label="目标地址 (dest)"
+                        placeholder="yahoo.com:443"
+                        value={form.realityDest}
+                        variant="bordered"
+                        onChange={(e) => set("realityDest", e.target.value)}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {form.securityType === "shadowtls" && (
+                  <div className="space-y-3 rounded-lg border border-divider p-3">
+                    <p className="text-sm font-medium">ShadowTLS v3</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <Input
+                        description="握手转发到该网站的 443 端口，需支持 TLS1.3"
+                        label="伪装网站"
+                        value={form.sni}
+                        variant="bordered"
+                        onChange={(e) => set("sni", e.target.value)}
+                      />
+                      <Input
+                        label="ShadowTLS 密码"
+                        placeholder="留空自动生成"
+                        value={form.shadowTlsPassword}
+                        variant="bordered"
+                        onChange={(e) =>
+                          set("shadowTlsPassword", e.target.value)
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <button
                   aria-expanded={showAdvanced}
                   className="flex items-center gap-1 whitespace-nowrap text-sm text-default-500 hover:text-foreground"
@@ -958,7 +1783,8 @@ export function InboundFormModal({
                   高级设置
                   {!showAdvanced && (
                     <span className="hidden text-xs text-default-400 sm:inline">
-                      （协议、传输、UUID、密钥、监听、中转与限速；留空自动生成）
+                      （自定义 UUID/私钥、监听/分享地址、出站 IP
+                      策略、中转、限速与 JSON）
                     </span>
                   )}
                 </button>
@@ -972,16 +1798,18 @@ export function InboundFormModal({
                           changeProtocol(String(Array.from(keys)[0] ?? "vless"))
                         }
                       >
-                        {(kernelInfo?.protocols ?? []).map((p) => (
-                          <SelectItem
-                            key={p.protocol}
-                            textValue={
-                              PROTOCOL_LABELS[p.protocol] ?? p.protocol
-                            }
-                          >
-                            {PROTOCOL_LABELS[p.protocol] ?? p.protocol}
-                          </SelectItem>
-                        ))}
+                        {(kernelInfo?.protocols ?? [])
+                          .filter((p) => isEdit || p.protocol !== "snell")
+                          .map((p) => (
+                            <SelectItem
+                              key={p.protocol}
+                              textValue={
+                                PROTOCOL_LABELS[p.protocol] ?? p.protocol
+                              }
+                            >
+                              {PROTOCOL_LABELS[p.protocol] ?? p.protocol}
+                            </SelectItem>
+                          ))}
                       </Select>
                       <Select
                         isDisabled={transports.length <= 1}
@@ -1047,517 +1875,11 @@ export function InboundFormModal({
                         </div>
                       </div>
                     )}
-                    {visionAllowed(form) && (
-                      <div className="flex items-center gap-2">
-                        <Switch
-                          isSelected={form.flowVision}
-                          size="sm"
-                          onValueChange={(v) => set("flowVision", v)}
-                        />
-                        <span className="text-sm">启用 XTLS Vision 流控</span>
-                      </div>
-                    )}
-                    {form.protocol === "shadowsocks" && (
-                      <Select
-                        label="加密方式"
-                        selectedKeys={[form.method]}
-                        onSelectionChange={(keys) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            method: String(Array.from(keys)[0] ?? prev.method),
-                            password: "",
-                          }))
-                        }
-                      >
-                        {(caps?.ssMethods ?? []).map((m) => (
-                          <SelectItem key={m} textValue={m}>
-                            {m}
-                          </SelectItem>
-                        ))}
-                      </Select>
-                    )}
-                    {usernameProtocols.includes(form.protocol) && (
-                      <Input
-                        label="用户名"
-                        placeholder="留空自动生成"
-                        value={form.username}
-                        variant="bordered"
-                        onChange={(e) => set("username", e.target.value)}
-                      />
-                    )}
-                    {passwordProtocols.includes(form.protocol) && (
-                      <Input
-                        description={
-                          form.protocol === "shadowsocks" &&
-                          form.method.startsWith("2022-")
-                            ? "SS2022 需要 base64 密钥，建议留空自动生成"
-                            : undefined
-                        }
-                        label={form.protocol === "snell" ? "PSK" : "密码"}
-                        placeholder="留空自动生成"
-                        value={form.password}
-                        variant="bordered"
-                        onChange={(e) => set("password", e.target.value)}
-                      />
-                    )}
-
-                    {form.protocol === "snell" && (
-                      <Select
-                        description={
-                          form.kernelType === "singbox"
-                            ? "客户端使用的协议版本；sing-box 内置 Snell 需要 1.14 及以上，v6 的 PSK 至少 12 位"
-                            : "客户端使用的协议版本，要和服务器上的 Snell 一致：v4 / v5 用 5.x（也可 4.x 跑 v4），v6 用 6.0.0（只接受 v6 客户端）"
-                        }
-                        label="Snell 版本"
-                        selectedKeys={[
-                          form.snellVersion || defaultSnellVersion,
-                        ]}
-                        onSelectionChange={(keys) =>
-                          set(
-                            "snellVersion",
-                            String(Array.from(keys)[0] ?? "5"),
-                          )
-                        }
-                      >
-                        {["6", "5", "4"].map((v) => (
-                          <SelectItem key={v} textValue={`v${v}`}>
-                            {`v${v}`}
-                          </SelectItem>
-                        ))}
-                      </Select>
-                    )}
-                    {form.protocol === "snell" && form.snellVersion === "6" && (
-                      <Select
-                        description="客户端要选同样的模式；unshaped 不做流量整形，更快但更容易被识别"
-                        label="流量整形"
-                        selectedKeys={[form.snellMode || "default"]}
-                        onSelectionChange={(keys) => {
-                          const v = String(Array.from(keys)[0] ?? "default");
-
-                          set("snellMode", v === "default" ? "" : v);
-                        }}
-                      >
-                        <SelectItem key="default" textValue="默认">
-                          默认
-                        </SelectItem>
-                        <SelectItem key="unshaped" textValue="unshaped">
-                          unshaped
-                        </SelectItem>
-                      </Select>
-                    )}
-                    {(form.protocol === "hysteria2" ||
-                      form.protocol === "tuic") && (
-                      <Udp443AndCaddyCertBox
-                        form={form}
-                        nodeId={Number(form.nodeId) || 0}
-                        onApplyCert={(cert) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            certMode: "file",
-                            sni: cert.domain,
-                            certFile: cert.certFile,
-                            keyFile: cert.keyFile,
-                          }))
-                        }
-                        onToggleUdp443={(enabled) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            reuse443: enabled,
-                            port: enabled
-                              ? "443"
-                              : prev.port === "443"
-                                ? ""
-                                : prev.port,
-                            listen: enabled ? "::" : prev.listen,
-                          }))
-                        }
-                      />
-                    )}
-                    {form.protocol === "wireguard" && (
-                      <div className="space-y-2">
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          <Input
-                            description="服务端用同一网段的 .1"
-                            label="客户端地址"
-                            placeholder="10.66.66.2"
-                            value={form.wgPeerAddress}
-                            variant="bordered"
-                            onChange={(e) =>
-                              set("wgPeerAddress", e.target.value)
-                            }
-                          />
-                          <Input
-                            label="MTU"
-                            placeholder="1420"
-                            value={form.wgMtu}
-                            variant="bordered"
-                            onChange={(e) => set("wgMtu", e.target.value)}
-                          />
-                        </div>
-                        <p className="text-xs text-default-500">
-                          密钥自动生成，所有人共用一份客户端配置（在“分享”里）；需要更换时用“换密钥”
-                        </p>
-                      </div>
-                    )}
-                    {form.protocol === "hysteria2" && (
-                      <Input
-                        description="非客户端访问时返回此网站内容，留空不伪装"
-                        label="伪装网站（可选）"
-                        placeholder="https://www.bing.com"
-                        value={form.masquerade}
-                        variant="bordered"
-                        onChange={(e) => set("masquerade", e.target.value)}
-                      />
-                    )}
-                    {form.protocol === "hysteria2" && (
-                      <Input
-                        description="客户端在这段 UDP 端口间随机切换，缓解运营商对单端口 UDP 的限速；服务器上由 nftables 转到入站端口。经中转连接时不跳跃"
-                        label="端口跳跃（可选）"
-                        placeholder="例如 20000-30000"
-                        value={form.portHopping}
-                        variant="bordered"
-                        onChange={(e) => set("portHopping", e.target.value)}
-                      />
-                    )}
-
-                    {(form.transportType === "ws" ||
-                      form.transportType === "xhttp") && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <Input
-                          label="路径"
-                          placeholder="留空随机"
-                          value={form.path}
-                          variant="bordered"
-                          onChange={(e) => set("path", e.target.value)}
-                        />
-                        <Input
-                          label="Host（可选）"
-                          value={form.host}
-                          variant="bordered"
-                          onChange={(e) => set("host", e.target.value)}
-                        />
-                      </div>
-                    )}
-                    {form.transportType === "xhttp" && (
-                      <Select
-                        label="XHTTP 模式"
-                        selectedKeys={[form.xhttpMode]}
-                        onSelectionChange={(keys) =>
-                          set(
-                            "xhttpMode",
-                            String(Array.from(keys)[0] ?? "auto"),
-                          )
-                        }
-                      >
-                        {XHTTP_MODES.map((m) => (
-                          <SelectItem key={m} textValue={m}>
-                            {m}
-                          </SelectItem>
-                        ))}
-                      </Select>
-                    )}
-                    {form.transportType === "grpc" && (
-                      <Input
-                        label="gRPC serviceName"
-                        placeholder="grpc"
-                        value={form.serviceName}
-                        variant="bordered"
-                        onChange={(e) => set("serviceName", e.target.value)}
-                      />
-                    )}
-
                     {form.securityType === "reality" && (
                       <div className="space-y-3 rounded-lg border border-divider p-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <p className="text-sm font-medium">
-                              Reality 伪装与 443 复用
-                            </p>
-                            <p className="text-[11px] text-default-500">
-                              有自己的域名选 ①；没域名选 ② 扫邻居或 ③
-                              手动填。开启「复用 443」后对外固定走 443 端口。
-                            </p>
-                          </div>
-                          <Switch
-                            isSelected={form.reuse443}
-                            size="sm"
-                            onValueChange={(v) => {
-                              setForm((prev) => ({
-                                ...prev,
-                                reuse443: v,
-                                listen: v ? "127.0.0.1" : "::",
-                                realityMode:
-                                  prev.realityMode || (v ? "self" : "neighbor"),
-                                realityDest:
-                                  v &&
-                                  (prev.realityMode === "self" ||
-                                    !prev.realityMode)
-                                    ? "127.0.0.1:444"
-                                    : prev.realityDest,
-                              }));
-                            }}
-                          >
-                            <span className="text-xs font-medium">
-                              复用 443 端口
-                            </span>
-                          </Switch>
-                        </div>
-
-                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                          {(
-                            [
-                              {
-                                key: "self",
-                                title: "① 自己建伪装域名",
-                                desc: "有自己的域名推荐，自动配伪装站",
-                              },
-                              {
-                                key: "neighbor",
-                                title: "② 邻居域名",
-                                desc: "没域名推荐，扫同网段真实站点",
-                              },
-                              {
-                                key: "manual",
-                                title: "③ 手动填域名",
-                                desc: "自由填写任意公网 TLS1.3 域名",
-                              },
-                            ] as const
-                          ).map((mode) => {
-                            const currentMode =
-                              form.realityMode === "self"
-                                ? "self"
-                                : form.realityMode === "neighbor"
-                                  ? "neighbor"
-                                  : "manual";
-                            const active = currentMode === mode.key;
-
-                            return (
-                              <button
-                                key={mode.key}
-                                className={`rounded-lg border px-2.5 py-2 text-left transition ${
-                                  active
-                                    ? "border-primary bg-primary/10 text-primary shadow-xs"
-                                    : "border-divider bg-content1 text-foreground hover:border-default-400"
-                                }`}
-                                type="button"
-                                onClick={() => {
-                                  const defaultSni =
-                                    caps?.defaults.realitySni ||
-                                    "www.microsoft.com";
-
-                                  if (mode.key === "self") {
-                                    const firstOwn =
-                                      selfDomains[0]?.domain || "";
-
-                                    setForm((prev) => {
-                                      const isDefaultOrEmpty =
-                                        !prev.sni.trim() ||
-                                        prev.sni.trim().toLowerCase() ===
-                                          defaultSni.toLowerCase();
-
-                                      return {
-                                        ...prev,
-                                        realityMode: "self",
-                                        reuse443: true,
-                                        listen: "127.0.0.1",
-                                        sni: isDefaultOrEmpty
-                                          ? firstOwn
-                                          : prev.sni,
-                                        realityDest: "127.0.0.1:444",
-                                      };
-                                    });
-                                  } else if (mode.key === "neighbor") {
-                                    setForm((prev) => {
-                                      const wasSelfOrDefault =
-                                        prev.realityMode === "self" ||
-                                        prev.sni.trim().toLowerCase() ===
-                                          defaultSni.toLowerCase();
-
-                                      return {
-                                        ...prev,
-                                        realityMode: "neighbor",
-                                        sni: wasSelfOrDefault ? "" : prev.sni,
-                                        realityDest: wasSelfOrDefault
-                                          ? ""
-                                          : prev.realityDest === "127.0.0.1:444"
-                                            ? prev.sni
-                                              ? `${prev.sni}:443`
-                                              : ""
-                                            : prev.realityDest,
-                                      };
-                                    });
-                                  } else {
-                                    setForm((prev) => ({
-                                      ...prev,
-                                      realityMode: "manual",
-                                      sni:
-                                        prev.realityMode === "self"
-                                          ? defaultSni
-                                          : prev.sni || defaultSni,
-                                      realityDest:
-                                        prev.realityDest === "127.0.0.1:444"
-                                          ? ""
-                                          : prev.realityDest,
-                                    }));
-                                  }
-                                }}
-                              >
-                                <div className="text-xs font-semibold">
-                                  {mode.title}
-                                </div>
-                                <div className="mt-0.5 text-[10px] opacity-75">
-                                  {mode.desc}
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        {form.realityMode === "self" && (
-                          <div className="space-y-2 rounded-md border border-primary/25 bg-primary/5 p-2.5 text-xs">
-                            {selfDomains.length > 0 ? (
-                              <div className="space-y-1.5">
-                                <span className="font-medium text-primary-700 dark:text-primary">
-                                  本机已配置的伪装域名（点击直接选用）：
-                                </span>
-                                <div className="flex flex-wrap gap-1.5">
-                                  {selfDomains.map((d) => {
-                                    const picked =
-                                      form.sni.trim().toLowerCase() ===
-                                      d.domain;
-
-                                    return (
-                                      <button
-                                        key={d.domain}
-                                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition ${
-                                          picked
-                                            ? "border-primary bg-primary text-primary-foreground"
-                                            : "border-primary/35 bg-content1 text-foreground hover:bg-primary/10"
-                                        }`}
-                                        type="button"
-                                        onClick={() =>
-                                          setForm((prev) => ({
-                                            ...prev,
-                                            sni: d.domain,
-                                            reuse443: true,
-                                            listen: "127.0.0.1",
-                                            realityDest: "127.0.0.1:444",
-                                          }))
-                                        }
-                                      >
-                                        <span>{d.domain}</span>
-                                        {d.daysLeft !== undefined && (
-                                          <span className="text-[10px] opacity-80">
-                                            剩{d.daysLeft}天
-                                          </span>
-                                        )}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            ) : (
-                              <p className="text-[11px] text-default-600">
-                                检测到本机暂未配置伪装域名。请在下方填入已解析到本机的域名并点「确定」：系统将自动安装
-                                Nginx + Caddy（若未安装）并写入「配置 → 443
-                                网关」。
-                              </p>
-                            )}
-                            <div className="flex items-center gap-2">
-                              <Input
-                                aria-label="新增自有伪装域名"
-                                placeholder="输入已解析到本机的域名，如 decoy.yourdomain.com"
-                                size="sm"
-                                value={quickDecoyDomain}
-                                variant="bordered"
-                                onChange={(e) =>
-                                  setQuickDecoyDomain(e.target.value)
-                                }
-                              />
-                              <Button
-                                className="shrink-0"
-                                color="primary"
-                                isDisabled={!quickDecoyDomain.trim()}
-                                isLoading={quickDecoySaving}
-                                size="sm"
-                                variant="flat"
-                                onPress={() =>
-                                  void handleQuickConfigureSelfDecoy()
-                                }
-                              >
-                                {selfDomains.length > 0
-                                  ? "新增并选用"
-                                  : "确定并配置"}
-                              </Button>
-                            </div>
-                          </div>
-                        )}
-
-                        {form.realityMode === "neighbor" && (
-                          <RealityNeighborModalTrigger
-                            agentVersion={String(selectedNode?.version ?? "")}
-                            nodeId={Number(form.nodeId) || 0}
-                            nodeIp={shareV4}
-                            nodeName={selectedNode?.name || ""}
-                            onPick={(dom) =>
-                              setForm((prev) => ({
-                                ...prev,
-                                sni: dom,
-                                realityDest: `${dom}:443`,
-                              }))
-                            }
-                          />
-                        )}
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <Input
-                            description={
-                              form.realityMode === "self"
-                                ? "已解析到本机的自有域名（对外自动走 443）"
-                                : form.realityMode === "neighbor"
-                                  ? "点上方扫描按钮一键填入邻居域名"
-                                  : "支持 TLS 1.3 + H2 的公网域名"
-                            }
-                            label="伪装域名 (SNI)"
-                            placeholder={
-                              form.realityMode === "self"
-                                ? "例如：decoy.yourdomain.com"
-                                : form.realityMode === "neighbor"
-                                  ? "请点击上方按钮扫描并选择邻居域名"
-                                  : "例如：www.microsoft.com"
-                            }
-                            value={form.sni}
-                            variant="bordered"
-                            onChange={(e) => {
-                              const nextVal = e.target.value;
-
-                              setForm((prev) => ({
-                                ...prev,
-                                sni: nextVal,
-                                realityDest:
-                                  prev.realityMode === "self"
-                                    ? "127.0.0.1:444"
-                                    : nextVal.trim()
-                                      ? `${nextVal.trim()}:443`
-                                      : "",
-                              }));
-                            }}
-                          />
-                          <Input
-                            description={
-                              form.realityMode === "self"
-                                ? "自有域名已自动锁定为本机伪装站 :444"
-                                : "留空默认 伪装域名:443"
-                            }
-                            isDisabled={form.realityMode === "self"}
-                            label="目标地址 (dest)"
-                            placeholder="www.example.com:443"
-                            value={form.realityDest}
-                            variant="bordered"
-                            onChange={(e) => set("realityDest", e.target.value)}
-                          />
-                        </div>
-
+                        <p className="text-xs font-medium text-default-600">
+                          Reality 高级密钥参数（留空自动生成）
+                        </p>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <Input
                             label="私钥"
@@ -1580,7 +1902,7 @@ export function InboundFormModal({
                         </div>
                         {form.kernelType === "xray" && (
                           <Input
-                            description="低于此版本的客户端会被拒绝。Xray 新版默认 26.3.27，会导致 Clash / Mihomo 等客户端连不上，保持 1.0.0 即可兼容所有客户端"
+                            description="低于此版本的客户端会被拒绝。保持 1.0.0 即可兼容 Mihomo 等第三方客户端"
                             label="最低客户端版本"
                             placeholder="1.0.0"
                             value={form.realityMinClientVer}
@@ -1590,30 +1912,6 @@ export function InboundFormModal({
                             }
                           />
                         )}
-                      </div>
-                    )}
-
-                    {form.securityType === "shadowtls" && (
-                      <div className="space-y-3 rounded-lg border border-divider p-3">
-                        <p className="text-sm font-medium">ShadowTLS v3</p>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <Input
-                            description="握手转发到该网站的 443 端口，需支持 TLS1.3"
-                            label="伪装网站"
-                            value={form.sni}
-                            variant="bordered"
-                            onChange={(e) => set("sni", e.target.value)}
-                          />
-                          <Input
-                            label="ShadowTLS 密码"
-                            placeholder="留空自动生成"
-                            value={form.shadowTlsPassword}
-                            variant="bordered"
-                            onChange={(e) =>
-                              set("shadowTlsPassword", e.target.value)
-                            }
-                          />
-                        </div>
                       </div>
                     )}
 
@@ -1853,15 +2151,15 @@ export function InboundFormModal({
   );
 }
 
-function ipToSubnet(ip: string, mask: 24 | 22 | 21 = 24): string {
+function ipToSubnet(ip: string, mask: 26 | 24 | 22 = 24): string {
   const parts = ip.trim().split(".");
 
   if (parts.length !== 4) return "";
   const octets = parts.map((p) => Number(p));
 
   if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return "";
-  if (mask === 21) {
-    return `${octets[0]}.${octets[1]}.${octets[2] & 248}.0/21`;
+  if (mask === 26) {
+    return `${octets[0]}.${octets[1]}.${octets[2]}.${octets[3] & 192}/26`;
   }
   if (mask === 22) {
     return `${octets[0]}.${octets[1]}.${octets[2] & 252}.0/22`;
@@ -1915,9 +2213,9 @@ function RealityNeighborModalTrigger({
   const [scannedCount, setScannedCount] = useState(0);
   const [results, setResults] = useState<NeighborScanResult[]>([]);
 
+  const default26 = useMemo(() => ipToSubnet(nodeIp, 26), [nodeIp]);
   const default24 = useMemo(() => ipToSubnet(nodeIp, 24), [nodeIp]);
   const default22 = useMemo(() => ipToSubnet(nodeIp, 22), [nodeIp]);
-  const default21 = useMemo(() => ipToSubnet(nodeIp, 21), [nodeIp]);
 
   // Reset scan state whenever the target server changes so results never bleed across nodes.
   useEffect(() => {
@@ -1927,15 +2225,15 @@ function RealityNeighborModalTrigger({
     setResults([]);
   }, [nodeId, nodeIp]);
   const legacyAgent = isLegacyScannerAgent(agentVersion || "");
-  const activeMask = useMemo<24 | 22 | 21 | null>(() => {
+  const activeMask = useMemo<26 | 24 | 22 | null>(() => {
     const val = targetInput.trim();
 
+    if (val === default26 || val.endsWith("/26")) return 26;
     if (val === default24 || val.endsWith("/24")) return 24;
     if (val === default22 || val.endsWith("/22")) return 22;
-    if (val === default21 || val.endsWith("/21")) return 21;
 
     return null;
-  }, [targetInput, default24, default22, default21]);
+  }, [targetInput, default26, default24, default22]);
 
   const runScan = async (overrideTarget?: string) => {
     if (!nodeId) {
@@ -1943,17 +2241,18 @@ function RealityNeighborModalTrigger({
 
       return;
     }
-    const raw = (overrideTarget ?? targetInput).trim() || default24;
+    const raw =
+      (overrideTarget ?? targetInput).trim() || default26 || default24;
     const targets = raw
       ? raw
           .split(/[,\s]+/)
           .map((s) => s.trim())
           .filter(Boolean)
       : [];
-    const maxHosts = raw.endsWith("/21")
-      ? 2048
-      : raw.endsWith("/22")
-        ? 1024
+    const maxHosts = raw.endsWith("/22")
+      ? 1024
+      : raw.endsWith("/26")
+        ? 62
         : 254;
 
     setScanning(true);
@@ -1973,15 +2272,15 @@ function RealityNeighborModalTrigger({
         setResults(list);
         if (list.length === 0) {
           toast(
-            "该网段未扫到可正常访问的 TLS 1.3 + H2 真实建站邻居，可点「/22」或「/21」扩大范围",
+            "该范围未探测到可正常访问的 TLS 1.3 + H2 真实站点，可点「/24」扩大范围，或直接输入单域名体检",
           );
         } else {
           toast.success(
-            `已筛选 ${list.length} 个可正常访问的 TLS 1.3 + H2 真实邻居，点击即可选用`,
+            `已筛选 ${list.length} 个可正常访问的 TLS 1.3 + H2 真实站点，点击即可选用`,
           );
         }
       } else {
-        toast.error(res.msg || "扫描邻居失败");
+        toast.error(res.msg || "探测失败");
       }
     } finally {
       setScanning(false);
@@ -1994,7 +2293,7 @@ function RealityNeighborModalTrigger({
 
       return;
     }
-    const initTarget = targetInput.trim() || default24;
+    const initTarget = targetInput.trim() || default26 || default24;
 
     setTargetInput(initTarget);
     setOpen(true);
@@ -2011,9 +2310,9 @@ function RealityNeighborModalTrigger({
             目标服务器：{nodeName || "未选择"}
             {nodeIp ? ` (${nodeIp})` : ""}
           </span>
-          {default24 && (
+          {(default26 || default24) && (
             <span className="ml-2 font-mono text-[11px] text-default-500">
-              默认网段 {default24}
+              默认极近邻 {default26 || default24}
             </span>
           )}
         </div>
@@ -2025,7 +2324,7 @@ function RealityNeighborModalTrigger({
           variant="flat"
           onPress={openAndScan}
         >
-          扫描同网段邻居（弹框选择）
+          探测同网段邻居 / 单域名体检
         </Button>
       </div>
 
@@ -2041,32 +2340,39 @@ function RealityNeighborModalTrigger({
               <ModalHeader>
                 <div>
                   <h3 className="text-base font-semibold">
-                    扫描同网段真实 TLS 1.3 + H2 邻居 —{" "}
+                    温和探测同网段真实 TLS 1.3 + H2 邻居 —{" "}
                     {nodeName || `服务器 #${nodeId}`}
                   </h3>
                   <p className="mt-0.5 text-xs font-normal text-default-500">
-                    4 步严格筛选：① 网段抓证书 → ② 校验 DNS A
-                    记录严格落在本网段（剔除 CDN 与伪造证书）→ ③ 强制 TLS 1.3 +
-                    X25519 + H2（剔除 http/1.1）→ ④ 剔除超时与 4xx/5xx 错误页
+                    低并发温和探测（默认 25 并发防风控）：① 仅探测 443 证书 → ②
+                    校验 DNS 落在本网段 → ③ TLS 1.3 + X25519 + H2 → ④
+                    剔除超时与错误页；也可直接输入任意域名做 0 风险单站体检
                   </p>
                 </div>
               </ModalHeader>
               <ModalBody className="space-y-3">
+                <div className="rounded-lg border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning-800 dark:text-warning-300">
+                  ⚠️ <strong>风控提醒：</strong>Hetzner / OVH / Netcup / AWS /
+                  GCP 等严管大厂禁止大范围扫段！大厂机建议优先使用「±32 近邻（仅
+                  62 IP）」或直接输入单个域名体检（0 风险），或切换「①
+                  自己建伪装域名 / ③ 手动填域名」。
+                </div>
                 {legacyAgent && (
                   <div className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-800 dark:text-warning-300">
                     ⚠️ 当前服务器 Agent 版本为{" "}
                     <strong className="font-mono">{agentVersion}</strong>
-                    （旧版扫描器未在服务端过滤 http/1.1 与 4xx/5xx
-                    站点，建议前往「服务器 → 列表 → 更多 → 升级
-                    Agent」更新至最新版以获得更全更准的结果）。
+                    （建议前往「服务器 → 列表 → 更多 → 升级
+                    Agent」更新至最新版以启用温和低速探测与严格过滤）。
                   </div>
                 )}
 
                 <div className="flex flex-wrap items-end gap-2">
                   <div className="min-w-[210px] flex-1">
                     <Input
-                      label="扫描网段（已自动填充当前服务器 IP 所在网段）"
-                      placeholder={default24 || "例如：216.167.113.0/24"}
+                      label="网段或单个域名（输 yahoo.com 可做 0 风险单站体检）"
+                      placeholder={
+                        default26 || default24 || "例如：yahoo.com 或 /24 网段"
+                      }
                       size="sm"
                       value={targetInput}
                       variant="bordered"
@@ -2075,9 +2381,24 @@ function RealityNeighborModalTrigger({
                   </div>
                   {(
                     [
-                      { mask: 24 as const, cidr: default24, ips: "254 IP" },
-                      { mask: 22 as const, cidr: default22, ips: "1022 IP" },
-                      { mask: 21 as const, cidr: default21, ips: "2046 IP" },
+                      {
+                        mask: 26 as const,
+                        cidr: default26,
+                        label: "±32 近邻",
+                        ips: "62 IP · 推荐",
+                      },
+                      {
+                        mask: 24 as const,
+                        cidr: default24,
+                        label: "/24",
+                        ips: "254 IP",
+                      },
+                      {
+                        mask: 22 as const,
+                        cidr: default22,
+                        label: "/22",
+                        ips: "1022 IP · 慎用",
+                      },
                     ] as const
                   ).map(
                     (opt) =>
@@ -2101,7 +2422,7 @@ function RealityNeighborModalTrigger({
                             void runScan(opt.cidr);
                           }}
                         >
-                          <span>/{opt.mask}</span>
+                          <span>{opt.label}</span>
                           <span className="ml-1 text-[10px] opacity-80">
                             ({opt.ips})
                           </span>
@@ -2115,7 +2436,7 @@ function RealityNeighborModalTrigger({
                     startContent={<Radar className="h-3.5 w-3.5" />}
                     onPress={() => void runScan()}
                   >
-                    {scanning ? "扫描中..." : "开始扫描"}
+                    {scanning ? "探测中..." : "开始探测"}
                   </Button>
                 </div>
 

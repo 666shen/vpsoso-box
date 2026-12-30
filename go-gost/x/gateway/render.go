@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -201,6 +202,21 @@ func RenderNginxConfig(req ApplyRequest) (string, error) {
 	return b.String(), nil
 }
 
+var decoyTemplateIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+// DecoyRootForTemplate resolves the static site directory served by Caddy for a
+// given decoy template ID. Default "ai_hub" stays at baseDir for backwards compatibility.
+func DecoyRootForTemplate(baseDir, tpl string) string {
+	tpl = strings.TrimSpace(tpl)
+	if tpl == "" || tpl == "ai_hub" {
+		return baseDir
+	}
+	if !decoyTemplateIDPattern.MatchString(tpl) {
+		return baseDir
+	}
+	return filepath.Join(baseDir, tpl)
+}
+
 // RenderCaddyfile produces the native Caddyfile listening on HTTPPort (81) and
 // HTTPSPort (444), handling Reality own-domain decoy sites and reverse proxies.
 func RenderCaddyfile(req ApplyRequest) (string, error) {
@@ -234,10 +250,11 @@ func RenderCaddyfile(req ApplyRequest) (string, error) {
 		b.WriteString("\n")
 		switch r.Mode {
 		case ModeRealitySelf:
+			tpl := strings.TrimSpace(r.DecoyTemplate)
 			b.WriteString(fmt.Sprintf("%s:%d {\n", r.Domain, req.HTTPSPort))
-			b.WriteString(fmt.Sprintf("    root * %s\n", req.DecoyDir))
+			b.WriteString(fmt.Sprintf("    root * %s\n", DecoyRootForTemplate(req.DecoyDir, tpl)))
 			b.WriteString("    encode gzip zstd\n")
-			if r.DecoyTemplate != "minimal" {
+			if tpl == "" || tpl == "ai_hub" {
 				b.WriteString("    redir /download/llama-3.1-70b.bf16 https://huggingface.co/lmstudio-community/Meta-Llama-3.1-70B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-70B-Instruct-Q8_0.gguf 302\n")
 				b.WriteString("    redir /download/llama-3.1-8b.safetensors https://huggingface.co/meta-llama/Meta-Llama-3.1-8B-Instruct/resolve/main/model.safetensors 302\n")
 			}

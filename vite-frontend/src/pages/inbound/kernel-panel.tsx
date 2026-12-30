@@ -56,6 +56,19 @@ interface Props {
 
 const XRAY_SHADOWROCKET_SAFE_VERSION = "26.7.28";
 
+function defaultVersionForKernel(
+  kernelType: string,
+  caps: KernelCapabilitiesApiData | null,
+): string {
+  const pinned = caps?.kernels.find((k) => k.type === kernelType)
+    ?.versions?.[0];
+
+  if (pinned) return pinned;
+  if (kernelType === "xray") return XRAY_SHADOWROCKET_SAFE_VERSION;
+
+  return "latest";
+}
+
 function isXrayStrictMLKEMVersion(version?: string): boolean {
   const raw = (version || "").trim().replace(/^v/i, "");
 
@@ -116,7 +129,7 @@ export function KernelPanel({
   const [installForm, setInstallForm] = useState({
     nodeId: "",
     kernelType: "xray",
-    version: "latest",
+    version: XRAY_SHADOWROCKET_SAFE_VERSION,
   });
   const [installing, setInstalling] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -128,14 +141,15 @@ export function KernelPanel({
 
   useEffect(() => {
     if (!installRequest) return;
+    setCustomVersion(false);
     setInstallForm({
       nodeId: String(installRequest.nodeId),
       kernelType: installRequest.kernelType,
-      version: "latest",
+      version: defaultVersionForKernel(installRequest.kernelType, caps),
     });
     setInstallOpen(true);
     onInstallRequestHandled();
-  }, [installRequest, onInstallRequestHandled]);
+  }, [installRequest, onInstallRequestHandled, caps]);
 
   const kernelName = (type: string) => {
     const info = caps?.kernels.find((k) => k.type === type);
@@ -146,12 +160,11 @@ export function KernelPanel({
   const openInstall = (nodeId?: number, kernelType = "xray") => {
     const resolvedNodeId = nodeId ?? fixedNodeId;
 
+    setCustomVersion(false);
     setInstallForm({
       nodeId: resolvedNodeId ? String(resolvedNodeId) : "",
       kernelType,
-      version:
-        caps?.kernels.find((k) => k.type === kernelType)?.versions?.[0] ??
-        "latest",
+      version: defaultVersionForKernel(kernelType, caps),
     });
     setInstallOpen(true);
   };
@@ -167,7 +180,9 @@ export function KernelPanel({
       const res = await installKernel({
         nodeId: Number(installForm.nodeId),
         kernelType: installForm.kernelType,
-        version: installForm.version.trim() || "latest",
+        version:
+          installForm.version.trim() ||
+          defaultVersionForKernel(installForm.kernelType, caps),
       });
 
       if (res.code === 0) {
@@ -761,16 +776,16 @@ export function KernelPanel({
                       .map((k) => k.type)}
                     label="内核"
                     selectedKeys={[installForm.kernelType]}
-                    onSelectionChange={(keys) =>
+                    onSelectionChange={(keys) => {
+                      const nextType = String(Array.from(keys)[0] ?? "xray");
+
+                      setCustomVersion(false);
                       setInstallForm((p) => ({
                         ...p,
-                        kernelType: String(Array.from(keys)[0] ?? "xray"),
-                        version:
-                          caps?.kernels.find(
-                            (k) => k.type === String(Array.from(keys)[0]),
-                          )?.versions?.[0] ?? "latest",
-                      }))
-                    }
+                        kernelType: nextType,
+                        version: defaultVersionForKernel(nextType, caps),
+                      }));
+                    }}
                   >
                     {(caps?.kernels ?? [])
                       .filter((k) => !k.relay && k.type !== "snell")
@@ -817,7 +832,11 @@ export function KernelPanel({
                     <>
                       {releaseItems.length > 0 && (
                         <Select
-                          description="最新版出问题时可以切换其他版本"
+                          description={
+                            installForm.kernelType === "xray"
+                              ? `已默认选择兼容小火箭的 v${XRAY_SHADOWROCKET_SAFE_VERSION}，可按需切换其他版本`
+                              : "最新版出问题时可以切换其他版本"
+                          }
                           label="版本"
                           selectedKeys={[
                             customVersion
@@ -828,7 +847,13 @@ export function KernelPanel({
                                 : installForm.version,
                           ]}
                           onSelectionChange={(keys) => {
-                            const v = String(Array.from(keys)[0] ?? "latest");
+                            const v = String(
+                              Array.from(keys)[0] ??
+                                defaultVersionForKernel(
+                                  installForm.kernelType,
+                                  caps,
+                                ),
+                            );
 
                             setCustomVersion(v === "custom");
                             if (v !== "custom") {
@@ -837,6 +862,16 @@ export function KernelPanel({
                           }}
                         >
                           {[
+                            ...(installForm.kernelType === "xray"
+                              ? [
+                                  <SelectItem
+                                    key={XRAY_SHADOWROCKET_SAFE_VERSION}
+                                    textValue={`${XRAY_SHADOWROCKET_SAFE_VERSION}（推荐 · 兼容小火箭）`}
+                                  >
+                                    {`${XRAY_SHADOWROCKET_SAFE_VERSION}（推荐 · 兼容小火箭）`}
+                                  </SelectItem>,
+                                ]
+                              : []),
                             <SelectItem
                               key="latest"
                               textValue={
@@ -849,22 +884,25 @@ export function KernelPanel({
                                 ? "最新版（latest · 不兼容小火箭 Reality）"
                                 : "最新版（latest）"}
                             </SelectItem>,
-                            ...releaseItems.map((r) => {
-                              const isXrayRec =
-                                installForm.kernelType === "xray" &&
-                                r.version === XRAY_SHADOWROCKET_SAFE_VERSION;
-                              const label = isXrayRec
-                                ? `${r.version}（推荐 · 兼容小火箭）`
-                                : r.prerelease
+                            ...releaseItems
+                              .filter(
+                                (r) =>
+                                  !(
+                                    installForm.kernelType === "xray" &&
+                                    r.version === XRAY_SHADOWROCKET_SAFE_VERSION
+                                  ),
+                              )
+                              .map((r) => {
+                                const label = r.prerelease
                                   ? `${r.version}（预发布）`
                                   : r.version;
 
-                              return (
-                                <SelectItem key={r.version} textValue={label}>
-                                  {label}
-                                </SelectItem>
-                              );
-                            }),
+                                return (
+                                  <SelectItem key={r.version} textValue={label}>
+                                    {label}
+                                  </SelectItem>
+                                );
+                              }),
                             <SelectItem key="custom" textValue="手动输入…">
                               手动输入…
                             </SelectItem>,
@@ -891,55 +929,56 @@ export function KernelPanel({
                           }
                         />
                       )}
-                      {installForm.kernelType === "xray" && (
-                        <div className="rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs leading-relaxed text-warning-800 dark:text-warning-300">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-semibold">
-                              Xray Reality 客户端兼容性提醒
-                            </span>
-                            {installForm.version.replace(/^v/i, "") !==
-                              XRAY_SHADOWROCKET_SAFE_VERSION && (
+                      {installForm.kernelType === "xray" &&
+                        (isXrayStrictMLKEMVersion(installForm.version) ? (
+                          <div className="rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs leading-relaxed text-warning-800 dark:text-warning-300">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold">
+                                Xray Reality 客户端兼容性提醒
+                              </span>
                               <Button
                                 color="warning"
                                 size="sm"
                                 variant="flat"
                                 onPress={() => {
-                                  const hasInList = releaseItems.some(
-                                    (r) =>
-                                      r.version ===
-                                      XRAY_SHADOWROCKET_SAFE_VERSION,
-                                  );
-
-                                  setCustomVersion(!hasInList);
+                                  setCustomVersion(false);
                                   setInstallForm((p) => ({
                                     ...p,
                                     version: XRAY_SHADOWROCKET_SAFE_VERSION,
                                   }));
                                 }}
                               >
-                                一键选用 v{XRAY_SHADOWROCKET_SAFE_VERSION}
+                                一键切回 v{XRAY_SHADOWROCKET_SAFE_VERSION}
                               </Button>
-                            )}
+                            </div>
+                            <p className="mt-1">
+                              Xray{" "}
+                              <span className="font-mono font-semibold">
+                                v26.9.8+
+                              </span>
+                              （含 <span className="font-mono">latest</span>）起
+                              Reality 强制要求客户端支持{" "}
+                              <span className="font-mono font-semibold">
+                                X25519MLKEM768
+                              </span>
+                              ，小火箭（Shadowrocket）当前版本直连与链式均会超时不通（v2rayN、Clash
+                              Mihomo 正常）。如需兼容小火箭全客户端，推荐使用{" "}
+                              <span className="font-mono font-semibold">
+                                v{XRAY_SHADOWROCKET_SAFE_VERSION}
+                              </span>
+                              。
+                            </p>
                           </div>
-                          <p className="mt-1">
-                            Xray{" "}
-                            <span className="font-mono font-semibold">
-                              v26.9.8+
+                        ) : (
+                          <div className="rounded-lg border border-success/30 bg-success/10 p-3 text-xs leading-relaxed text-success-800 dark:text-success-300">
+                            <span className="font-semibold">
+                              已选用全客户端兼容版本（v
+                              {installForm.version.replace(/^v/i, "")}）
                             </span>
-                            （含 <span className="font-mono">latest</span>）起
-                            Reality 强制要求客户端支持{" "}
-                            <span className="font-mono font-semibold">
-                              X25519MLKEM768
-                            </span>
-                            ，小火箭（Shadowrocket）当前版本直连与链式均会超时不通（v2rayN、Clash
-                            Mihomo 正常）。如需兼容小火箭全客户端，推荐使用{" "}
-                            <span className="font-mono font-semibold">
-                              v{XRAY_SHADOWROCKET_SAFE_VERSION}
-                            </span>
-                            。
-                          </p>
-                        </div>
-                      )}
+                            ：完美兼容小火箭（Shadowrocket）、v2rayN、Clash
+                            Mihomo 等主流客户端的 Reality 直连与链式代理。
+                          </div>
+                        ))}
                     </>
                   )}
                 </div>

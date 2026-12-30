@@ -45,6 +45,7 @@ type gatewayApplyPayload struct {
 	HTTPSPort     int                   `json:"httpsPort"`
 	BlackholePort int                   `json:"blackholePort"`
 	Routes        []gatewayRoutePayload `json:"routes"`
+	DecoyArchives map[string]string     `json:"decoyArchives,omitempty"`
 }
 
 type gatewayRouteView struct {
@@ -119,6 +120,7 @@ func (h *Handler) applyNodeGateway(nodeID int64) (interface{}, error) {
 	}
 
 	routes := make([]gatewayRoutePayload, 0, len(rows))
+	decoyArchives := make(map[string]string)
 	for _, r := range rows {
 		if r.Enabled != 1 {
 			continue
@@ -131,6 +133,13 @@ func (h *Handler) applyNodeGateway(nodeID int64) (interface{}, error) {
 			DecoyTemplate: r.DecoyTemplate,
 			Remark:        r.Remark,
 		})
+		if r.Mode == model.GatewayModeRealitySelf && decoyIDPattern.MatchString(r.DecoyTemplate) {
+			if _, loaded := decoyArchives[r.DecoyTemplate]; !loaded {
+				if b64, ok := h.customDecoyArchiveBase64(r.DecoyTemplate); ok {
+					decoyArchives[r.DecoyTemplate] = b64
+				}
+			}
+		}
 	}
 
 	payload := gatewayApplyPayload{
@@ -139,6 +148,7 @@ func (h *Handler) applyNodeGateway(nodeID int64) (interface{}, error) {
 		HTTPSPort:     settings.HTTPSPort,
 		BlackholePort: settings.BlackholePort,
 		Routes:        routes,
+		DecoyArchives: decoyArchives,
 	}
 
 	res, err := h.wsServer.SendCommand(nodeID, "GatewayApply", payload, gatewayCommandTimeout)
@@ -634,16 +644,21 @@ func (h *Handler) gatewayRouteSave(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("无效路由模式"))
 		return
 	}
+	settings, _ := h.ensureGatewaySettings(req.NodeID)
+	httpsPort := settings.HTTPSPort
+	if httpsPort <= 0 {
+		httpsPort = 444
+	}
 	if req.Mode == model.GatewayModeRealitySelf && req.BackendPort == 0 {
-		settings, _ := h.ensureGatewaySettings(req.NodeID)
-		if settings.HTTPSPort > 0 {
-			req.BackendPort = settings.HTTPSPort
-		} else {
-			req.BackendPort = 444
-		}
+		req.BackendPort = httpsPort
 	}
 	if req.BackendPort < 1 || req.BackendPort > 65535 {
 		response.WriteJSON(w, response.ErrDefault("后端端口需在 1-65535 之间"))
+		return
+	}
+	if req.Mode == model.GatewayModeCaddyProxy &&
+		(req.BackendPort == 80 || req.BackendPort == 443 || req.BackendPort == httpsPort || req.BackendPort == settings.HTTPPort) {
+		response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("网站反代目标端口不能为网关占用端口 (80/443/%d/%d)，请填写你的本地应用端口", settings.HTTPPort, httpsPort)))
 		return
 	}
 

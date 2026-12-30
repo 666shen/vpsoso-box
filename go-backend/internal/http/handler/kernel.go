@@ -133,6 +133,7 @@ type inboundView struct {
 	Tags               []string `json:"tags"`
 	Reuse443           bool     `json:"reuse443"`
 	RealityMode        string   `json:"realityMode"`
+	GatewayReady       bool     `json:"gatewayReady"`
 }
 
 // kernelSecurityView hides the self-signed private material and DNS API
@@ -590,6 +591,12 @@ func (h *Handler) inboundList(w http.ResponseWriter, r *http.Request) {
 			sourceNames[s.ID] = s.Name
 		}
 	}
+	gatewayReadyByNode := map[int64]bool{}
+	if gws, err := h.repo.ListNodeGateways(); err == nil {
+		for _, g := range gws {
+			gatewayReadyByNode[g.NodeID] = g.Status == "running"
+		}
+	}
 	names := make(map[int64]string, len(rows))
 	for _, row := range rows {
 		names[row.ID] = row.Name
@@ -646,6 +653,7 @@ func (h *Handler) inboundList(w http.ResponseWriter, r *http.Request) {
 			Tags:               splitTags(row.Tags),
 			Reuse443:           row.Reuse443 == 1,
 			RealityMode:        row.RealityMode,
+			GatewayReady:       gatewayReadyByNode[row.NodeID],
 		}
 		v.ShareAddress = inboundShareAddress(&row, nodes[row.NodeID])
 		if v.SplitRules == nil {

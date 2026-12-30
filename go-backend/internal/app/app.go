@@ -50,6 +50,7 @@ func New(cfg config.Config) (*App, error) {
 
 	h := handler.New(r, cfg.JWTSecret)
 	h.SetStatusThemesDir(cfg.StatusThemesDir)
+	h.SetDecoyTemplatesDir(cfg.DecoyTemplatesDir)
 	h.SetGeoIP(geoIPFromConfig(cfg))
 	router := httpserver.NewRouter(h, cfg.JWTSecret)
 

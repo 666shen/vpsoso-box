@@ -20,12 +20,13 @@ const (
 // ApplyRequest is pushed by the Master over WebSocket ("GatewayApply") to
 // atomically render, validate, and reload native Nginx + Caddy on the node.
 type ApplyRequest struct {
-	ACMEEmail     string  `json:"acmeEmail,omitempty"`
-	HTTPPort      int     `json:"httpPort,omitempty"`      // Caddy ACME HTTP port (default 81)
-	HTTPSPort     int     `json:"httpsPort,omitempty"`     // Caddy HTTPS port (default 444)
-	BlackholePort int     `json:"blackholePort,omitempty"` // Unknown SNI blackhole (default 59999)
-	DecoyDir      string  `json:"decoyDir,omitempty"`      // Static decoy root (default /var/www/vpsoso-decoy)
-	Routes        []Route `json:"routes"`
+	ACMEEmail     string            `json:"acmeEmail,omitempty"`
+	HTTPPort      int               `json:"httpPort,omitempty"`      // Caddy ACME HTTP port (default 81)
+	HTTPSPort     int               `json:"httpsPort,omitempty"`     // Caddy HTTPS port (default 444)
+	BlackholePort int               `json:"blackholePort,omitempty"` // Unknown SNI blackhole (default 59999)
+	DecoyDir      string            `json:"decoyDir,omitempty"`      // Static decoy root (default /var/www/vpsoso-decoy)
+	Routes        []Route           `json:"routes"`
+	DecoyArchives map[string]string `json:"decoyArchives,omitempty"` // templateID -> base64-encoded zip of static site
 }
 
 // ControlRequest controls native nginx / caddy services on the node.

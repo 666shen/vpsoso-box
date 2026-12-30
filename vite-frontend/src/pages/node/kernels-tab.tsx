@@ -16,10 +16,12 @@ export function KernelsTab({
   fixedNodeId,
   installRequest,
   onInstallRequestHandled,
+  onKernelsLoaded,
 }: {
   fixedNodeId?: number;
   installRequest: InstallRequest | null;
   onInstallRequestHandled: () => void;
+  onKernelsLoaded?: (list: KernelApiItem[]) => void;
 }) {
   const [loading, setLoading] = useState(true);
   const [caps, setCaps] = useState<KernelCapabilitiesApiData | null>(null);
@@ -28,26 +30,34 @@ export function KernelsTab({
 
   const loadPending = useRef(0);
 
-  const load = useCallback(async (options?: { silent?: boolean }) => {
-    const silent = options?.silent ?? false;
+  const load = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = options?.silent ?? false;
 
-    if (silent && loadPending.current > 0) return;
-    loadPending.current += 1;
-    try {
-      const [capsRes, nodeRes, kernelRes] = await Promise.all([
-        getKernelCapabilities().catch(() => null),
-        getNodeList().catch(() => null),
-        getKernelList().catch(() => null),
-      ]);
+      if (silent && loadPending.current > 0) return;
+      loadPending.current += 1;
+      try {
+        const [capsRes, nodeRes, kernelRes] = await Promise.all([
+          getKernelCapabilities().catch(() => null),
+          getNodeList().catch(() => null),
+          getKernelList().catch(() => null),
+        ]);
 
-      if (capsRes?.code === 0) setCaps(capsRes.data);
-      if (nodeRes?.code === 0) setNodes(nodeRes.data || []);
-      if (kernelRes?.code === 0) setKernels(kernelRes.data || []);
-    } finally {
-      loadPending.current -= 1;
-      setLoading(false);
-    }
-  }, []);
+        if (capsRes?.code === 0) setCaps(capsRes.data);
+        if (nodeRes?.code === 0) setNodes(nodeRes.data || []);
+        if (kernelRes?.code === 0) {
+          const list = kernelRes.data || [];
+
+          setKernels(list);
+          onKernelsLoaded?.(list);
+        }
+      } finally {
+        loadPending.current -= 1;
+        setLoading(false);
+      }
+    },
+    [onKernelsLoaded],
+  );
 
   useEffect(() => {
     void load();

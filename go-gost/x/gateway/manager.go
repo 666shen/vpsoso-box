@@ -2,8 +2,11 @@ package gateway
 
 import (
 	"archive/tar"
+	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -79,6 +82,7 @@ func (m *Manager) loadState() {
 
 func (m *Manager) saveState(req ApplyRequest) {
 	_ = os.MkdirAll(m.baseDir, 0o700)
+	req.DecoyArchives = nil
 	if b, err := json.MarshalIndent(req, "", "  "); err == nil {
 		_ = os.WriteFile(m.statePath(), b, 0o600)
 	}
@@ -286,6 +290,115 @@ func ensureDecoySite(dir, templateName string) error {
 	return nil
 }
 
+func syncDecoyTemplates(baseDir string, archives map[string]string) error {
+	// Built-in templates always materialized in deterministic roots.
+	if err := ensureDecoySite(baseDir, "ai_hub"); err != nil {
+		return err
+	}
+	if err := ensureDecoySite(filepath.Join(baseDir, "cloud_status"), "cloud_status"); err != nil {
+		return err
+	}
+	if err := ensureDecoySite(filepath.Join(baseDir, "minimal"), "minimal"); err != nil {
+		return err
+	}
+	for tplID, b64 := range archives {
+		tplID = strings.TrimSpace(tplID)
+		if !decoyTemplateIDPattern.MatchString(tplID) || tplID == "ai_hub" || tplID == "cloud_status" || tplID == "minimal" {
+			continue
+		}
+		rawZip, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			return fmt.Errorf("伪装站模板 %s 解码失败: %w", tplID, err)
+		}
+		if err := extractDecoyZip(filepath.Join(baseDir, tplID), rawZip); err != nil {
+			return fmt.Errorf("写入伪装站模板 %s 失败: %w", tplID, err)
+		}
+	}
+	return nil
+}
+
+func extractDecoyZip(targetDir string, rawZip []byte) error {
+	zr, err := zip.NewReader(bytes.NewReader(rawZip), int64(len(rawZip)))
+	if err != nil {
+		return err
+	}
+	tmpDir := targetDir + ".tmp"
+	_ = os.RemoveAll(tmpDir)
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		return err
+	}
+	const maxFiles = 200
+	const maxTotalBytes = 25 << 20
+	var totalBytes int64
+	fileCount := 0
+	cleanTmp := filepath.Clean(tmpDir) + string(os.PathSeparator)
+
+	for _, f := range zr.File {
+		name := filepath.Clean(strings.TrimPrefix(f.Name, "/"))
+		if name == "." || name == "" || strings.HasPrefix(name, "..") || filepath.IsAbs(name) {
+			continue
+		}
+		dest := filepath.Join(tmpDir, name)
+		if !strings.HasPrefix(filepath.Clean(dest)+string(os.PathSeparator), cleanTmp) && filepath.Clean(dest) != filepath.Clean(tmpDir) {
+			_ = os.RemoveAll(tmpDir)
+			return fmt.Errorf("非法压缩包路径: %s", f.Name)
+		}
+		if f.FileInfo().IsDir() {
+			_ = os.MkdirAll(dest, 0o755)
+			continue
+		}
+		fileCount++
+		if fileCount > maxFiles {
+			_ = os.RemoveAll(tmpDir)
+			return fmt.Errorf("伪装站文件数量超过上限 (%d)", maxFiles)
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			_ = os.RemoveAll(tmpDir)
+			return err
+		}
+		rc, err := f.Open()
+		if err != nil {
+			_ = os.RemoveAll(tmpDir)
+			return err
+		}
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			_ = rc.Close()
+			_ = os.RemoveAll(tmpDir)
+			return err
+		}
+		n, copyErr := io.Copy(out, io.LimitReader(rc, maxTotalBytes-totalBytes+1))
+		_ = rc.Close()
+		_ = out.Close()
+		if copyErr != nil {
+			_ = os.RemoveAll(tmpDir)
+			return copyErr
+		}
+		totalBytes += n
+		if totalBytes > maxTotalBytes {
+			_ = os.RemoveAll(tmpDir)
+			return fmt.Errorf("伪装站解压体积超过上限 (25MB)")
+		}
+	}
+	backupDir := targetDir + ".old"
+	_ = os.RemoveAll(backupDir)
+	hadOld := false
+	if _, err := os.Stat(targetDir); err == nil {
+		if err := os.Rename(targetDir, backupDir); err == nil {
+			hadOld = true
+		}
+	}
+	if err := os.Rename(tmpDir, targetDir); err != nil {
+		if hadOld {
+			_ = os.Rename(backupDir, targetDir)
+		}
+		_ = os.RemoveAll(tmpDir)
+		return err
+	}
+	_ = os.RemoveAll(backupDir)
+	return nil
+}
+
 // Apply atomically writes nginx.conf and Caddyfile, validates both, rolls back
 // on any error, and hot-reloads native nginx + caddy.
 func (m *Manager) Apply(req ApplyRequest) (*StatusReport, error) {
@@ -304,14 +417,7 @@ func (m *Manager) Apply(req ApplyRequest) (*StatusReport, error) {
 		return nil, err
 	}
 
-	decoyTpl := ""
-	for _, r := range req.Routes {
-		if r.Mode == ModeRealitySelf && r.DecoyTemplate != "" {
-			decoyTpl = r.DecoyTemplate
-			break
-		}
-	}
-	if err := ensureDecoySite(req.DecoyDir, decoyTpl); err != nil {
+	if err := syncDecoyTemplates(req.DecoyDir, req.DecoyArchives); err != nil {
 		m.lastErr = err.Error()
 		return nil, fmt.Errorf("初始化伪装站目录失败: %w", err)
 	}
@@ -530,8 +636,10 @@ func (m *Manager) statusLocked(includeLogs bool) *StatusReport {
 		}
 		r.CaddyRunning = exec.Command("systemctl", "is-active", "--quiet", "caddy").Run() == nil
 	}
-	if _, err := os.Stat("/var/www/vpsoso-decoy/index.html"); err == nil {
-		r.DecoyReady = true
+	if r.CaddyInstalled {
+		if _, err := os.Stat("/var/www/vpsoso-decoy/index.html"); err == nil {
+			r.DecoyReady = true
+		}
 	}
 	r.Certs = ListCaddyCerts()
 	if b, ok := readFileBytes(m.nginxConfPath); ok {

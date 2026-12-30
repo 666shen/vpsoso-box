@@ -18,6 +18,12 @@ func (r *Repository) GetNodeGateway(nodeID int64) (*model.NodeGateway, error) {
 	return &g, err
 }
 
+func (r *Repository) ListNodeGateways() ([]model.NodeGateway, error) {
+	var rows []model.NodeGateway
+	err := r.db.Find(&rows).Error
+	return rows, err
+}
+
 func (r *Repository) SaveNodeGateway(g *model.NodeGateway) error {
 	if g.ID == 0 {
 		existing, err := r.GetNodeGateway(g.NodeID)

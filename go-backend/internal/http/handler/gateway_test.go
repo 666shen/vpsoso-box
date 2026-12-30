@@ -1,11 +1,15 @@
 package handler
 
 import (
+	"archive/zip"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -704,5 +708,195 @@ func TestShadowsocksInboundRejectsStaleReuse443AndLoopback(t *testing.T) {
 	endpoints, _ := h.inboundEndpoints([]model.NodeInbound{*created})
 	if len(endpoints) != 1 || endpoints[0].Port != 25607 {
 		t.Fatalf("expected SS share port 25607 (NOT 443), got %+v", endpoints)
+	}
+}
+
+func TestGatewayRouteSaveRejectsCaddyProxyOnGatewayPorts(t *testing.T) {
+	h, r := setupLatencyHandler(t, "")
+	node := model.Node{Name: "gw-port-guard", Secret: "sec-port-guard", ServerIP: "198.51.100.99", Status: 1}
+	if err := r.DB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	for _, badPort := range []int{80, 443, 81, 444} {
+		res := postJSONHandler(t, h.gatewayRouteSave, map[string]interface{}{
+			"nodeId":      node.ID,
+			"domain":      "app.vpsoso.com",
+			"mode":        model.GatewayModeCaddyProxy,
+			"backendPort": badPort,
+		})
+		if code, _ := res["code"].(float64); code == 0 {
+			t.Fatalf("expected caddy_proxy on reserved gateway port %d to be rejected, got %v", badPort, res)
+		}
+	}
+
+	okRes := postJSONHandler(t, h.gatewayRouteSave, map[string]interface{}{
+		"nodeId":      node.ID,
+		"domain":      "app.vpsoso.com",
+		"mode":        model.GatewayModeCaddyProxy,
+		"backendPort": 8080,
+	})
+	if code, _ := okRes["code"].(float64); code != 0 {
+		t.Fatalf("expected caddy_proxy on port 8080 to succeed, got %v", okRes)
+	}
+}
+
+func postMultipartDecoy(t *testing.T, fn http.HandlerFunc, fields map[string]string, filename string, fileContent []byte) map[string]interface{} {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if err := mw.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	part, err := mw.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(fileContent); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/gateway/decoy/upload", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	fn(rec, req)
+	var out map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode multipart response %q: %v", rec.Body.String(), err)
+	}
+	return out
+}
+
+func makeTestZip(t *testing.T, entries map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range entries {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestGatewayDecoyUploadPreviewDeleteAndSecurity(t *testing.T) {
+	h, r := setupLatencyHandler(t, "")
+	h.SetDecoyTemplatesDir(t.TempDir())
+
+	node := model.Node{Name: "decoy-node", Secret: "sec-decoy", ServerIP: "198.51.100.66", Status: 1}
+	if err := r.DB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Upload single HTML decoy site
+	htmlRes := postMultipartDecoy(t, h.gatewayDecoyUpload,
+		map[string]string{"name": "CDN 测速站", "description": "单页测试"},
+		"index.html", []byte("<!doctype html><html><head><title>CDN Mirror</title></head><body><h1>Fast CDN</h1></body></html>"),
+	)
+	if code, _ := htmlRes["code"].(float64); code != 0 {
+		t.Fatalf("HTML decoy upload failed: %v", htmlRes)
+	}
+	htmlData := htmlRes["data"].(map[string]interface{})
+	htmlID := htmlData["id"].(string)
+	if !strings.HasPrefix(htmlID, "custom_") {
+		t.Fatalf("expected custom_ prefix id, got %q", htmlID)
+	}
+
+	// 2. Upload multi-file ZIP with single top-level wrapper folder & relative CSS
+	zipBytes := makeTestZip(t, map[string]string{
+		"site/index.html":    `<!doctype html><html><head><link rel="stylesheet" href="css/app.css"></head><body>Mirror</body></html>`,
+		"site/css/app.css":   `body { color: #333; }`,
+		"__MACOSX/._garbage": `ignored`,
+	})
+	zipRes := postMultipartDecoy(t, h.gatewayDecoyUpload,
+		map[string]string{"name": "Linux 镜像站"},
+		"mirror.zip", zipBytes,
+	)
+	if code, _ := zipRes["code"].(float64); code != 0 {
+		t.Fatalf("ZIP decoy upload failed: %v", zipRes)
+	}
+	zipData := zipRes["data"].(map[string]interface{})
+	zipID := zipData["id"].(string)
+
+	// 3. Preview inlines local CSS cleanly
+	prevRes := postJSONHandler(t, h.gatewayDecoyPreview, map[string]interface{}{"id": zipID})
+	if code, _ := prevRes["code"].(float64); code != 0 {
+		t.Fatalf("decoy preview failed: %v", prevRes)
+	}
+	prevHTML := prevRes["data"].(map[string]interface{})["html"].(string)
+	if !strings.Contains(prevHTML, "body { color: #333; }") {
+		t.Fatalf("expected preview HTML to inline local CSS, got %q", prevHTML)
+	}
+
+	// 4. Archive export produces valid base64 zip with normalized index.html at root
+	b64, ok := h.customDecoyArchiveBase64(zipID)
+	if !ok || b64 == "" {
+		t.Fatalf("customDecoyArchiveBase64 failed: ok=%v", ok)
+	}
+	rawArchive, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		t.Fatalf("decode archive base64: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rawArchive), int64(len(rawArchive)))
+	if err != nil {
+		t.Fatalf("open exported zip: %v", err)
+	}
+	foundIndex := false
+	for _, f := range zr.File {
+		if f.Name == "index.html" {
+			foundIndex = true
+		}
+	}
+	if !foundIndex {
+		t.Fatalf("expected stripped root index.html inside exported archive")
+	}
+
+	// 5. Security: reject server-side scripts (.php) and Zip Slip paths (../evil)
+	phpZip := makeTestZip(t, map[string]string{
+		"index.html": "<h1>hi</h1>",
+		"shell.php":  "<?php echo 1; ?>",
+	})
+	if res := postMultipartDecoy(t, h.gatewayDecoyUpload, map[string]string{"name": "bad-php"}, "bad.zip", phpZip); res["code"].(float64) == 0 {
+		t.Fatalf("expected .php inside zip to be rejected, got %v", res)
+	}
+	slipZip := makeTestZip(t, map[string]string{
+		"index.html":      "<h1>hi</h1>",
+		"../../etc/hosts": "pwned",
+	})
+	if res := postMultipartDecoy(t, h.gatewayDecoyUpload, map[string]string{"name": "bad-slip"}, "slip.zip", slipZip); res["code"].(float64) == 0 {
+		t.Fatalf("expected Zip Slip path to be rejected, got %v", res)
+	}
+
+	// 6. Delete protection when referenced by a GatewayRoute
+	now := time.Now().UnixMilli()
+	route := &model.GatewayRoute{
+		NodeID:        node.ID,
+		Domain:        "cdn.vpsoso.com",
+		Mode:          model.GatewayModeRealitySelf,
+		BackendPort:   444,
+		DecoyTemplate: htmlID,
+		Enabled:       1,
+		CreatedTime:   now,
+		UpdatedTime:   now,
+	}
+	if err := r.SaveGatewayRoute(route); err != nil {
+		t.Fatal(err)
+	}
+	if delInUse := postJSONHandler(t, h.gatewayDecoyDelete, map[string]interface{}{"id": htmlID}); delInUse["code"].(float64) == 0 {
+		t.Fatalf("expected deleting in-use decoy template to be refused, got %v", delInUse)
+	}
+	if delUnused := postJSONHandler(t, h.gatewayDecoyDelete, map[string]interface{}{"id": zipID}); delUnused["code"].(float64) != 0 {
+		t.Fatalf("expected deleting unused decoy template to succeed, got %v", delUnused)
 	}
 }

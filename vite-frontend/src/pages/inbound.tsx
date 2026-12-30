@@ -963,13 +963,24 @@ export default function InboundPage() {
         </div>
 
         {/* Col 3: Protocol & Port */}
-        <div className="hidden min-w-0 lg:block">
+        <div className="hidden min-w-0 lg:flex lg:flex-wrap lg:items-center lg:gap-1">
           <span
             className="inline-block max-w-full truncate rounded border border-secondary/20 bg-secondary-100/80 px-2 py-0.5 font-mono text-[11px] text-secondary-700 dark:bg-secondary/20 dark:text-secondary-600"
             title={`${describeInbound(item)} :${item.reuse443 ? 443 : item.port}`}
           >
             {describeInbound(item)} :{item.reuse443 ? 443 : item.port}
           </span>
+          {item.reuse443 &&
+            item.protocol !== "hysteria2" &&
+            item.protocol !== "tuic" &&
+            !item.gatewayReady && (
+              <span
+                className="inline-block rounded border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-[10px] font-medium text-warning-700 dark:text-warning-400"
+                title="该节点开启了 443 复用，但所属服务器的原生 443 网关尚未安装或未运行，请前往「服务器 → 配置 → 443 网关」安装"
+              >
+                443网关未就绪
+              </span>
+            )}
         </div>
 
         {/* Col 4: Server / Kernel */}

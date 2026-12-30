@@ -1,11 +1,14 @@
 package gateway
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
 	"math/big"
 	"os"
@@ -194,5 +197,68 @@ func TestListCaddyCertsDiscovery(t *testing.T) {
 	}
 	if certs[0].DaysLeft < 70 {
 		t.Errorf("expected DaysLeft >= 70, got %d", certs[0].DaysLeft)
+	}
+}
+
+func TestManagerApplySyncsCustomDecoyArchiveAndPerTemplateRoot(t *testing.T) {
+	tmp := t.TempDir()
+	ngPath := filepath.Join(tmp, "nginx.conf")
+	cadPath := filepath.Join(tmp, "Caddyfile")
+	decoyDir := filepath.Join(tmp, "decoy")
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("<h1>Custom AI Model Mirror</h1>"))
+	w2, err := zw.Create("assets/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w2.Write([]byte("body{margin:0}"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archiveB64 := base64.StdEncoding.EncodeToString(buf.Bytes())
+
+	m := NewManager(filepath.Join(tmp, "state"), ngPath, cadPath)
+	m.validateNginx = func(string) error { return nil }
+	m.validateCaddy = func(string) error { return nil }
+	m.reloadServices = func() {}
+
+	_, err = m.Apply(ApplyRequest{
+		DecoyDir: decoyDir,
+		Routes: []Route{
+			{Domain: "custom.vpsoso.com", Mode: ModeRealitySelf, BackendPort: 18443, DecoyTemplate: "custom_mirror"},
+		},
+		DecoyArchives: map[string]string{
+			"custom_mirror": archiveB64,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Apply with DecoyArchives failed: %v", err)
+	}
+
+	gotHTML, err := os.ReadFile(filepath.Join(decoyDir, "custom_mirror", "index.html"))
+	if err != nil || !strings.Contains(string(gotHTML), "Custom AI Model Mirror") {
+		t.Fatalf("expected extracted custom decoy index.html, got %q err=%v", string(gotHTML), err)
+	}
+	gotCSS, err := os.ReadFile(filepath.Join(decoyDir, "custom_mirror", "assets", "style.css"))
+	if err != nil || string(gotCSS) != "body{margin:0}" {
+		t.Fatalf("expected extracted custom decoy css, got %q err=%v", string(gotCSS), err)
+	}
+
+	cad, err := os.ReadFile(cadPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRoot := "root * " + filepath.Join(decoyDir, "custom_mirror")
+	if !strings.Contains(string(cad), wantRoot) {
+		t.Fatalf("Caddyfile missing per-template root %q:\n%s", wantRoot, string(cad))
+	}
+	if strings.Contains(string(cad), "huggingface.co") {
+		t.Fatalf("custom template Caddyfile should NOT include ai_hub huggingface redirects:\n%s", string(cad))
 	}
 }

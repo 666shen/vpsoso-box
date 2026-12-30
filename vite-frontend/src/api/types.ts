@@ -759,8 +759,10 @@ export interface InboundApiItem {
   tags?: string[];
   /** VPSOSO Box: Reuse TCP:443 via native Nginx SNI Gateway. */
   reuse443?: boolean;
-  /** VPSOSO Box: Reality camouflage mode ("self" | "neighbor" | ""). */
+  /** VPSOSO Box: Reality camouflage mode ("self" | "neighbor" | "manual" | ""). */
   realityMode?: "" | "self" | "neighbor" | "manual";
+  /** Whether the node's native 443 Gateway is currently running. */
+  gatewayReady?: boolean;
 }
 
 export interface InboundMutationPayload {
@@ -855,6 +857,26 @@ export interface GatewayRouteApiItem {
   remark: string;
   enabled: boolean;
   updatedTime: number;
+}
+
+export interface DecoyTemplateApiItem {
+  id: string;
+  name: string;
+  description: string;
+  builtin: boolean;
+  sizeBytes: number;
+  fileCount: number;
+  usedByCount: number;
+  createdTime: number;
+  updatedTime: number;
+}
+
+export interface DecoyPreviewResponse {
+  id: string;
+  name: string;
+  builtin: boolean;
+  html: string;
+  files: string[];
 }
 
 export interface NeighborScanResult {

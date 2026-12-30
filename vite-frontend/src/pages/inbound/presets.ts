@@ -311,6 +311,7 @@ export function presetsFor(
   kernelType: string,
 ): Preset[] {
   return PRESETS.filter((p) => {
+    if (p.protocol === "snell") return false;
     if (p.kernel && p.kernel !== kernelType) return false;
     const cap = protocolCap(caps, kernelType, p.protocol);
 
@@ -355,7 +356,7 @@ export function emptyForm(
     serviceName: "",
     xhttpMode: "auto",
     securityType: "reality",
-    sni: caps?.defaults.realitySni ?? "",
+    sni: caps?.defaults.realitySni || "yahoo.com",
     alpn: "",
     fingerprint: caps?.defaults.fingerprint ?? "chrome",
     certMode: "self",
@@ -417,39 +418,39 @@ export function applyPreset(
   form: InboundForm,
   preset: Preset,
   caps: KernelCapabilitiesApiData | null,
+  opts?: { gatewayInstalled?: boolean; keepName?: boolean },
 ): InboundForm {
-  const realitySni = caps?.defaults.realitySni ?? "";
-  // A borrowed public site (Reality / ShadowTLS) must not leak into a TLS
-  // SNI and vice versa; QUIC/AnyTLS fall back to the server default.
-  const borrowed = (t: string) => t === "reality" || t === "shadowtls";
-  let sni = form.sni;
+  const realitySni = caps?.defaults.realitySni || "yahoo.com";
+  const isReality = preset.security === "reality";
+  const isShadowTLS = preset.security === "shadowtls";
+  const isTLS = preset.security === "tls";
+  const autoReuse443 = Boolean(isReality && opts?.gatewayInstalled);
 
-  if (borrowed(preset.security)) {
-    sni = borrowed(form.securityType) && form.sni ? form.sni : realitySni;
-  } else if (borrowed(form.securityType)) {
-    sni = "";
-  }
-  const allow443 = supports443Reuse(preset.protocol, preset.security);
-  const nextReuse443 = allow443 ? form.reuse443 : false;
-  const nextListen =
-    !nextReuse443 && form.listen.trim() === "127.0.0.1" ? "::" : form.listen;
+  // Build a completely clean protocol/transport/security/credential baseline so
+  // switching templates NEVER carries stale fields from the previous template.
+  const fresh = emptyForm(caps, form.nodeId);
 
   return {
-    ...form,
+    ...fresh,
+    id: form.id,
+    nodeId: form.nodeId,
+    kernelType: form.kernelType,
+    enabled: form.enabled,
     protocol: preset.protocol,
     transportType: preset.transport,
     securityType: preset.security,
     flowVision: Boolean(preset.vision),
     vlessEnc: Boolean(preset.vlessEnc),
-    sni,
-    certMode:
-      preset.certMode ?? (form.certMode === "acme" ? "self" : form.certMode),
-    reuse443: nextReuse443,
-    realityMode:
-      preset.security === "reality" ? form.realityMode || "manual" : "",
-    realityDest: preset.security === "reality" ? form.realityDest : "",
-    listen: nextListen,
-    name: isAutoName(form.name) ? preset.label : form.name,
+    sni: isReality || isShadowTLS ? realitySni : "",
+    certMode: isTLS ? (preset.certMode ?? "self") : "self",
+    reuse443: autoReuse443,
+    realityMode: isReality ? "manual" : "",
+    realityDest: isReality ? `${realitySni}:443` : "",
+    listen: autoReuse443 ? "127.0.0.1" : "::",
+    name:
+      opts?.keepName && form.name.trim() && !isAutoName(form.name)
+        ? form.name
+        : preset.label,
   };
 }
 

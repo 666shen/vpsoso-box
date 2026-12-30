@@ -15,6 +15,8 @@ type Config struct {
 	// StatusThemesDir holds the status page themes the admin installs;
 	// next to the database by default, so it is kept with the data volume.
 	StatusThemesDir string
+	// DecoyTemplatesDir holds user-uploaded Reality static decoy site templates.
+	DecoyTemplatesDir string
 	// GeoIPCountryDB is the country database used to detect where nodes are.
 	// Empty: the panel downloads DB-IP's free database next to the database
 	// and refreshes it monthly. A path: the admin's own file, used as is.
@@ -44,6 +46,7 @@ func FromEnv() Config {
 		LogDir:      getEnv("LOG_DIR", "/app/logs"),
 	}
 	cfg.StatusThemesDir = getEnv("STATUS_THEMES_DIR", filepath.Join(filepath.Dir(cfg.DBPath), "themes"))
+	cfg.DecoyTemplatesDir = getEnv("DECOY_TEMPLATES_DIR", filepath.Join(filepath.Dir(cfg.DBPath), "decoy-templates"))
 	cfg.GeoIPCountryDB = getEnv("GEOIP_COUNTRY_DB", "")
 
 	return cfg

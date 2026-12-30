@@ -63,10 +63,11 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResponse, error) {
 	if req.Port <= 0 {
 		req.Port = 443
 	}
+	// Gentle default concurrency (25, max 60) avoids triggering VPS provider NetScan/Abuse alerts.
 	if req.Concurrency <= 0 {
-		req.Concurrency = 80
-	} else if req.Concurrency > 150 {
-		req.Concurrency = 150
+		req.Concurrency = 25
+	} else if req.Concurrency > 60 {
+		req.Concurrency = 60
 	}
 	if req.TimeoutMs <= 0 || req.TimeoutMs > 10000 {
 		req.TimeoutMs = 1500
@@ -76,8 +77,8 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResponse, error) {
 	}
 	if req.MaxHosts <= 0 {
 		req.MaxHosts = inferMaxHostsFromTargets(req.Targets)
-	} else if req.MaxHosts > 2048 {
-		req.MaxHosts = 2048
+	} else if req.MaxHosts > 1024 {
+		req.MaxHosts = 1024
 	}
 
 	localIP, _ := detectLocalPublicIP()
@@ -185,7 +186,14 @@ loop:
 		wg.Add(1)
 		go func(targetAddr string) {
 			defer wg.Done()
-			defer func() { <-sem }()
+			defer func() {
+				// Mild pacing so NetFlow/IDS never sees an instantaneous SYN flood burst
+				select {
+				case <-ctx.Done():
+				case <-time.After(15 * time.Millisecond):
+				}
+				<-sem
+			}()
 
 			host, _, err := net.SplitHostPort(targetAddr)
 			if err != nil {
@@ -408,7 +416,14 @@ loop:
 		wg.Add(1)
 		go func(targetAddr string) {
 			defer wg.Done()
-			defer func() { <-sem }()
+			defer func() {
+				// Mild pacing so NetFlow/IDS never sees an instantaneous SYN flood burst
+				select {
+				case <-ctx.Done():
+				case <-time.After(15 * time.Millisecond):
+				}
+				<-sem
+			}()
 
 			host, _, err := net.SplitHostPort(targetAddr)
 			if err != nil {
@@ -637,8 +652,8 @@ func inferMaxHostsFromTargets(targets []string) int {
 			}
 		}
 	}
-	if maxWanted > 2048 {
-		return 2048
+	if maxWanted > 1024 {
+		return 1024
 	}
 	return maxWanted
 }
