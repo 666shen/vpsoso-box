@@ -26,6 +26,7 @@ import {
   presetsFor,
   protocolCap,
   sniOptionalProtocols,
+  supports443Reuse,
   toPayload,
   usernameProtocols,
   uuidProtocols,
@@ -37,16 +38,14 @@ import { OutboundIPSelect } from "./outbound-ip-select";
 
 import {
   createInbound,
+  getGatewayStatus,
+  installGateway,
   listGatewayCerts,
   listGatewayRoutes,
+  saveGatewayRoute,
   scanRealityNeighbors,
   updateInbound,
 } from "@/api";
-import {
-  clearModalDraft,
-  loadModalDraft,
-  saveModalDraft,
-} from "@/hooks/use-modal-draft";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Input, Textarea } from "@/shadcn-bridge/heroui/input";
 import {
@@ -116,19 +115,19 @@ export function InboundFormModal({
 }: Props) {
   const [form, setForm] = useState<InboundForm>(initial);
   const [initialKey, setInitialKey] = useState(initial);
-  const [draftRestored, setDraftRestored] = useState(false);
   const [saving, setSaving] = useState(false);
   // Own decoy domains & Caddy certs on the selected node for Reality "self" mode
   const [selfDomains, setSelfDomains] = useState<
     Array<{ domain: string; daysLeft?: number }>
   >([]);
+  const [quickDecoyDomain, setQuickDecoyDomain] = useState("");
+  const [quickDecoySaving, setQuickDecoySaving] = useState(false);
   // New inbounds show only the essentials; editing opens the details.
   const advancedOpen = (f: InboundForm) =>
     Boolean(f.id) || f.outboundIpStrategy !== "auto";
   const [showAdvanced, setShowAdvanced] = useState(() => advancedOpen(initial));
   const [showAllPresets, setShowAllPresets] = useState(false);
   const isEdit = Boolean(initial.id);
-  const draftKey = isEdit ? `inbound:edit:${initial.id}` : "inbound:new";
   const selectedNode = nodes.find((node) => String(node.id) === form.nodeId);
   const shareV4 = nodeFamilyIP(selectedNode, false);
   const shareV6 = nodeFamilyIP(selectedNode, true);
@@ -168,52 +167,67 @@ export function InboundFormModal({
     form.name,
   ]);
 
-  // Reset when the parent opens the modal with a different item, restoring any unsaved draft.
+  // Reset cleanly whenever the parent passes a new initial item.
   if (initialKey !== initial) {
-    const savedDraft = loadModalDraft<InboundForm>(
-      initial.id ? `inbound:edit:${initial.id}` : "inbound:new",
-    );
-
     setInitialKey(initial);
     nameManuallyEditedRef.current = false;
     lastAutoNameRef.current = "";
-    if (savedDraft) {
-      setForm(savedDraft);
-      setDraftRestored(true);
-    } else {
-      setForm(initial);
-      setDraftRestored(false);
-    }
-    setShowAdvanced(advancedOpen(savedDraft ?? initial));
+    setForm(initial);
+    setQuickDecoyDomain("");
+    setShowAdvanced(advancedOpen(initial));
     setShowAllPresets(false);
   }
 
-  // Also restore draft when reopening the same modal after closing via ×.
+  // Always start fresh when reopening the modal (no stale draft carry-over).
   useEffect(() => {
     if (isOpen && !prevOpenRef.current) {
       nameManuallyEditedRef.current = false;
-      const savedDraft = loadModalDraft<InboundForm>(draftKey);
-
-      if (savedDraft) {
-        setForm(savedDraft);
-        setDraftRestored(true);
-      }
+      lastAutoNameRef.current = "";
+      setForm(initial);
+      setQuickDecoyDomain("");
+      setShowAdvanced(advancedOpen(initial));
+      setShowAllPresets(false);
     }
     prevOpenRef.current = isOpen;
-  }, [isOpen, draftKey]);
+  }, [isOpen, initial]);
 
-  // Persist form draft on edits while modal is open (ignore auto-generated default name).
-  useEffect(() => {
-    if (!isOpen) return;
-    const baseline =
-      !isEdit && lastAutoNameRef.current && !initial.name
-        ? { ...initial, name: lastAutoNameRef.current }
-        : initial;
+  const reloadSelfDomains = async (nid: number) => {
+    if (!nid) {
+      setSelfDomains([]);
 
-    if (JSON.stringify(form) !== JSON.stringify(baseline)) {
-      saveModalDraft(draftKey, form);
+      return;
     }
-  }, [isOpen, isEdit, form, initial, draftKey]);
+    try {
+      const [routesRes, certsRes] = await Promise.all([
+        listGatewayRoutes(nid),
+        listGatewayCerts(nid),
+      ]);
+      const map = new Map<string, number | undefined>();
+
+      if (routesRes.code === 0 && Array.isArray(routesRes.data)) {
+        routesRes.data.forEach((r: GatewayRouteApiItem) => {
+          if (r.mode === "reality_self" && r.domain) {
+            map.set(r.domain.toLowerCase(), undefined);
+          }
+        });
+      }
+      if (certsRes.code === 0 && Array.isArray(certsRes.data)) {
+        certsRes.data.forEach((c: GatewayCertItem) => {
+          if (c.domain) {
+            map.set(c.domain.toLowerCase(), c.daysLeft);
+          }
+        });
+      }
+      setSelfDomains(
+        Array.from(map.entries()).map(([domain, daysLeft]) => ({
+          domain,
+          daysLeft,
+        })),
+      );
+    } catch {
+      setSelfDomains([]);
+    }
+  };
 
   // Load existing 443 Gateway own decoy domains & Caddy certs for selected node
   useEffect(() => {
@@ -261,12 +275,84 @@ export function InboundFormModal({
     };
   }, [isOpen, form.nodeId, form.securityType]);
 
+  const handleQuickConfigureSelfDecoy = async () => {
+    const nid = Number(form.nodeId) || 0;
+    const dom = quickDecoyDomain.trim().toLowerCase();
+
+    if (!nid) {
+      toast.error("请先选择服务器");
+
+      return;
+    }
+    if (!dom || !dom.includes(".")) {
+      toast.error("请输入有效的自有域名，例如 decoy.yourdomain.com");
+
+      return;
+    }
+    setQuickDecoySaving(true);
+    try {
+      // Check if 443 Gateway (Nginx + Caddy) is installed; if not, install automatically first.
+      let httpsPort = 444;
+      const stRes = await getGatewayStatus(nid, false);
+      const agentSt = stRes.code === 0 ? stRes.data?.agent : undefined;
+
+      if (stRes.code === 0 && stRes.data?.settings?.httpsPort) {
+        httpsPort = stRes.data.settings.httpsPort;
+      }
+      if (!agentSt?.nginxInstalled || !agentSt?.caddyInstalled) {
+        toast("检测到本机尚未安装 443 网关，正在自动安装 Nginx + Caddy...", {
+          icon: "⚙️",
+          duration: 5000,
+        });
+        const instRes = await installGateway(nid);
+
+        if (instRes.code !== 0) {
+          toast.error(instRes.msg || "自动安装 Nginx + Caddy 失败");
+
+          return;
+        }
+      }
+      const saveRes = await saveGatewayRoute({
+        nodeId: nid,
+        domain: dom,
+        mode: "reality_self",
+        backendPort: httpsPort,
+        decoyTemplate: "ai_hub",
+        useCfHeaders: false,
+        remark: "自有伪装站",
+        enabled: true,
+      });
+
+      if (saveRes.code !== 0) {
+        toast.error(saveRes.msg || "写入 443 网关失败");
+
+        return;
+      }
+      toast.success(`已配置自有伪装域名 ${dom} 并同步到 443 网关`);
+      setQuickDecoyDomain("");
+      setForm((prev) => ({
+        ...prev,
+        realityMode: "self",
+        reuse443: true,
+        listen: "127.0.0.1",
+        sni: dom,
+        realityDest: `127.0.0.1:${httpsPort}`,
+      }));
+      await reloadSelfDomains(nid);
+    } finally {
+      setQuickDecoySaving(false);
+    }
+  };
+
   const set = <K extends keyof InboundForm>(key: K, value: InboundForm[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
 
   const implementedKernels = useMemo(
-    () => (caps?.kernels ?? []).filter((k) => k.implemented && !k.relay),
-    [caps],
+    () =>
+      (caps?.kernels ?? []).filter(
+        (k) => k.implemented && !k.relay && (isEdit || k.type !== "snell"),
+      ),
+    [caps, isEdit],
   );
   const kernelInfo = caps?.kernels.find((k) => k.type === form.kernelType);
   const installedKernel = kernels.find(
@@ -344,6 +430,8 @@ export function InboundFormModal({
 
     setForm((prev) => {
       const security = pickSecurity(secs, prev.securityType);
+      const allow443 = supports443Reuse(protocol, security);
+      const nextReuse443 = allow443 ? prev.reuse443 : false;
 
       return {
         ...prev,
@@ -351,6 +439,13 @@ export function InboundFormModal({
         transportType: transport,
         securityType: security,
         sni: nextSni(prev.securityType, prev.sni, security),
+        reuse443: nextReuse443,
+        realityMode: security === "reality" ? prev.realityMode || "manual" : "",
+        realityDest: security === "reality" ? prev.realityDest : "",
+        listen:
+          !nextReuse443 && prev.listen.trim() === "127.0.0.1"
+            ? "::"
+            : prev.listen,
         name:
           prev.name.trim() && isAutoName(prev.name)
             ? (PROTOCOL_LABELS[protocol] ?? protocol)
@@ -365,22 +460,44 @@ export function InboundFormModal({
 
     setForm((prev) => {
       const security = pickSecurity(secs, prev.securityType);
+      const allow443 = supports443Reuse(prev.protocol, security);
+      const nextReuse443 = allow443 ? prev.reuse443 : false;
 
       return {
         ...prev,
         transportType,
         securityType: security,
         sni: nextSni(prev.securityType, prev.sni, security),
+        reuse443: nextReuse443,
+        realityMode: security === "reality" ? prev.realityMode || "manual" : "",
+        realityDest: security === "reality" ? prev.realityDest : "",
+        listen:
+          !nextReuse443 && prev.listen.trim() === "127.0.0.1"
+            ? "::"
+            : prev.listen,
       };
     });
   };
 
   const changeSecurity = (securityType: string) => {
-    setForm((prev) => ({
-      ...prev,
-      securityType,
-      sni: nextSni(prev.securityType, prev.sni, securityType),
-    }));
+    setForm((prev) => {
+      const allow443 = supports443Reuse(prev.protocol, securityType);
+      const nextReuse443 = allow443 ? prev.reuse443 : false;
+
+      return {
+        ...prev,
+        securityType,
+        sni: nextSni(prev.securityType, prev.sni, securityType),
+        reuse443: nextReuse443,
+        realityMode:
+          securityType === "reality" ? prev.realityMode || "manual" : "",
+        realityDest: securityType === "reality" ? prev.realityDest : "",
+        listen:
+          !nextReuse443 && prev.listen.trim() === "127.0.0.1"
+            ? "::"
+            : prev.listen,
+      };
+    });
   };
 
   const validate = (): string | null => {
@@ -484,8 +601,6 @@ export function InboundFormModal({
           (await savedDespiteDrop(res, prev.id, prev.updatedTime))
         ) {
           toast.success(DROP_NOTICE, { duration: 6000 });
-          clearModalDraft(draftKey);
-          setDraftRestored(false);
           onOpenChange(false);
           onSaved();
 
@@ -500,8 +615,6 @@ export function InboundFormModal({
       } else {
         toast.success(isEdit ? "已保存并下发" : "已创建并下发");
       }
-      clearModalDraft(draftKey);
-      setDraftRestored(false);
       onOpenChange(false);
       onSaved();
     } finally {
@@ -526,24 +639,9 @@ export function InboundFormModal({
         {(onClose) => (
           <>
             <ModalHeader>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold">
-                  {isEdit ? "编辑入站" : "新建入站"}
-                </h2>
-                {draftRestored && (
-                  <button
-                    className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-normal text-warning-700 transition hover:bg-warning/25 dark:text-warning"
-                    type="button"
-                    onClick={() => {
-                      clearModalDraft(draftKey);
-                      setForm(initial);
-                      setDraftRestored(false);
-                    }}
-                  >
-                    已回显上次草稿 · 重置
-                  </button>
-                )}
-              </div>
+              <h2 className="text-base font-semibold">
+                {isEdit ? "编辑入站" : "新建入站"}
+              </h2>
             </ModalHeader>
             <ModalBody>
               <div className="space-y-4">
@@ -673,8 +771,21 @@ export function InboundFormModal({
                     }}
                   />
                   <Input
-                    label="端口"
-                    placeholder="留空随机"
+                    description={
+                      form.reuse443 && form.securityType === "reality"
+                        ? "已开启 443 复用：对外分享统一走 443，此处为本机内部端口，留空自动分配即可"
+                        : undefined
+                    }
+                    label={
+                      form.reuse443 && form.securityType === "reality"
+                        ? "内部转发端口（对外固定 443）"
+                        : "端口"
+                    }
+                    placeholder={
+                      form.reuse443 && form.securityType === "reality"
+                        ? "留空自动分配（客户端连 443）"
+                        : "留空随机"
+                    }
                     type="number"
                     value={form.port}
                     variant="bordered"
@@ -1158,18 +1269,14 @@ export function InboundFormModal({
                     {form.securityType === "reality" && (
                       <div className="space-y-3 rounded-lg border border-divider p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
+                          <div>
                             <p className="text-sm font-medium">
                               Reality 伪装与 443 复用
                             </p>
-                            <a
-                              className="text-xs text-primary hover:underline"
-                              href="https://vpsoso.com/blog/kxsw/reality_safe"
-                              rel="noopener noreferrer"
-                              target="_blank"
-                            >
-                              ? 原理与避坑指南
-                            </a>
+                            <p className="text-[11px] text-default-500">
+                              有自己的域名选 ①；没域名选 ② 扫邻居或 ③
+                              手动填。开启「复用 443」后对外固定走 443 端口。
+                            </p>
                           </div>
                           <Switch
                             isSelected={form.reuse443}
@@ -1191,174 +1298,198 @@ export function InboundFormModal({
                             }}
                           >
                             <span className="text-xs font-medium">
-                              复用 443 端口 (Nginx SNI)
+                              复用 443 端口
                             </span>
                           </Switch>
                         </div>
 
-                        <div className="space-y-1.5">
-                          <span className="text-xs font-medium text-default-600">
-                            伪装域名模式（三选一）：
-                          </span>
-                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                            {(
-                              [
-                                {
-                                  key: "self",
-                                  title: "① 自己建伪装域名",
-                                  desc: "本机 Caddy 伪装站，自动签证书",
-                                },
-                                {
-                                  key: "neighbor",
-                                  title: "② 邻居域名",
-                                  desc: "弹框扫描同网段真实邻居",
-                                },
-                                {
-                                  key: "manual",
-                                  title: "③ 手动填域名",
-                                  desc: "自由填写任意公网 TLS1.3 域名",
-                                },
-                              ] as const
-                            ).map((mode) => {
-                              const currentMode =
-                                form.realityMode === "self"
-                                  ? "self"
-                                  : form.realityMode === "neighbor"
-                                    ? "neighbor"
-                                    : "manual";
-                              const active = currentMode === mode.key;
+                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                          {(
+                            [
+                              {
+                                key: "self",
+                                title: "① 自己建伪装域名",
+                                desc: "有自己的域名推荐，自动配伪装站",
+                              },
+                              {
+                                key: "neighbor",
+                                title: "② 邻居域名",
+                                desc: "没域名推荐，扫同网段真实站点",
+                              },
+                              {
+                                key: "manual",
+                                title: "③ 手动填域名",
+                                desc: "自由填写任意公网 TLS1.3 域名",
+                              },
+                            ] as const
+                          ).map((mode) => {
+                            const currentMode =
+                              form.realityMode === "self"
+                                ? "self"
+                                : form.realityMode === "neighbor"
+                                  ? "neighbor"
+                                  : "manual";
+                            const active = currentMode === mode.key;
 
-                              return (
-                                <button
-                                  key={mode.key}
-                                  className={`rounded-lg border px-2.5 py-2 text-left transition ${
-                                    active
-                                      ? "border-primary bg-primary/10 text-primary shadow-xs"
-                                      : "border-divider bg-content1 text-foreground hover:border-default-400"
-                                  }`}
-                                  type="button"
-                                  onClick={() => {
-                                    const defaultSni =
-                                      caps?.defaults.realitySni ||
-                                      "www.microsoft.com";
+                            return (
+                              <button
+                                key={mode.key}
+                                className={`rounded-lg border px-2.5 py-2 text-left transition ${
+                                  active
+                                    ? "border-primary bg-primary/10 text-primary shadow-xs"
+                                    : "border-divider bg-content1 text-foreground hover:border-default-400"
+                                }`}
+                                type="button"
+                                onClick={() => {
+                                  const defaultSni =
+                                    caps?.defaults.realitySni ||
+                                    "www.microsoft.com";
 
-                                    if (mode.key === "self") {
-                                      const firstOwn =
-                                        selfDomains[0]?.domain || "";
+                                  if (mode.key === "self") {
+                                    const firstOwn =
+                                      selfDomains[0]?.domain || "";
 
-                                      setForm((prev) => {
-                                        const isDefaultOrEmpty =
-                                          !prev.sni.trim() ||
-                                          prev.sni.trim().toLowerCase() ===
-                                            defaultSni.toLowerCase();
+                                    setForm((prev) => {
+                                      const isDefaultOrEmpty =
+                                        !prev.sni.trim() ||
+                                        prev.sni.trim().toLowerCase() ===
+                                          defaultSni.toLowerCase();
 
-                                        return {
-                                          ...prev,
-                                          realityMode: "self",
-                                          reuse443: true,
-                                          listen: "127.0.0.1",
-                                          sni: isDefaultOrEmpty
-                                            ? firstOwn
-                                            : prev.sni,
-                                          realityDest: "127.0.0.1:444",
-                                        };
-                                      });
-                                    } else if (mode.key === "neighbor") {
-                                      setForm((prev) => {
-                                        const wasSelfOrDefault =
-                                          prev.realityMode === "self" ||
-                                          prev.sni.trim().toLowerCase() ===
-                                            defaultSni.toLowerCase();
-
-                                        return {
-                                          ...prev,
-                                          realityMode: "neighbor",
-                                          sni: wasSelfOrDefault ? "" : prev.sni,
-                                          realityDest: wasSelfOrDefault
-                                            ? ""
-                                            : prev.realityDest ===
-                                                "127.0.0.1:444"
-                                              ? prev.sni
-                                                ? `${prev.sni}:443`
-                                                : ""
-                                              : prev.realityDest,
-                                        };
-                                      });
-                                    } else {
-                                      setForm((prev) => ({
+                                      return {
                                         ...prev,
-                                        realityMode: "manual",
-                                        sni:
-                                          prev.realityMode === "self"
-                                            ? defaultSni
-                                            : prev.sni || defaultSni,
-                                        realityDest:
-                                          prev.realityDest === "127.0.0.1:444"
-                                            ? ""
+                                        realityMode: "self",
+                                        reuse443: true,
+                                        listen: "127.0.0.1",
+                                        sni: isDefaultOrEmpty
+                                          ? firstOwn
+                                          : prev.sni,
+                                        realityDest: "127.0.0.1:444",
+                                      };
+                                    });
+                                  } else if (mode.key === "neighbor") {
+                                    setForm((prev) => {
+                                      const wasSelfOrDefault =
+                                        prev.realityMode === "self" ||
+                                        prev.sni.trim().toLowerCase() ===
+                                          defaultSni.toLowerCase();
+
+                                      return {
+                                        ...prev,
+                                        realityMode: "neighbor",
+                                        sni: wasSelfOrDefault ? "" : prev.sni,
+                                        realityDest: wasSelfOrDefault
+                                          ? ""
+                                          : prev.realityDest === "127.0.0.1:444"
+                                            ? prev.sni
+                                              ? `${prev.sni}:443`
+                                              : ""
                                             : prev.realityDest,
-                                      }));
-                                    }
-                                  }}
-                                >
-                                  <div className="text-xs font-semibold">
-                                    {mode.title}
-                                  </div>
-                                  <div className="mt-0.5 text-[10px] opacity-75">
-                                    {mode.desc}
-                                  </div>
-                                </button>
-                              );
-                            })}
-                          </div>
+                                      };
+                                    });
+                                  } else {
+                                    setForm((prev) => ({
+                                      ...prev,
+                                      realityMode: "manual",
+                                      sni:
+                                        prev.realityMode === "self"
+                                          ? defaultSni
+                                          : prev.sni || defaultSni,
+                                      realityDest:
+                                        prev.realityDest === "127.0.0.1:444"
+                                          ? ""
+                                          : prev.realityDest,
+                                    }));
+                                  }
+                                }}
+                              >
+                                <div className="text-xs font-semibold">
+                                  {mode.title}
+                                </div>
+                                <div className="mt-0.5 text-[10px] opacity-75">
+                                  {mode.desc}
+                                </div>
+                              </button>
+                            );
+                          })}
                         </div>
 
                         {form.realityMode === "self" && (
-                          <div className="space-y-1.5 rounded-md border border-primary/25 bg-primary/5 px-2.5 py-2 text-xs">
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <span className="font-medium text-primary-700 dark:text-primary">
-                                已配置的本机自有伪装域名（点击一键填入）：
-                              </span>
-                              {selfDomains.length === 0 && (
-                                <span className="text-[11px] text-default-500">
-                                  暂无已有域名，直接在下方输入解析到本机的域名即可自动联动
-                                  443 网关
+                          <div className="space-y-2 rounded-md border border-primary/25 bg-primary/5 p-2.5 text-xs">
+                            {selfDomains.length > 0 ? (
+                              <div className="space-y-1.5">
+                                <span className="font-medium text-primary-700 dark:text-primary">
+                                  本机已配置的伪装域名（点击直接选用）：
                                 </span>
-                              )}
-                            </div>
-                            {selfDomains.length > 0 && (
-                              <div className="flex flex-wrap gap-1.5">
-                                {selfDomains.map((d) => {
-                                  const picked =
-                                    form.sni.trim().toLowerCase() === d.domain;
+                                <div className="flex flex-wrap gap-1.5">
+                                  {selfDomains.map((d) => {
+                                    const picked =
+                                      form.sni.trim().toLowerCase() ===
+                                      d.domain;
 
-                                  return (
-                                    <button
-                                      key={d.domain}
-                                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition ${
-                                        picked
-                                          ? "border-primary bg-primary text-primary-foreground"
-                                          : "border-primary/35 bg-content1 text-foreground hover:bg-primary/10"
-                                      }`}
-                                      type="button"
-                                      onClick={() =>
-                                        setForm((prev) => ({
-                                          ...prev,
-                                          sni: d.domain,
-                                          realityDest: "127.0.0.1:444",
-                                        }))
-                                      }
-                                    >
-                                      <span>{d.domain}</span>
-                                      {d.daysLeft !== undefined && (
-                                        <span className="text-[10px] opacity-80">
-                                          剩{d.daysLeft}天
-                                        </span>
-                                      )}
-                                    </button>
-                                  );
-                                })}
+                                    return (
+                                      <button
+                                        key={d.domain}
+                                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition ${
+                                          picked
+                                            ? "border-primary bg-primary text-primary-foreground"
+                                            : "border-primary/35 bg-content1 text-foreground hover:bg-primary/10"
+                                        }`}
+                                        type="button"
+                                        onClick={() =>
+                                          setForm((prev) => ({
+                                            ...prev,
+                                            sni: d.domain,
+                                            reuse443: true,
+                                            listen: "127.0.0.1",
+                                            realityDest: "127.0.0.1:444",
+                                          }))
+                                        }
+                                      >
+                                        <span>{d.domain}</span>
+                                        {d.daysLeft !== undefined && (
+                                          <span className="text-[10px] opacity-80">
+                                            剩{d.daysLeft}天
+                                          </span>
+                                        )}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
                               </div>
+                            ) : (
+                              <p className="text-[11px] text-default-600">
+                                检测到本机暂未配置伪装域名。请在下方填入已解析到本机的域名并点「确定」：系统将自动安装
+                                Nginx + Caddy（若未安装）并写入「配置 → 443
+                                网关」。
+                              </p>
                             )}
+                            <div className="flex items-center gap-2">
+                              <Input
+                                aria-label="新增自有伪装域名"
+                                placeholder="输入已解析到本机的域名，如 decoy.yourdomain.com"
+                                size="sm"
+                                value={quickDecoyDomain}
+                                variant="bordered"
+                                onChange={(e) =>
+                                  setQuickDecoyDomain(e.target.value)
+                                }
+                              />
+                              <Button
+                                className="shrink-0"
+                                color="primary"
+                                isDisabled={!quickDecoyDomain.trim()}
+                                isLoading={quickDecoySaving}
+                                size="sm"
+                                variant="flat"
+                                onPress={() =>
+                                  void handleQuickConfigureSelfDecoy()
+                                }
+                              >
+                                {selfDomains.length > 0
+                                  ? "新增并选用"
+                                  : "确定并配置"}
+                              </Button>
+                            </div>
                           </div>
                         )}
 
@@ -1378,22 +1509,14 @@ export function InboundFormModal({
                           />
                         )}
 
-                        {form.reuse443 && (
-                          <p className="rounded-md bg-default-100/70 px-2.5 py-1.5 text-[11px] text-default-600">
-                            {form.realityMode === "self"
-                              ? "已开启 443 复用（自有域名）：内核监听 127.0.0.1，Nginx 按 SNI 分流，非法探测自动回落至 127.0.0.1:444 本地伪装站（防死循环），对外分享链接自动输出 443 端口。"
-                              : "已开启 443 复用：内核监听 127.0.0.1，Nginx 按当前伪装域名 SNI 分流，非法探测透明回落至目标站点 443，对外分享链接自动输出 443 端口。"}
-                          </p>
-                        )}
-
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <Input
                             description={
                               form.realityMode === "self"
-                                ? "填已解析到本机的自有域名，Caddy 自动签发证书并托管伪装站"
+                                ? "已解析到本机的自有域名（对外自动走 443）"
                                 : form.realityMode === "neighbor"
-                                  ? "点击上方「扫描同网段邻居」弹窗一键选择真实邻居域名"
-                                  : "自由填写任意支持 TLS 1.3 + H2 的公网伪装域名"
+                                  ? "点上方扫描按钮一键填入邻居域名"
+                                  : "支持 TLS 1.3 + H2 的公网域名"
                             }
                             label="伪装域名 (SNI)"
                             placeholder={
@@ -1423,8 +1546,8 @@ export function InboundFormModal({
                           <Input
                             description={
                               form.realityMode === "self"
-                                ? "自有伪装域名模式下已自动锁定为 127.0.0.1:444"
-                                : "留空则默认 伪装域名:443"
+                                ? "自有域名已自动锁定为本机伪装站 :444"
+                                : "留空默认 伪装域名:443"
                             }
                             isDisabled={form.realityMode === "self"}
                             label="目标地址 (dest)"

@@ -813,7 +813,7 @@ function VpsosoEcosystemCard() {
     },
     {
       title: "6神技术博客",
-      desc: "Reality 443 避坑 · BBR 调优 · 线路实测",
+      desc: "网络架构 · BBR 调优 · 线路实测",
       host: "vpsoso.com/blog",
       href: "https://vpsoso.com/blog/",
       icon: vpsosoSiteImg,

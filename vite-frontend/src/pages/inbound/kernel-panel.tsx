@@ -773,7 +773,7 @@ export function KernelPanel({
                     }
                   >
                     {(caps?.kernels ?? [])
-                      .filter((k) => !k.relay)
+                      .filter((k) => !k.relay && k.type !== "snell")
                       .map((k) => (
                         <SelectItem
                           key={k.type}
@@ -817,7 +817,7 @@ export function KernelPanel({
                     <>
                       {releaseItems.length > 0 && (
                         <Select
-                          description="最新版出问题时可以选旧版本；预发布版不建议使用"
+                          description="最新版出问题时可以切换其他版本"
                           label="版本"
                           selectedKeys={[
                             customVersion
@@ -853,10 +853,10 @@ export function KernelPanel({
                               const isXrayRec =
                                 installForm.kernelType === "xray" &&
                                 r.version === XRAY_SHADOWROCKET_SAFE_VERSION;
-                              const label = r.prerelease
-                                ? `${r.version}（预发布）`
-                                : isXrayRec
-                                  ? `${r.version}（推荐 · 兼容小火箭）`
+                              const label = isXrayRec
+                                ? `${r.version}（推荐 · 兼容小火箭）`
+                                : r.prerelease
+                                  ? `${r.version}（预发布）`
                                   : r.version;
 
                               return (

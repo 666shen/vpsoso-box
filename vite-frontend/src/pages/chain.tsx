@@ -406,6 +406,7 @@ export default function ChainPage() {
     null,
   );
   const [saving, setSaving] = useState(false);
+  const [overwriteConfirmOpen, setOverwriteConfirmOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -723,6 +724,71 @@ export default function ChainPage() {
     }
   };
 
+  const hasExistingRoute = (item: InboundApiItem | null | undefined) =>
+    Boolean(
+      item &&
+        (item.outboundId > 0 ||
+          (item.splitRules && item.splitRules.length > 0) ||
+          item.defaultBlock),
+    );
+
+  const selectedInboundAlreadyRouted =
+    !editingExistingRoute && hasExistingRoute(selectedInbound);
+
+  const existingRouteLabel = (item: InboundApiItem) => {
+    if (item.splitRules && item.splitRules.length > 0) {
+      return `${item.splitRules.length} 条分流规则`;
+    }
+    if (item.defaultBlock) return "默认阻断";
+    const t = inboundById.get(item.outboundId);
+
+    return `→ ${t?.name || item.outboundName || `出站#${item.outboundId}`}`;
+  };
+
+  const commitSaveRoute = async () => {
+    if (!selectedInbound) return;
+    const isGlobal = routeMode === "global";
+    const defaultBlock = !isGlobal && defaultOutboundId === "block";
+    const numericOutboundId =
+      defaultBlock || !defaultOutboundId ? 0 : Number(defaultOutboundId);
+
+    setSaving(true);
+    try {
+      const res = await updateInboundSplit({
+        id: selectedInbound.id,
+        outboundId: numericOutboundId,
+        splitRules: isGlobal ? [] : (splitPayload(splitRules) ?? []),
+        defaultBlock,
+        outboundIpStrategy,
+      });
+
+      if (res.code !== 0) {
+        toast.error(res.msg || "保存路由规则失败");
+
+        return;
+      }
+      if (res.msg && res.msg !== "操作成功") {
+        toast(res.msg, { icon: "⚠️", duration: 6000 });
+      } else {
+        toast.success(
+          `已将路由规则下发到 ${selectedInbound.nodeName} 的 ${selectedInbound.kernelType.toUpperCase()} 内核！`,
+        );
+      }
+      setOverwriteConfirmOpen(false);
+      await load();
+      setTab("rules");
+      setRuleSubTab("list");
+      // Immediately run 3-hop diagnostic so user sees live reachability right away!
+      void runDiagnostic(
+        selectedInbound.id,
+        numericOutboundId || undefined,
+        false,
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSaveRoute = async () => {
     if (!selectedInbound) {
       toast.error("请先在「① 入站」选择一台服务器上的现有节点");
@@ -757,40 +823,13 @@ export default function ChainPage() {
       }
     }
 
-    setSaving(true);
-    try {
-      const res = await updateInboundSplit({
-        id: selectedInbound.id,
-        outboundId: numericOutboundId,
-        splitRules: isGlobal ? [] : (splitPayload(splitRules) ?? []),
-        defaultBlock,
-        outboundIpStrategy,
-      });
+    if (selectedInboundAlreadyRouted) {
+      setOverwriteConfirmOpen(true);
 
-      if (res.code !== 0) {
-        toast.error(res.msg || "保存路由规则失败");
-
-        return;
-      }
-      if (res.msg && res.msg !== "操作成功") {
-        toast(res.msg, { icon: "⚠️", duration: 6000 });
-      } else {
-        toast.success(
-          `已将路由规则下发到 ${selectedInbound.nodeName} 的 ${selectedInbound.kernelType.toUpperCase()} 内核！`,
-        );
-      }
-      await load();
-      setTab("rules");
-      setRuleSubTab("list");
-      // Immediately run 3-hop diagnostic so user sees live reachability right away!
-      void runDiagnostic(
-        selectedInbound.id,
-        numericOutboundId || undefined,
-        false,
-      );
-    } finally {
-      setSaving(false);
+      return;
     }
+
+    await commitSaveRoute();
   };
 
   const handleClearRoute = (item: InboundApiItem) => {
@@ -1309,11 +1348,38 @@ export default function ChainPage() {
                           <option key={item.id} value={item.id}>
                             {item.name} — {shortProtoLabel(item)} :
                             {item.reuse443 ? 443 : item.port}
-                            {item.outboundId > 0 ? "（已绑出站）" : ""}
+                            {hasExistingRoute(item)
+                              ? `（已配路由 ${existingRouteLabel(item)}）`
+                              : ""}
                           </option>
                         ))}
                       </select>
                     </div>
+
+                    {selectedInboundAlreadyRouted && selectedInbound && (
+                      <div className="space-y-1.5 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-warning-800 dark:text-warning-300">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold">
+                            注意：「{selectedInbound.name}」已有路由（
+                            {existingRouteLabel(selectedInbound)}）
+                          </span>
+                          <Button
+                            color="warning"
+                            size="sm"
+                            variant="flat"
+                            onPress={() => navigate("/inbound")}
+                          >
+                            去「节点」页新建入站 →
+                          </Button>
+                        </div>
+                        <p className="leading-relaxed">
+                          同一个入站同一时间只能绑定 1 个全局出站；直接保存会
+                          <strong>替换</strong>
+                          现有规则（不会产生第二条）。如需同时保留多条独立链式节点，请先在「节点」页为该服务器再建一个新入站；如需同入站多出站，请在下方切为「按域名
+                          / IP 精细分流」。
+                        </p>
+                      </div>
+                    )}
 
                     {selectedInbound && (
                       <div className="rounded-lg bg-surface-subtle/70 px-3 py-2 text-xs text-default-600">
@@ -1692,6 +1758,21 @@ export default function ChainPage() {
       />
 
       <ShareModal item={shareInbound} onClose={() => setShareInbound(null)} />
+
+      <ConfirmModal
+        confirmColor="warning"
+        confirmLabel="确认替换原规则"
+        description={
+          selectedInbound
+            ? `入站「${selectedInbound.name}」当前已有链式路由（${existingRouteLabel(selectedInbound)}）。\n\n在 Xray / sing-box 中，一个入站只能绑定一条全局默认路由，继续保存将替换掉原规则。如果希望两条同时存在，请点取消并先去「节点」页新建一个独立入站。`
+            : ""
+        }
+        isOpen={overwriteConfirmOpen}
+        loading={saving}
+        title="确认替换现有链式路由"
+        onClose={() => setOverwriteConfirmOpen(false)}
+        onConfirm={() => void commitSaveRoute()}
+      />
 
       <ConfirmModal
         confirmColor={

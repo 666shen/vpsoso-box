@@ -71,11 +71,6 @@ import {
 } from "@/hooks/use-cached-state";
 import { useVisiblePolling } from "@/hooks/use-visible-polling";
 import { latestProbe } from "@/utils/latest-probe";
-import {
-  clearModalDraft,
-  loadModalDraft,
-  saveModalDraft,
-} from "@/hooks/use-modal-draft";
 import { useLocalStorageState } from "@/hooks/use-local-storage-state";
 import { loadStoredOrder, saveOrder } from "@/utils/order-storage";
 import {
@@ -666,36 +661,24 @@ export default function NodePage({
     }
 
     setErrors(newErrors);
+    const firstError = Object.values(newErrors).find(Boolean);
+
+    if (firstError) {
+      toast.error(firstError);
+    }
 
     return Object.keys(newErrors).length === 0;
   };
 
-  // 新增节点（自动回显上次未提交草稿）
+  // 新增节点
   const handleAdd = () => {
     setDialogTitle("新增服务器");
     setIsEdit(false);
+    resetForm();
     setDialogVisible(true);
-    const savedDraft = loadModalDraft<typeof form>("node:new");
-
-    if (savedDraft) {
-      setForm(savedDraft);
-      setErrors({});
-    } else {
-      resetForm();
-    }
     setProtocolDisabled(true);
     setProtocolDisabledReason("服务器未在线，等待服务器上线后再设置");
   };
-
-  useEffect(() => {
-    if (
-      dialogVisible &&
-      !isEdit &&
-      (form.name || form.serverIpV4 || form.serverIpV6 || form.remark)
-    ) {
-      saveModalDraft("node:new", form);
-    }
-  }, [dialogVisible, isEdit, form]);
 
   useEffect(() => {
     if (addRequest > 0) handleAdd();
@@ -1082,7 +1065,6 @@ export default function NodePage({
 
       if (res.code === 0) {
         toast.success(isEdit ? "更新成功" : "创建成功");
-        if (!isEdit) clearModalDraft("node:new");
         if (correction || isEdit) void loadMonthTraffic();
         setDialogVisible(false);
 

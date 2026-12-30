@@ -655,3 +655,54 @@ func TestInboundListReturnsImportedProxy(t *testing.T) {
 		t.Fatalf("expected ImportedProxy populated with real cipher & password, got %+v", body.Data[0].ImportedProxy)
 	}
 }
+
+func TestShadowsocksInboundRejectsStaleReuse443AndLoopback(t *testing.T) {
+	h, r := setupLatencyHandler(t, "")
+	now := time.Now().UnixMilli()
+	node := model.Node{Name: "aaitr-sz", Secret: "sec-ss-443", ServerIP: "47.178.15.55", Status: 1}
+	if err := r.DB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	nk := model.NodeKernel{
+		NodeID: node.ID, KernelType: kernel.TypeXray, Version: "26.7.28",
+		Status: "running", Enabled: 1, CreatedTime: now, UpdatedTime: now,
+	}
+	if err := r.DB().Create(&nk).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate frontend switching from VLESS+Reality+443 to Shadowsocks with stale fields
+	res := postJSONHandler(t, h.inboundCreate, map[string]interface{}{
+		"nodeId":      node.ID,
+		"kernelType":  kernel.TypeXray,
+		"name":        "aaitr-sz-SS",
+		"protocol":    kernel.ProtocolShadowsocks,
+		"listen":      "127.0.0.1",
+		"port":        25607,
+		"settings":    map[string]interface{}{"method": "2022-blake3-aes-128-gcm"},
+		"transport":   map[string]interface{}{"type": kernel.TransportTCP},
+		"security":    map[string]interface{}{"type": kernel.SecurityNone},
+		"reuse443":    true,
+		"realityMode": "self",
+		"enabled":     true,
+	})
+	if code, _ := res["code"].(float64); code != 0 {
+		t.Fatalf("inboundCreate failed: %v", res)
+	}
+	dataMap, _ := res["data"].(map[string]interface{})
+	inID := int64(dataMap["id"].(float64))
+	created, _ := r.GetNodeInbound(inID)
+	if created == nil {
+		t.Fatalf("expected created SS inbound")
+	}
+	if created.Reuse443 != 0 || created.RealityMode != "" {
+		t.Fatalf("expected SS inbound Reuse443=0 and RealityMode='', got reuse443=%d realityMode=%q", created.Reuse443, created.RealityMode)
+	}
+	if created.Listen != "::" {
+		t.Fatalf("expected SS inbound Listen sanitized to ::, got %q", created.Listen)
+	}
+	endpoints, _ := h.inboundEndpoints([]model.NodeInbound{*created})
+	if len(endpoints) != 1 || endpoints[0].Port != 25607 {
+		t.Fatalf("expected SS share port 25607 (NOT 443), got %+v", endpoints)
+	}
+}

@@ -12,7 +12,6 @@ import {
   ArrowRight,
   CheckCircle2,
   Cpu,
-  ExternalLink,
   FileCode2,
   Gauge,
   Globe,
@@ -47,11 +46,6 @@ import {
   StatusPill,
 } from "@/components/page-kit";
 import { useLatestRequest } from "@/hooks/use-latest-request";
-import {
-  clearModalDraft,
-  loadModalDraft,
-  saveModalDraft,
-} from "@/hooks/use-modal-draft";
 import { KernelsTab } from "@/pages/node/kernels-tab";
 import { NodeTunePanel } from "@/pages/node/tune-modal";
 import { Button } from "@/shadcn-bridge/heroui/button";
@@ -190,7 +184,7 @@ export default function GatewayPage() {
   const [httpsPort, setHttpsPort] = useState("444");
   const [blackholePort, setBlackholePort] = useState("59999");
 
-  // Route modal state + draft persistence
+  // Route modal state
   const [routeModalOpen, setRouteModalOpen] = useState(false);
   const [editingRoute, setEditingRoute] = useState<GatewayRouteApiItem | null>(
     null,
@@ -199,7 +193,6 @@ export default function GatewayPage() {
     useState<GatewayRouteApiItem | null>(null);
   const [deletingRouteBusy, setDeletingRouteBusy] = useState(false);
   const [routeDraft, setRouteDraft] = useState<RouteDraft>(EMPTY_ROUTE_DRAFT);
-  const [routeDraftRestored, setRouteDraftRestored] = useState(false);
   const isLatestGateway = useLatestRequest(nodeId);
 
   // Config & logs viewer modal
@@ -207,10 +200,6 @@ export default function GatewayPage() {
   const [logsText, setLogsText] = useState("");
   const [nginxConfText, setNginxConfText] = useState("");
   const [caddyfileText, setCaddyfileText] = useState("");
-
-  const routeDraftKey = editingRoute
-    ? `gateway-route:edit:${editingRoute.id}`
-    : `gateway-route:new:${nodeId}`;
 
   const loadNodes = useCallback(async () => {
     const res = await getNodeList();
@@ -289,18 +278,6 @@ export default function GatewayPage() {
       void loadGateway(nodeId, false);
     }
   }, [nodeId, subTab, loadGateway]);
-
-  // Persist route modal draft ONLY when actually modified from its baseline
-  useEffect(() => {
-    if (!routeModalOpen || !nodeId) return;
-    const baseline = editingRoute
-      ? routeDraftFromItem(editingRoute)
-      : EMPTY_ROUTE_DRAFT;
-
-    if (JSON.stringify(routeDraft) !== JSON.stringify(baseline)) {
-      saveModalDraft(routeDraftKey, routeDraft);
-    }
-  }, [routeModalOpen, routeDraft, routeDraftKey, nodeId, editingRoute]);
 
   const currentNode = useMemo(
     () => nodes.find((n) => n.id === nodeId) ?? null,
@@ -385,29 +362,13 @@ export default function GatewayPage() {
 
   const openNewRoute = () => {
     setEditingRoute(null);
-    const saved = loadModalDraft<RouteDraft>(`gateway-route:new:${nodeId}`);
-
-    if (saved) {
-      setRouteDraft(saved);
-      setRouteDraftRestored(true);
-    } else {
-      setRouteDraft(EMPTY_ROUTE_DRAFT);
-      setRouteDraftRestored(false);
-    }
+    setRouteDraft(EMPTY_ROUTE_DRAFT);
     setRouteModalOpen(true);
   };
 
   const openEditRoute = (r: GatewayRouteApiItem) => {
     setEditingRoute(r);
-    const saved = loadModalDraft<RouteDraft>(`gateway-route:edit:${r.id}`);
-
-    if (saved) {
-      setRouteDraft(saved);
-      setRouteDraftRestored(true);
-    } else {
-      setRouteDraft(routeDraftFromItem(r));
-      setRouteDraftRestored(false);
-    }
+    setRouteDraft(routeDraftFromItem(r));
     setRouteModalOpen(true);
   };
 
@@ -438,8 +399,6 @@ export default function GatewayPage() {
           ? res.msg
           : "路由已保存并自动应用到 443 网关",
       );
-      clearModalDraft(routeDraftKey);
-      setRouteDraftRestored(false);
       setRouteModalOpen(false);
       await loadGateway(nodeId);
     } else {
@@ -458,7 +417,6 @@ export default function GatewayPage() {
       const res = await deleteGatewayRoute(deletingRoute.id);
 
       if (res.code === 0) {
-        clearModalDraft(`gateway-route:edit:${deletingRoute.id}`);
         toast.success("已删除路由并重载 443 网关");
         setDeletingRoute(null);
         await loadGateway(nodeId);
@@ -790,15 +748,6 @@ export default function GatewayPage() {
                   <span className="rounded-full bg-default-100 px-2 py-0.5 font-mono text-[11px] text-default-600">
                     {routes.length}
                   </span>
-                  <a
-                    className="inline-flex items-center gap-0.5 text-[11px] text-primary hover:underline"
-                    href="https://vpsoso.com/blog/kxsw/reality_safe"
-                    rel="noopener noreferrer"
-                    target="_blank"
-                  >
-                    避坑指南
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
                 </div>
                 <p className="mt-0.5 text-[11px] text-default-500">
                   在「节点」页开启 443 复用的 Reality
@@ -917,30 +866,9 @@ export default function GatewayPage() {
           {(onClose) => (
             <>
               <ModalHeader>
-                <div className="flex items-center gap-2">
-                  <span>
-                    {editingRoute
-                      ? "编辑 443 路由"
-                      : "新增 443 路由 / 网站反代"}
-                  </span>
-                  {routeDraftRestored && (
-                    <button
-                      className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-normal text-warning-700 hover:bg-warning/25 dark:text-warning"
-                      type="button"
-                      onClick={() => {
-                        clearModalDraft(routeDraftKey);
-                        setRouteDraft(
-                          editingRoute
-                            ? routeDraftFromItem(editingRoute)
-                            : EMPTY_ROUTE_DRAFT,
-                        );
-                        setRouteDraftRestored(false);
-                      }}
-                    >
-                      已回显上次草稿 · 恢复
-                    </button>
-                  )}
-                </div>
+                <span>
+                  {editingRoute ? "编辑 443 路由" : "新增 443 路由 / 网站反代"}
+                </span>
               </ModalHeader>
               <ModalBody className="space-y-3">
                 <Input

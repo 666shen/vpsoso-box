@@ -816,19 +816,27 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
-	// VPSOSO Box: 443 端口复用与 Reality 双模式（自有域名伪装站 / 邻居域名）自动编排
+	// VPSOSO Box: 443 端口复用与 Reality 三模式（自有域名伪装站 / 邻居域名 / 手动）自动编排
 	prevReuse443 := update && row.Reuse443 == 1
 	prevPort := row.Port
 	prevListen := row.Listen
+	requestedReuse443 := req.Reuse443 != nil && *req.Reuse443
 	reuse443 := row.Reuse443 == 1
 	if req.Reuse443 != nil {
 		reuse443 = *req.Reuse443
 	}
-	realityMode := strings.ToLower(strings.TrimSpace(req.RealityMode))
-	if realityMode == "" {
-		realityMode = row.RealityMode
+	isUDP443Proto := in.Protocol == kernel.ProtocolHysteria2 || in.Protocol == kernel.ProtocolTUIC
+	supportsTCP443 := in.Security.Type == kernel.SecurityReality
+	if !isUDP443Proto && !supportsTCP443 {
+		// 非 Reality / Hysteria2 / TUIC 协议（如 Shadowsocks/HTTP/SOCKS/WireGuard）严禁开启 443 复用
+		reuse443 = false
 	}
+	realityMode := ""
 	if in.Security.Type == kernel.SecurityReality {
+		realityMode = strings.ToLower(strings.TrimSpace(req.RealityMode))
+		if realityMode == "" {
+			realityMode = row.RealityMode
+		}
 		if realityMode == "self" {
 			// 自有域名伪装站模式：强制将回落目标锁定为本地 Caddy :444，杜绝 443 死循环！
 			gwCfg, _ := h.ensureGatewaySettings(row.NodeID)
@@ -843,7 +851,6 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 			}
 		}
 	}
-	isUDP443Proto := in.Protocol == kernel.ProtocolHysteria2 || in.Protocol == kernel.ProtocolTUIC
 	if reuse443 {
 		if isUDP443Proto {
 			// sing-box UDP 协议 (Hysteria2 / TUIC) 直接监听公网 UDP:443，与 Nginx TCP:443 零冲突！
@@ -855,8 +862,8 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 			// TCP 协议复用 443 时内核仅监听回环端口，对外由 Nginx 443 按 SNI 转发，防止内部端口裸露
 			in.Listen = "127.0.0.1"
 		}
-	} else if prevReuse443 && isLoopbackListen(in.Listen) {
-		// 关闭 443 复用时，将先前自动锁定的 127.0.0.1 监听恢复为 ::，避免节点彻底失联
+	} else if (prevReuse443 || (requestedReuse443 && !isUDP443Proto && !supportsTCP443)) && isLoopbackListen(in.Listen) {
+		// 关闭 443 复用或将误传 443 复用的非支持协议纠正时，恢复 :: 监听，避免节点绑定 127.0.0.1 导致外网失联
 		in.Listen = "::"
 	}
 

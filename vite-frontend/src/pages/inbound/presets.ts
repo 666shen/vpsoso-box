@@ -401,6 +401,18 @@ export function isAutoName(name: string): boolean {
   );
 }
 
+/** Whether a protocol + security combination supports 443 port reuse. */
+export function supports443Reuse(
+  protocol: string,
+  securityType: string,
+): boolean {
+  return (
+    securityType === "reality" ||
+    protocol === "hysteria2" ||
+    protocol === "tuic"
+  );
+}
+
 export function applyPreset(
   form: InboundForm,
   preset: Preset,
@@ -417,6 +429,10 @@ export function applyPreset(
   } else if (borrowed(form.securityType)) {
     sni = "";
   }
+  const allow443 = supports443Reuse(preset.protocol, preset.security);
+  const nextReuse443 = allow443 ? form.reuse443 : false;
+  const nextListen =
+    !nextReuse443 && form.listen.trim() === "127.0.0.1" ? "::" : form.listen;
 
   return {
     ...form,
@@ -428,6 +444,11 @@ export function applyPreset(
     sni,
     certMode:
       preset.certMode ?? (form.certMode === "acme" ? "self" : form.certMode),
+    reuse443: nextReuse443,
+    realityMode:
+      preset.security === "reality" ? form.realityMode || "manual" : "",
+    realityDest: preset.security === "reality" ? form.realityDest : "",
+    listen: nextListen,
     name: isAutoName(form.name) ? preset.label : form.name,
   };
 }
@@ -618,6 +639,15 @@ export function vlessEncAllowed(form: InboundForm): boolean {
 export function toPayload(form: InboundForm): InboundMutationPayload {
   const usesUUID = uuidProtocols.includes(form.protocol);
   const usesPassword = passwordProtocols.includes(form.protocol);
+  const allow443 = supports443Reuse(form.protocol, form.securityType);
+  const effectiveReuse443 = allow443 && form.reuse443;
+  const effectiveListen =
+    !effectiveReuse443 &&
+    !form.relayOnly &&
+    !form.acceptProxyProtocol &&
+    form.listen.trim() === "127.0.0.1"
+      ? "::"
+      : form.listen.trim();
 
   return {
     id: form.id,
@@ -625,7 +655,7 @@ export function toPayload(form: InboundForm): InboundMutationPayload {
     kernelType: form.kernelType,
     name: form.name.trim(),
     protocol: form.protocol,
-    listen: form.listen.trim(),
+    listen: effectiveListen,
     port: form.port.trim() ? Number(form.port) : 0,
     settings: {
       uuid: usesUUID ? form.uuid.trim() : undefined,
@@ -724,7 +754,7 @@ export function toPayload(form: InboundForm): InboundMutationPayload {
     outboundIpStrategy: form.outboundIpStrategy,
     splitRules: splitPayload(form.splitRules),
     enabled: form.enabled,
-    reuse443: form.reuse443,
+    reuse443: effectiveReuse443,
     realityMode: form.securityType === "reality" ? form.realityMode : "",
   };
 }

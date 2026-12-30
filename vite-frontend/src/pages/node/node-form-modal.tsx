@@ -1,4 +1,11 @@
-import type { Dispatch, ReactNode, SetStateAction } from "react";
+import {
+  useEffect,
+  useRef,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
+import { AlertCircle } from "lucide-react";
 
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Input } from "@/shadcn-bridge/heroui/input";
@@ -126,6 +133,32 @@ export function NodeFormModal({
     renewalCycle: form.renewalCycle,
     expiryTime: form.expiryTime,
   };
+  const errorMessages = Array.from(
+    new Set(Object.values(errors).filter(Boolean)),
+  );
+  const topBannerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (errorMessages.length > 0) {
+      topBannerRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    }
+  }, [errors]);
+
+  const billingSummary = [
+    form.price.trim() ? `${form.price.trim()} ${form.currency || "CNY"}` : "",
+    form.renewalCycle ? "已设周期" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const trafficSummary = [
+    Number(form.trafficQuotaGb) > 0 ? `${form.trafficQuotaGb} GB/月` : "不限",
+    form.trafficResetDay ? `每月 ${form.trafficResetDay} 日重置` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <Modal
@@ -139,15 +172,47 @@ export function NodeFormModal({
       onClose={() => setDialogVisible(false)}
     >
       <ModalContent>
-        <ModalHeader>{dialogTitle}</ModalHeader>
+        <ModalHeader className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>{dialogTitle}</span>
+            {errorMessages.length > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-danger/10 px-2.5 py-0.5 text-xs font-medium text-danger">
+                <AlertCircle className="h-3.5 w-3.5" />
+                {errorMessages[0]}
+                {errorMessages.length > 1
+                  ? `（另有 ${errorMessages.length - 1} 项）`
+                  : ""}
+              </span>
+            )}
+          </div>
+        </ModalHeader>
         <ModalBody>
-          <div className="space-y-5">
-            <Section title="基本">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div ref={topBannerRef} className="space-y-4">
+            {errorMessages.length > 0 && (
+              <div className="flex items-start gap-2 rounded-xl border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-xs text-danger">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="space-y-0.5">
+                  <div className="font-semibold">
+                    请先完善以下必填或错误项：
+                  </div>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    {errorMessages.map((msg) => (
+                      <li key={msg}>{msg}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            )}
+
+            <Section
+              hint="填写名称与至少一个服务器地址即可创建"
+              title="核心信息"
+            >
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Input
                   errorMessage={errors.name}
                   isInvalid={!!errors.name}
-                  label="名称"
+                  label="名称 *"
                   placeholder="例如：香港 HKT"
                   value={form.name}
                   variant="bordered"
@@ -155,12 +220,11 @@ export function NodeFormModal({
                 />
                 <div className="space-y-1.5">
                   <Input
-                    description="公开页按它分组，留空为未分组"
                     errorMessage={errors.group}
                     isInvalid={!!errors.group}
-                    label="分组"
+                    label="分组（可选）"
                     maxLength={50}
-                    placeholder="未分组"
+                    placeholder="例如：家宽、香港、美西"
                     value={form.group}
                     variant="bordered"
                     onChange={(e) => set("group", e.target.value)}
@@ -180,167 +244,13 @@ export function NodeFormModal({
                     </div>
                   )}
                 </div>
-                <Input
-                  description="公开页可见"
-                  errorMessage={errors.publicNote}
-                  isInvalid={!!errors.publicNote}
-                  label="公开备注"
-                  maxLength={200}
-                  placeholder="例如：CN2 GIA 三网直连"
-                  value={form.publicNote}
-                  variant="bordered"
-                  onChange={(e) => set("publicNote", e.target.value)}
-                />
-                <Textarea
-                  // One line like the fields beside it; grows as typed.
-                  className="field-sizing-content min-h-9 resize-none"
-                  description="仅管理员可见"
-                  label="私有备注"
-                  maxRows={4}
-                  minRows={1}
-                  placeholder="例如：搬瓦工年付，日本中转"
-                  value={form.remark}
-                  variant="bordered"
-                  onChange={(e) => set("remark", e.target.value)}
-                />
-                <SwitchTile
-                  help="关闭后只在管理后台可见"
-                  isSelected={form.statusVisible}
-                  label="公开显示"
-                  onChange={(v) => set("statusVisible", v)}
-                />
-                <SwitchTile
-                  help="掉线、恢复时各推一条"
-                  isSelected={offlineNotify}
-                  label="离线通知"
-                  onChange={(v) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      notifyEvents: { ...prev.notifyEvents, node_offline: v },
-                    }))
-                  }
-                />
               </div>
-            </Section>
 
-            <Section title="价格与到期">
-              <BillingFields
-                errors={errors}
-                value={billing}
-                onChange={(next) => setForm((prev) => ({ ...prev, ...next }))}
-              />
-            </Section>
-
-            <Section title="流量">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <Input
-                  description="留空或 0 不限"
-                  errorMessage={errors.trafficQuotaGb}
-                  inputMode="numeric"
-                  isInvalid={!!errors.trafficQuotaGb}
-                  label="每月额度（GB）"
-                  placeholder="不限"
-                  value={form.trafficQuotaGb}
-                  variant="bordered"
-                  onChange={(e) =>
-                    set("trafficQuotaGb", e.target.value.replace(/[^\d]/g, ""))
-                  }
-                />
-                <Select
-                  description={
-                    TRAFFIC_CALCS.find(([k]) => k === form.trafficCalc)?.[2]
-                  }
-                  label="计算方式"
-                  selectedKeys={[form.trafficCalc || CALC_SUM]}
-                  variant="bordered"
-                  onSelectionChange={(keys) => {
-                    const k = Array.from(keys)[0] as string | undefined;
-
-                    set(
-                      "trafficCalc",
-                      !k || k === CALC_SUM ? "" : (k as TrafficCalc),
-                    );
-                  }}
-                >
-                  {TRAFFIC_CALCS.map(([k, label]) => (
-                    <SelectItem key={k || CALC_SUM} textValue={label}>
-                      {label}
-                    </SelectItem>
-                  ))}
-                </Select>
-                <Input
-                  description="1–31，月份没有这天时按月底"
-                  errorMessage={errors.trafficResetDay}
-                  inputMode="numeric"
-                  isInvalid={!!errors.trafficResetDay}
-                  label="每月重置日"
-                  placeholder="1"
-                  value={form.trafficResetDay}
-                  variant="bordered"
-                  onChange={(e) =>
-                    set("trafficResetDay", e.target.value.replace(/[^\d]/g, ""))
-                  }
-                />
-              </div>
-              {form.id && (
-                <details className="group rounded-xl border border-divider px-3.5 py-2.5 [&_summary::-webkit-details-marker]:hidden">
-                  <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm">
-                    <span className="text-default-400 transition-transform group-open:rotate-90">
-                      ▸
-                    </span>
-                    流量校正
-                    <span className="text-xs text-default-400">
-                      统计和服务商对不上时，填服务商显示的本期用量
-                    </span>
-                  </summary>
-                  <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <Input
-                      errorMessage={errors.correctUpGb}
-                      inputMode="decimal"
-                      isInvalid={!!errors.correctUpGb}
-                      label="本期上行（GB）"
-                      placeholder="留空不改"
-                      value={form.correctUpGb}
-                      variant="bordered"
-                      onChange={(e) =>
-                        set(
-                          "correctUpGb",
-                          e.target.value.replace(/[^\d.]/g, ""),
-                        )
-                      }
-                    />
-                    <Input
-                      errorMessage={errors.correctDownGb}
-                      inputMode="decimal"
-                      isInvalid={!!errors.correctDownGb}
-                      label="本期下行（GB）"
-                      placeholder="留空不改"
-                      value={form.correctDownGb}
-                      variant="bordered"
-                      onChange={(e) =>
-                        set(
-                          "correctDownGb",
-                          e.target.value.replace(/[^\d.]/g, ""),
-                        )
-                      }
-                    />
-                  </div>
-                  <p className="mt-2 text-xs text-default-400">
-                    保存后本期流量改为这里的数值，之后照常累加；只影响本期，到下个重置日自动失效
-                  </p>
-                </details>
-              )}
-            </Section>
-
-            <Section
-              hint="至少填一个；是这台服务器自己的地址，不是面板的"
-              title="地址与地区"
-            >
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_10rem]">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_10rem]">
                 <Input
                   errorMessage={errors.serverIpV4}
                   isInvalid={!!errors.serverIpV4}
-                  label="IPv4"
+                  label="IPv4 地址 *"
                   placeholder="203.0.113.10"
                   value={form.serverIpV4}
                   variant="bordered"
@@ -349,7 +259,7 @@ export function NodeFormModal({
                 <Input
                   errorMessage={errors.serverIpV6}
                   isInvalid={!!errors.serverIpV6}
-                  label="IPv6"
+                  label="IPv6 地址"
                   placeholder="2001:db8::10"
                   value={form.serverIpV6}
                   variant="bordered"
@@ -378,12 +288,13 @@ export function NodeFormModal({
                   ))}
                 </Select>
               </div>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Input
                   description="没有固定 IP 时填，不带协议和端口"
                   errorMessage={errors.serverHost}
                   isInvalid={!!errors.serverHost}
-                  label="域名"
+                  label="域名（无固定 IP 时填）"
                   placeholder="node.example.com"
                   value={form.serverHost}
                   variant="bordered"
@@ -394,8 +305,8 @@ export function NodeFormModal({
                   description="单个、多个或范围，逗号分隔"
                   errorMessage={errors.port}
                   isInvalid={!!errors.port}
-                  label="可用端口"
-                  placeholder="80,443,10000-65535"
+                  label="可用端口范围"
+                  placeholder="10000-65535"
                   value={form.port}
                   variant="bordered"
                   onChange={(e) => set("port", e.target.value)}
@@ -423,7 +334,7 @@ export function NodeFormModal({
                       aria-checked={on}
                       className={`rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
                         on
-                          ? "border-foreground bg-default-50"
+                          ? "border-primary bg-primary/8"
                           : "border-divider hover:bg-default-50"
                       }`}
                       role="radio"
@@ -551,6 +462,208 @@ export function NodeFormModal({
             </Section>
 
             <Accordion className="px-0" variant="light">
+              <AccordionItem
+                key="notes"
+                aria-label="备注与公开显示"
+                className="[&_[data-slot=accordion-trigger]]:no-underline [&_[data-slot=accordion-trigger]]:hover:no-underline"
+                title={
+                  <span className="text-sm font-semibold">
+                    备注与公开显示
+                    <span className="ml-2 text-xs font-normal text-default-400">
+                      {form.statusVisible ? "公开页可见" : "仅后台可见"}
+                      {offlineNotify ? " · 离线通知" : ""}
+                    </span>
+                  </span>
+                }
+              >
+                <div className="grid grid-cols-1 gap-3 pb-3 sm:grid-cols-2">
+                  <Input
+                    description="公开页可见"
+                    errorMessage={errors.publicNote}
+                    isInvalid={!!errors.publicNote}
+                    label="公开备注"
+                    maxLength={200}
+                    placeholder="例如：CN2 GIA 三网直连"
+                    value={form.publicNote}
+                    variant="bordered"
+                    onChange={(e) => set("publicNote", e.target.value)}
+                  />
+                  <Textarea
+                    className="field-sizing-content min-h-9 resize-none"
+                    description="仅管理员可见"
+                    label="私有备注"
+                    maxRows={4}
+                    minRows={1}
+                    placeholder="例如：搬瓦工年付，日本中转"
+                    value={form.remark}
+                    variant="bordered"
+                    onChange={(e) => set("remark", e.target.value)}
+                  />
+                  <SwitchTile
+                    help="关闭后只在管理后台可见"
+                    isSelected={form.statusVisible}
+                    label="公开显示"
+                    onChange={(v) => set("statusVisible", v)}
+                  />
+                  <SwitchTile
+                    help="掉线、恢复时各推一条"
+                    isSelected={offlineNotify}
+                    label="离线通知"
+                    onChange={(v) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        notifyEvents: { ...prev.notifyEvents, node_offline: v },
+                      }))
+                    }
+                  />
+                </div>
+              </AccordionItem>
+
+              <AccordionItem
+                key="billing"
+                aria-label="价格与到期"
+                className="[&_[data-slot=accordion-trigger]]:no-underline [&_[data-slot=accordion-trigger]]:hover:no-underline"
+                title={
+                  <span className="text-sm font-semibold">
+                    价格与到期
+                    <span className="ml-2 text-xs font-normal text-default-400">
+                      {billingSummary || "可选"}
+                    </span>
+                  </span>
+                }
+              >
+                <div className="pb-3">
+                  <BillingFields
+                    errors={errors}
+                    value={billing}
+                    onChange={(next) =>
+                      setForm((prev) => ({ ...prev, ...next }))
+                    }
+                  />
+                </div>
+              </AccordionItem>
+
+              <AccordionItem
+                key="traffic"
+                aria-label="流量额度"
+                className="[&_[data-slot=accordion-trigger]]:no-underline [&_[data-slot=accordion-trigger]]:hover:no-underline"
+                title={
+                  <span className="text-sm font-semibold">
+                    流量额度与重置
+                    <span className="ml-2 text-xs font-normal text-default-400">
+                      {trafficSummary}
+                    </span>
+                  </span>
+                }
+              >
+                <div className="space-y-3 pb-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <Input
+                      description="留空或 0 不限"
+                      errorMessage={errors.trafficQuotaGb}
+                      inputMode="numeric"
+                      isInvalid={!!errors.trafficQuotaGb}
+                      label="每月额度（GB）"
+                      placeholder="不限"
+                      value={form.trafficQuotaGb}
+                      variant="bordered"
+                      onChange={(e) =>
+                        set(
+                          "trafficQuotaGb",
+                          e.target.value.replace(/[^\d]/g, ""),
+                        )
+                      }
+                    />
+                    <Select
+                      description={
+                        TRAFFIC_CALCS.find(([k]) => k === form.trafficCalc)?.[2]
+                      }
+                      label="计算方式"
+                      selectedKeys={[form.trafficCalc || CALC_SUM]}
+                      variant="bordered"
+                      onSelectionChange={(keys) => {
+                        const k = Array.from(keys)[0] as string | undefined;
+
+                        set(
+                          "trafficCalc",
+                          !k || k === CALC_SUM ? "" : (k as TrafficCalc),
+                        );
+                      }}
+                    >
+                      {TRAFFIC_CALCS.map(([k, label]) => (
+                        <SelectItem key={k || CALC_SUM} textValue={label}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </Select>
+                    <Input
+                      description="1–31，月份没有这天时按月底"
+                      errorMessage={errors.trafficResetDay}
+                      inputMode="numeric"
+                      isInvalid={!!errors.trafficResetDay}
+                      label="每月重置日"
+                      placeholder="1"
+                      value={form.trafficResetDay}
+                      variant="bordered"
+                      onChange={(e) =>
+                        set(
+                          "trafficResetDay",
+                          e.target.value.replace(/[^\d]/g, ""),
+                        )
+                      }
+                    />
+                  </div>
+                  {form.id && (
+                    <details className="group rounded-xl border border-divider px-3.5 py-2.5 [&_summary::-webkit-details-marker]:hidden">
+                      <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm">
+                        <span className="text-default-400 transition-transform group-open:rotate-90">
+                          ▸
+                        </span>
+                        流量校正
+                        <span className="text-xs text-default-400">
+                          统计和服务商对不上时，填服务商显示的本期用量
+                        </span>
+                      </summary>
+                      <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <Input
+                          errorMessage={errors.correctUpGb}
+                          inputMode="decimal"
+                          isInvalid={!!errors.correctUpGb}
+                          label="本期上行（GB）"
+                          placeholder="留空不改"
+                          value={form.correctUpGb}
+                          variant="bordered"
+                          onChange={(e) =>
+                            set(
+                              "correctUpGb",
+                              e.target.value.replace(/[^\d.]/g, ""),
+                            )
+                          }
+                        />
+                        <Input
+                          errorMessage={errors.correctDownGb}
+                          inputMode="decimal"
+                          isInvalid={!!errors.correctDownGb}
+                          label="本期下行（GB）"
+                          placeholder="留空不改"
+                          value={form.correctDownGb}
+                          variant="bordered"
+                          onChange={(e) =>
+                            set(
+                              "correctDownGb",
+                              e.target.value.replace(/[^\d.]/g, ""),
+                            )
+                          }
+                        />
+                      </div>
+                      <p className="mt-2 text-xs text-default-400">
+                        保存后本期流量改为这里的数值，之后照常累加；只影响本期，到下个重置日自动失效
+                      </p>
+                    </details>
+                  )}
+                </div>
+              </AccordionItem>
+
               <AccordionItem
                 key="notifications"
                 aria-label="通知设置"

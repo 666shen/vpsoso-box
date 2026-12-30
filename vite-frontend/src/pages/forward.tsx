@@ -88,11 +88,6 @@ import {
   useCachedState,
 } from "@/hooks/use-cached-state";
 // import { useMobileBreakpoint } from "@/hooks/useMobileBreakpoint";
-import {
-  clearModalDraft,
-  loadModalDraft,
-  saveModalDraft,
-} from "@/hooks/use-modal-draft";
 import { saveOrder } from "@/utils/order-storage";
 import { JwtUtil } from "@/utils/jwt";
 import { ForwardFormModal } from "@/pages/forward/forward-form-modal";
@@ -1133,39 +1128,25 @@ export default function ForwardPage({
     return Object.keys(newErrors).length === 0;
   };
 
-  // 新增规则（自动回显上次未提交草稿）
+  // 新增规则
   const handleAdd = () => {
     setIsEdit(false);
     setInIpTouched(false);
-    const savedDraft = loadModalDraft<ForwardForm>("forward:new");
-
-    setForm(
-      savedDraft ?? {
-        name: "",
-        tunnelId: null,
-        inPort: null,
-        inIp: "",
-        remoteAddr: "",
-        interfaceName: "",
-        strategy: "fifo",
-        proxyProtocol: 0,
-        proxyProtocolReceive: 0,
-        proxyProtocolSend: 0,
-      },
-    );
+    setForm({
+      name: "",
+      tunnelId: null,
+      inPort: null,
+      inIp: "",
+      remoteAddr: "",
+      interfaceName: "",
+      strategy: "fifo",
+      proxyProtocol: 0,
+      proxyProtocolReceive: 0,
+      proxyProtocolSend: 0,
+    });
     setErrors({});
     setModalOpen(true);
   };
-
-  useEffect(() => {
-    if (
-      modalOpen &&
-      !isEdit &&
-      (form.name || form.remoteAddr || form.tunnelId)
-    ) {
-      saveModalDraft("forward:new", form);
-    }
-  }, [modalOpen, isEdit, form]);
 
   // 编辑规则
   const handleEdit = (forward: Forward) => {
@@ -1360,7 +1341,6 @@ export default function ForwardPage({
           });
         });
         toast.success(isEdit ? "修改成功" : "创建成功");
-        if (!isEdit) clearModalDraft("forward:new");
         setModalOpen(false);
         await refreshForwardList(false);
       } else {

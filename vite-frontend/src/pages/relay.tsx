@@ -171,7 +171,7 @@ export default function RelayPage() {
                       </div>
                       <div className="font-mono text-[11px] text-default-400">
                         {item.external ? "导入节点" : item.nodeName} :
-                        {item.port}
+                        {item.reuse443 ? "443 (443复用)" : item.port}
                       </div>
                     </div>
                     <span className="shrink-0 text-primary">配置中转 →</span>

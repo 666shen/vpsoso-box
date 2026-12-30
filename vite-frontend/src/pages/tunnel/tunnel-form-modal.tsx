@@ -168,7 +168,7 @@ export function TunnelFormModal({
                                         {
                                           nodeId: -1,
                                           chainType: 2,
-                                          protocol: "tcp",
+                                          protocol: "tls",
                                           strategy: "round",
                                         },
                                       ],
