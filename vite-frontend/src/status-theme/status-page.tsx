@@ -18,25 +18,21 @@ import {
 } from "lucide-react";
 
 import {
-  availabilityText,
   Badge,
   Bar,
   bytesText,
   capacity,
   Card,
   cardClass,
-  dayClass,
   daysUntil,
   expiryText,
   fetchStatus,
-  GOOD_DAY_DOWN_MIN,
   hostLine,
   latencyText,
   lossText,
   nodeFlag,
   nodeHref,
   Notice,
-  pct,
   priceText,
   quotaOf,
   RouteTag,
@@ -268,29 +264,6 @@ function PingStrip({ ping }: { ping: PublicStatusPing }) {
   );
 }
 
-function Days({ node, days }: { node: PublicStatusNode; days: string[] }) {
-  return (
-    <div aria-label="每日可用率" className="flex gap-[2px]" role="img">
-      {days.map((day, i) => {
-        const value = node.availability.days[i] ?? null;
-        const down = node.availability.down[i] ?? null;
-
-        return (
-          <span
-            key={day}
-            className={`h-2.5 flex-1 rounded-[2px] ${dayClass(down)}`}
-            title={
-              value === null || down === null
-                ? `${day}：无数据`
-                : `${day}：可用 ${pct(value)}${down > 0 ? `，离线约 ${down} 分钟` : ""}`
-            }
-          />
-        );
-      })}
-    </div>
-  );
-}
-
 function statusBadge(node: PublicStatusNode) {
   if (!node.online) return <Badge tone="bad">离线</Badge>;
   const up = uptimeShort(node.uptime);
@@ -340,11 +313,9 @@ function MetricBox({
 
 function NodeCard({
   node,
-  days,
   showTraffic,
 }: {
   node: PublicStatusNode;
-  days: string[];
   showTraffic: boolean;
 }) {
   const [flag, , name] = nodeFlag(node);
@@ -538,19 +509,6 @@ function NodeCard({
           ))}
         </div>
       )}
-
-      {/* 底部 30 天可用率条 */}
-      <div className="mt-auto space-y-1 pt-1">
-        <Days days={days} node={node} />
-        <div className="flex items-center justify-between text-[11px] text-default-500">
-          <span>{days.length} 天可用率</span>
-          <span
-            className={`font-semibold tabular-nums ${availabilityText(node.availability.d30)}`}
-          >
-            {pct(node.availability.d30)}
-          </span>
-        </div>
-      </div>
     </a>
   );
 }
@@ -597,16 +555,14 @@ interface Section {
 
 function NodeTable({
   sections,
-  days,
   showTraffic,
 }: {
   sections: Section[];
-  days: string[];
   showTraffic: boolean;
 }) {
   const all = sections.flatMap((x) => x.nodes);
   const showPrice = all.some((n) => priceText(n));
-  const columns = 6 + (showTraffic ? 2 : 0) + (showPrice ? 1 : 0);
+  const columns = 5 + (showTraffic ? 2 : 0) + (showPrice ? 1 : 0);
   const th =
     "h-10 whitespace-nowrap px-3 text-left text-[12px] font-semibold text-default-500";
   const td = "whitespace-nowrap px-3 py-2.5 align-middle";
@@ -623,8 +579,7 @@ function NodeTable({
             {showTraffic && <th className={th}>本月流量</th>}
             <th className={th}>TCP / UDP</th>
             <th className={th}>延迟</th>
-            {showPrice && <th className={th}>价格</th>}
-            <th className={th}>{days.length} 天可用率</th>
+            {showPrice && <th className={`${th} pr-4`}>价格</th>}
           </tr>
         </thead>
         {sections.map((section) => (
@@ -752,24 +707,12 @@ function NodeTable({
                     </div>
                   </td>
                   {showPrice && (
-                    <td className={`${td} tabular-nums text-xs`}>
+                    <td className={`${td} pr-4 tabular-nums text-xs`}>
                       {priceText(node) || (
                         <span className="text-default-400">—</span>
                       )}
                     </td>
                   )}
-                  <td className={`${td} pr-4`}>
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-20">
-                        <Days days={days} node={node} />
-                      </div>
-                      <span
-                        className={`text-xs font-medium tabular-nums ${availabilityText(node.availability.d30)}`}
-                      >
-                        {pct(node.availability.d30)}
-                      </span>
-                    </div>
-                  </td>
                 </tr>
               );
             })}
@@ -1054,7 +997,7 @@ export default function StatusPage() {
               <KpiCard
                 icon={<Wallet className="h-4 w-4" />}
                 label="剩余价值"
-                sub={`${data.days.length} 天可用率 ${pct(t.d30)}`}
+                sub={`在线 ${t.online} / ${t.nodes} 台服务器`}
                 value={`¥${agg.remValueCNY.toLocaleString("zh-CN", {
                   minimumFractionDigits: 2,
                   maximumFractionDigits: 2,
@@ -1063,13 +1006,17 @@ export default function StatusPage() {
             ) : (
               <KpiCard
                 icon={<Server className="h-4 w-4" />}
-                label={`${data.days.length} 天可用率`}
-                sub={`在线 ${t.online} / ${t.nodes} 台`}
-                unit={t.d30 === null ? "" : "%"}
-                value={
-                  t.d30 === null ? "—" : t.d30.toFixed(t.d30 >= 100 ? 0 : 2)
+                label="在线服务器"
+                sub={
+                  t.online === t.nodes
+                    ? "全部节点在线"
+                    : `${t.nodes - t.online} 台离线`
                 }
-                valueClass={availabilityText(t.d30)}
+                unit={`/ ${t.nodes}`}
+                value={String(t.online)}
+                valueClass={
+                  t.online < t.nodes ? "text-red-600 dark:text-red-400" : ""
+                }
               />
             )}
             <KpiCard
@@ -1207,11 +1154,7 @@ export default function StatusPage() {
               }
             />
           ) : view === "list" ? (
-            <NodeTable
-              days={data.days}
-              sections={sections}
-              showTraffic={data.showTraffic}
-            />
+            <NodeTable sections={sections} showTraffic={data.showTraffic} />
           ) : (
             sections.map((section) => (
               <section key={section.key} className="flex flex-col gap-2.5">
@@ -1228,7 +1171,6 @@ export default function StatusPage() {
                   {section.nodes.map((node) => (
                     <NodeCard
                       key={node.id}
-                      days={data.days}
                       node={node}
                       showTraffic={data.showTraffic}
                     />
@@ -1240,30 +1182,16 @@ export default function StatusPage() {
 
           <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-default-500">
             <span>
-              点击卡片查看历史趋势 · 每 2 秒自动同步 · 按 {data.timezone} 统计 ·{" "}
-              <a
-                className="text-default-600 underline-offset-2 hover:text-foreground hover:underline"
-                href="https://vpsoso.com/"
-                rel="noopener noreferrer"
-                target="_blank"
-              >
-                Vpsoso Box · vpsoso.com
-              </a>
+              点击卡片查看历史趋势 · 每 2 秒自动同步 · 按 {data.timezone} 统计
             </span>
-            <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span className="inline-flex items-center gap-1">
-                <i className="inline-block h-2 w-2 rounded-[2px] bg-emerald-500" />
-                离线 ≤ {GOOD_DAY_DOWN_MIN} 分钟
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <i className="inline-block h-2 w-2 rounded-[2px] bg-amber-500" />
-                {GOOD_DAY_DOWN_MIN}–30 分钟
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <i className="inline-block h-2 w-2 rounded-[2px] bg-red-500" />
-                超过 30 分钟
-              </span>
-            </span>
+            <a
+              className="text-default-500 underline-offset-2 hover:text-foreground hover:underline"
+              href="https://vpsoso.com/"
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              Vpsoso Box · vpsoso.com
+            </a>
           </footer>
         </>
       )}

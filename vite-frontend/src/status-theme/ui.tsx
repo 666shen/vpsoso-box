@@ -323,9 +323,11 @@ export function Shell({
           </a>
           <div className="flex-1" />
           <ThemeToggle />
-          <a className={buttonClass} href={isLoggedIn() ? "/dashboard" : "/"}>
-            {isLoggedIn() ? "进入面板" : "登录"}
-          </a>
+          {isLoggedIn() && (
+            <a className={buttonClass} href="/dashboard">
+              进入面板
+            </a>
+          )}
         </div>
       </header>
       <main className="mx-auto flex max-w-[87.5rem] flex-col gap-4 px-4 py-6 sm:px-8 sm:py-8">

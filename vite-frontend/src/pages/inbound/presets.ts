@@ -814,6 +814,44 @@ export function describeInbound(item: InboundApiItem): string {
   return parts.join(" + ");
 }
 
+/**
+ * 简洁协议模板名（用于节点列表「协议 / 端口」列）：
+ * 优先精确匹配创建模板名（如 VLESS + Reality + Vision、Shadowsocks、HTTP），
+ * 不追加多余的 TCP / ACME / 443复用 等长后缀，避免表格拥挤变形。
+ */
+export function describeInboundPreset(item: InboundApiItem): string {
+  if (item.importedSummary) return item.importedSummary;
+  const matched = PRESETS.find((p) => {
+    if (p.protocol !== item.protocol) return false;
+    if (p.transport !== (item.transport.type || "tcp")) return false;
+    if (p.security !== (item.security.type || "none")) return false;
+    if (Boolean(p.vision) !== Boolean(item.settings.flow)) return false;
+    if (Boolean(p.vlessEnc) !== Boolean(item.settings.decryption)) return false;
+    if (p.certMode && p.certMode !== (item.security.certMode || "")) {
+      return false;
+    }
+
+    return true;
+  });
+
+  if (matched) return matched.label;
+
+  const base = PROTOCOL_LABELS[item.protocol] ?? item.protocol;
+  const parts = [base];
+
+  if (item.transport.type && item.transport.type !== "tcp") {
+    parts.push(TRANSPORT_LABELS[item.transport.type] ?? item.transport.type);
+  }
+  if (item.security.type && item.security.type !== "none") {
+    parts.push(SECURITY_LABELS[item.security.type] ?? item.security.type);
+  }
+  if (item.settings.flow) {
+    parts.push("Vision");
+  }
+
+  return parts.join(" + ");
+}
+
 /** A typed speed limit as whole Mbit/s; blank or invalid is 0 (no limit). */
 export function rateMbps(v: string): number {
   const n = Math.round(Number(v.trim()));

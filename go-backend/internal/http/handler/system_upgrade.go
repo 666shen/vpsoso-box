@@ -429,11 +429,15 @@ func (h *Handler) buildSystemUpgradeDownloadURL(version, filename string) string
 // often has its API quota used up, so a failure retries directly with the
 // panel's own quota (and GITHUB_TOKEN).
 func (h *Handler) fetchSystemUpgradeReleases() ([]githubRelease, error) {
+	return h.fetchSystemUpgradeReleasesForce(false)
+}
+
+func (h *Handler) fetchSystemUpgradeReleasesForce(force bool) ([]githubRelease, error) {
 	enabled, proxyURL := h.getGithubProxyConfig()
 	if !enabled || isPanelGithubMirror(proxyURL) || githubToken() != "" {
-		return fetchGitHubReleases()
+		return cachedGitHubReleasesForce(requestGitHubReleases, force)
 	}
-	return cachedGitHubReleases(func() ([]githubRelease, error) {
+	return cachedGitHubReleasesForce(func() ([]githubRelease, error) {
 		client := &http.Client{Timeout: 15 * time.Second}
 		url := fmt.Sprintf("%s/%s/repos/%s/releases?per_page=50", proxyURL, strings.TrimRight(systemUpgradeAPIBaseURL, "/"), githubRepo)
 		resp, err := systemUpgradeHTTPGet(client, url)
@@ -450,7 +454,7 @@ func (h *Handler) fetchSystemUpgradeReleases() ([]githubRelease, error) {
 			return nil, fmt.Errorf("通过加速代理：%v；直连：%w", err, directErr)
 		}
 		return releases, nil
-	})
+	}, force)
 }
 
 func (h *Handler) resolveSystemUpgradeLatestReleaseByChannel(channel string) (string, error) {
@@ -685,7 +689,7 @@ func (h *Handler) systemCheckUpdates(w http.ResponseWriter, r *http.Request) {
 	exec := newSystemUpgradeExecutor()
 	capability := exec.capability(r.Context())
 
-	githubReleases, err := h.fetchSystemUpgradeReleases()
+	githubReleases, err := h.fetchSystemUpgradeReleasesForce(true)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取版本列表失败: %v", err)))
 		return

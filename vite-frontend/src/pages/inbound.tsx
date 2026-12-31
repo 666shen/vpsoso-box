@@ -63,6 +63,7 @@ import {
   type InboundForm,
   KERNEL_LABELS,
   describeInbound,
+  describeInboundPreset,
   emptyForm,
   kernelStatusText,
   formFromItem,
@@ -625,7 +626,7 @@ export default function InboundPage() {
   };
 
   const INBOUND_TABLE_GRID =
-    "lg:grid lg:grid-cols-[74px_minmax(145px,1fr)_minmax(240px,1.65fr)_minmax(125px,0.85fr)_minmax(150px,0.9fr)_92px_156px] lg:items-center lg:gap-3";
+    "lg:grid lg:grid-cols-[72px_minmax(135px,0.95fr)_minmax(190px,1.25fr)_minmax(115px,0.75fr)_minmax(145px,0.85fr)_84px_228px] lg:items-center lg:gap-3";
   const gridClass =
     viewMode === "card"
       ? "grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(300px,1fr))]"
@@ -851,8 +852,11 @@ export default function InboundPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-default-500">
-              <span className="rounded border border-secondary/20 bg-secondary-100/80 px-1.5 py-0 text-secondary-700 dark:bg-secondary/20 dark:text-secondary-600">
-                {describeInbound(item)} :{item.port}
+              <span
+                className="rounded border border-secondary/20 bg-secondary-100/80 px-1.5 py-0 text-secondary-700 dark:bg-secondary/20 dark:text-secondary-600"
+                title={`${describeInbound(item)} :${item.reuse443 ? 443 : item.port}`}
+              >
+                {describeInboundPreset(item)} :{item.reuse443 ? 443 : item.port}
               </span>
               <span className="truncate">{where}</span>
             </div>
@@ -895,6 +899,12 @@ export default function InboundPage() {
                 </RowActionButton>
                 <RowActionButton onPress={() => openEdit(item)}>
                   编辑
+                </RowActionButton>
+                <RowActionButton
+                  danger
+                  onPress={() => setConfirm({ action: "delete", item })}
+                >
+                  删除
                 </RowActionButton>
                 <Switch
                   isDisabled={toggling === item.id}
@@ -976,7 +986,7 @@ export default function InboundPage() {
             className="inline-block max-w-full truncate rounded border border-secondary/20 bg-secondary-100/80 px-2 py-0.5 font-mono text-[11px] text-secondary-700 dark:bg-secondary/20 dark:text-secondary-600"
             title={`${describeInbound(item)} :${item.reuse443 ? 443 : item.port}`}
           >
-            {describeInbound(item)} :{item.reuse443 ? 443 : item.port}
+            {describeInboundPreset(item)} :{item.reuse443 ? 443 : item.port}
           </span>
           {item.reuse443 &&
             item.protocol !== "hysteria2" &&
@@ -1031,6 +1041,12 @@ export default function InboundPage() {
             </RowActionButton>
             <RowActionButton onPress={() => openEdit(item)}>
               编辑
+            </RowActionButton>
+            <RowActionButton
+              danger
+              onPress={() => setConfirm({ action: "delete", item })}
+            >
+              删除
             </RowActionButton>
           </div>
           <Switch

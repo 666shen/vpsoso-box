@@ -123,7 +123,7 @@ func (h *Handler) buildGithubDownloadURL(version, filename string) string {
 // is served when the API refuses, and the latest stable tag can also be read
 // from the github.com "latest" redirect, which isn't rate limited. Setting
 // GITHUB_TOKEN raises the API limit to 5000 an hour.
-const releaseCacheTTL = 10 * time.Minute
+const releaseCacheTTL = 2 * time.Minute
 
 var (
 	releaseAPIBase  = githubAPIBase
@@ -142,10 +142,17 @@ func fetchGitHubReleases() ([]githubRelease, error) {
 // cachedGitHubReleases serves the shared release cache, refreshing it with
 // request when it is stale and falling back to the stale copy on failure.
 func cachedGitHubReleases(request func() ([]githubRelease, error)) ([]githubRelease, error) {
+	return cachedGitHubReleasesForce(request, false)
+}
+
+// cachedGitHubReleasesForce refreshes from GitHub immediately when force is
+// true (e.g. when the admin clicks "检查更新"), while still falling back to
+// the stale cache if GitHub rate-limits or times out.
+func cachedGitHubReleasesForce(request func() ([]githubRelease, error), force bool) ([]githubRelease, error) {
 	releaseCacheMu.Lock()
 	defer releaseCacheMu.Unlock()
 
-	if releaseCache != nil && time.Since(releaseCacheAt) < releaseCacheTTL {
+	if !force && releaseCache != nil && time.Since(releaseCacheAt) < releaseCacheTTL {
 		return releaseCache, nil
 	}
 	releases, err := request()

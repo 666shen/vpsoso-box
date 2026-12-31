@@ -9,7 +9,7 @@ const CHANNEL_DEV: UpdateReleaseChannel = "dev";
 const stableVersionPattern = /^\d+(?:\.\d+)+$/;
 const testKeywordPattern = /(alpha|beta|rc)/i;
 
-const VERSION_CACHE_TTL_MS = 10 * 60 * 1000;
+const VERSION_CACHE_TTL_MS = 2 * 60 * 1000;
 
 type ReleaseItem = {
   tag_name?: string;
