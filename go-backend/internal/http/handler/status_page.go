@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -35,6 +36,8 @@ const (
 	// How servers are grouped: "auto" (default: by the admin's groups when
 	// any server has one, else by region), "group" or "region".
 	statusPageGroupModeKey = "status_page_group_mode"
+	// Default card columns on desktop: "auto" | "2" | "3" | "4" | "5" | "6".
+	statusPageColumnsKey = "status_page_columns"
 
 	// uptimeBucketSeconds is the size of a node_uptime bucket; a sample is
 	// taken every minute, so a full bucket holds 10 samples.
@@ -43,6 +46,8 @@ const (
 	// A node's live figures older than this are not shown.
 	statusLiveMaxAge  = 3 * time.Minute
 	statusCacheMaxAge = 2 * time.Second
+	// In-memory 2s live ring buffer (5 min = 150 points) for instant detail charts.
+	statusLiveRingMax = 150
 	// Latency shown per node: this many reference points, this many rounds.
 	statusPingPoints  = 3
 	statusPingSamples = 20
@@ -59,12 +64,23 @@ var statusPageConfigKeys = []string{
 	statusPageShowHostKey,
 	statusPageShowPriceKey,
 	statusPageGroupModeKey,
+	statusPageColumnsKey,
 }
 
-// statusLiveStore keeps the latest system info each node reported.
+// statusLiveStore keeps the latest system info each node reported, plus a
+// 5-minute 2s ring buffer for live detail charts and a rolling 24h peak speed.
 type statusLiveStore struct {
 	mu    sync.RWMutex
 	nodes map[int64]statusLiveSample
+	rings map[int64][]statusLiveSample
+	peaks map[int64]statusSpeedPeak
+}
+
+type statusSpeedPeak struct {
+	up   int64
+	upAt time.Time
+	dn   int64
+	dnAt time.Time
 }
 
 type statusLiveSample struct {
@@ -88,17 +104,35 @@ type statusLiveSample struct {
 }
 
 func newStatusLiveStore() *statusLiveStore {
-	return &statusLiveStore{nodes: map[int64]statusLiveSample{}}
+	return &statusLiveStore{
+		nodes: map[int64]statusLiveSample{},
+		rings: map[int64][]statusLiveSample{},
+		peaks: map[int64]statusSpeedPeak{},
+	}
 }
 
 func (s *statusLiveStore) set(nodeID int64, v statusLiveSample) {
 	if s == nil {
 		return
 	}
-	v.at = time.Now()
+	now := time.Now()
+	v.at = now
 	v.hasInfo = true
 	s.mu.Lock()
 	s.nodes[nodeID] = v
+	ring := append(s.rings[nodeID], v)
+	if len(ring) > statusLiveRingMax {
+		ring = ring[len(ring)-statusLiveRingMax:]
+	}
+	s.rings[nodeID] = ring
+	pk := s.peaks[nodeID]
+	if pk.upAt.IsZero() || now.Sub(pk.upAt) > 24*time.Hour || v.up >= pk.up {
+		pk.up, pk.upAt = v.up, now
+	}
+	if pk.dnAt.IsZero() || now.Sub(pk.dnAt) > 24*time.Hour || v.down >= pk.dn {
+		pk.dn, pk.dnAt = v.down, now
+	}
+	s.peaks[nodeID] = pk
 	s.mu.Unlock()
 }
 
@@ -113,6 +147,31 @@ func (s *statusLiveStore) get(nodeID int64) (statusLiveSample, bool) {
 		return statusLiveSample{}, false
 	}
 	return v, true
+}
+
+func (s *statusLiveStore) ring(nodeID int64) []statusLiveSample {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	src := s.rings[nodeID]
+	out := make([]statusLiveSample, len(src))
+	copy(out, src)
+	s.mu.RUnlock()
+	return out
+}
+
+func (s *statusLiveStore) peak24h(nodeID int64) (up, dn int64, ok bool) {
+	if s == nil {
+		return 0, 0, false
+	}
+	s.mu.RLock()
+	pk, exists := s.peaks[nodeID]
+	s.mu.RUnlock()
+	if !exists || (pk.upAt.IsZero() && pk.dnAt.IsZero()) {
+		return 0, 0, false
+	}
+	return pk.up, pk.dn, true
 }
 
 // statusPageCache holds the encoded response everyone gets for a few
@@ -182,6 +241,10 @@ type statusPageNode struct {
 	Load         *[3]float64             `json:"load,omitempty"`
 	SpeedUp      *int64                  `json:"speedUp,omitempty"`
 	SpeedDown    *int64                  `json:"speedDown,omitempty"`
+	PeakUp24h    *int64                  `json:"peakUp24h,omitempty"`
+	PeakDown24h  *int64                  `json:"peakDown24h,omitempty"`
+	HasIPv4      bool                    `json:"hasIpv4,omitempty"`
+	HasIPv6      bool                    `json:"hasIpv6,omitempty"`
 	Uptime       *uint64                 `json:"uptime,omitempty"`
 	TCP          *int64                  `json:"tcp,omitempty"`
 	UDP          *int64                  `json:"udp,omitempty"`
@@ -234,6 +297,8 @@ type statusPagePing struct {
 	Ms *int64 `json:"ms"`
 	// Loss is the average loss over the hour, percent.
 	Loss float64 `json:"loss"`
+	// Volatility is the normalized P99-P50 jitter index (Komari formula).
+	Volatility float64 `json:"volatility,omitempty"`
 	// Samples are the hour's rounds, oldest first: latency in ms, -1 failed.
 	Samples []int64 `json:"samples"`
 	// Route is the line the point's return route takes (CN2 GIA, 9929, ...),
@@ -262,7 +327,9 @@ type statusPagePayload struct {
 	ShowTraffic bool     `json:"showTraffic"`
 	// GroupBy is how the page groups servers: "group" (the admin's groups)
 	// or "region".
-	GroupBy string           `json:"groupBy"`
+	GroupBy string `json:"groupBy"`
+	// Columns is the admin's default desktop card columns ("auto" | "2".."6").
+	Columns string           `json:"columns,omitempty"`
 	Nodes   []statusPageNode `json:"nodes"`
 	Totals  statusPageTotals `json:"totals"`
 }
@@ -337,6 +404,7 @@ func (h *Handler) buildStatusPage(cfg map[string]string, now time.Time) (*status
 		Timezone:    statusZoneLabel(now.In(loc)),
 		GeneratedAt: now.UnixMilli(),
 		ShowTraffic: showTraffic,
+		Columns:     normalizeStatusColumns(cfg[statusPageColumnsKey]),
 		Nodes:       []statusPageNode{},
 	}
 	local := now.In(loc)
@@ -413,9 +481,14 @@ func (h *Handler) buildStatusPage(cfg map[string]string, now time.Time) (*status
 					v.SpeedUp, v.SpeedDown = &up, &down
 					out.Totals.SpeedUp += up
 					out.Totals.SpeedDown += down
+					if pUp, pDn, ok := h.statusLive.peak24h(n.ID); ok {
+						v.PeakUp24h, v.PeakDown24h = &pUp, &pDn
+					}
 				}
 			}
 		}
+		v.HasIPv4 = strings.TrimSpace(n.ServerIPV4.String) != "" || (strings.TrimSpace(n.ServerIP) != "" && !strings.Contains(n.ServerIP, ":"))
+		v.HasIPv6 = strings.TrimSpace(n.ServerIPV6.String) != "" || strings.Contains(n.ServerIP, ":")
 		if showTraffic {
 			t := month[n.ID]
 			up, down := t.Up, t.Down
@@ -614,15 +687,22 @@ func statusPingRows(rows []model.NodeLatencySample, pinned []string) []statusPag
 		}
 		row := statusPagePing{Name: name, Samples: make([]int64, 0, len(list))}
 		var loss float64
+		validMs := make([]float64, 0, len(list))
 		for _, s := range list {
 			ms := int64(-1)
 			if s.OK == 1 {
 				ms = s.LatencyMs
+				validMs = append(validMs, float64(s.LatencyMs))
 			}
 			row.Samples = append(row.Samples, ms)
 			loss += s.LossPct
 		}
 		row.Loss = loss / float64(len(list))
+		if len(validMs) >= 2 {
+			_, _, _, _, p50, p99, vol := summarizeLatencySlice(validMs)
+			_, _ = p50, p99
+			row.Volatility = vol
+		}
 		if last := list[len(list)-1]; last.OK == 1 {
 			ms := last.LatencyMs
 			row.Ms = &ms
@@ -630,6 +710,59 @@ func statusPingRows(rows []model.NodeLatencySample, pinned []string) []statusPag
 		out = append(out, row)
 	}
 	return out
+}
+
+func normalizeStatusColumns(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "2", "3", "4", "5", "6":
+		return strings.TrimSpace(raw)
+	default:
+		return "auto"
+	}
+}
+
+// summarizeLatencySlice computes min, max, avg, latest, p50, p99, and
+// Komari-compatible normalized volatility = (p99 - p50) / max(min(p50, 50), 10).
+func summarizeLatencySlice(vals []float64) (minV, maxV, avgV, latestV, p50, p99, volatility float64) {
+	if len(vals) == 0 {
+		return 0, 0, 0, 0, 0, 0, 0
+	}
+	latestV = vals[len(vals)-1]
+	sorted := make([]float64, len(vals))
+	copy(sorted, vals)
+	sort.Float64s(sorted)
+	minV = sorted[0]
+	maxV = sorted[len(sorted)-1]
+	var sum float64
+	for _, v := range sorted {
+		sum += v
+	}
+	avgV = sum / float64(len(sorted))
+	quantile := func(q float64) float64 {
+		if len(sorted) == 1 {
+			return sorted[0]
+		}
+		idx := q * float64(len(sorted)-1)
+		lo := int(math.Floor(idx))
+		hi := int(math.Ceil(idx))
+		if lo == hi {
+			return sorted[lo]
+		}
+		return sorted[lo] + (sorted[hi]-sorted[lo])*(idx-float64(lo))
+	}
+	p50 = quantile(0.50)
+	p99 = quantile(0.99)
+	if p50 >= 0 && p99 >= p50 {
+		base := p50
+		if base > 50 {
+			base = 50
+		}
+		if base < 10 {
+			base = 10
+		}
+		volatility = math.Round(((p99-p50)/base)*100) / 100
+	}
+	return minV, maxV, avgV, latestV, p50, p99, volatility
 }
 
 // statusPingRoutes adds each point's return route line, by point name.

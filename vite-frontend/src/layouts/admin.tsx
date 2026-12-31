@@ -171,7 +171,7 @@ export default function AdminLayout({
         ${isMobile ? "fixed top-0 left-0 h-screen" : "relative h-full"}
         ${isMobile && !mobileMenuVisible ? "-translate-x-full" : "translate-x-0"}
         ${isMobile ? "w-52" : isCollapsed ? "w-14" : "w-44"}
-        z-50 flex flex-shrink-0 flex-col border-r border-border bg-surface-sidebar
+        z-50 flex flex-shrink-0 flex-col border-r border-border bg-surface-sidebar backdrop-blur-xl
         transition-[width,transform] duration-200`}
       >
         {/* Logo 区域 */}

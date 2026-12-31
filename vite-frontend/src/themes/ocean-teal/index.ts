@@ -10,6 +10,7 @@ const oceanTealTheme: ThemePackage = {
   tokens: {
     light: {
       "--background": "#f1f6f5",
+      "--app-canvas-bg": "#f1f6f5",
       "--foreground": "#0f2424",
       "--border": "#d5e4e2",
       "--input": "#bfd4d1",
@@ -50,6 +51,7 @@ const oceanTealTheme: ThemePackage = {
 
     dark: {
       "--background": "#0a1214",
+      "--app-canvas-bg": "#0a1214",
       "--foreground": "#e6f2f1",
       "--border": "#1b2e33",
       "--input": "#253e45",

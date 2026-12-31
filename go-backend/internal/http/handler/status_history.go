@@ -26,10 +26,11 @@ type statusHistoryRange struct {
 }
 
 var statusHistoryRanges = map[string]statusHistoryRange{
-	"1h":  {time.Hour, 10 * time.Second, 10 * time.Second},
-	"6h":  {6 * time.Hour, time.Minute, time.Minute},
-	"24h": {24 * time.Hour, 4 * time.Minute, time.Minute},
-	"7d":  {7 * 24 * time.Hour, 28 * time.Minute, time.Minute},
+	"live": {5 * time.Minute, 2 * time.Second, 2 * time.Second},
+	"1h":   {time.Hour, 10 * time.Second, 10 * time.Second},
+	"6h":   {6 * time.Hour, time.Minute, time.Minute},
+	"24h":  {24 * time.Hour, 4 * time.Minute, time.Minute},
+	"7d":   {7 * 24 * time.Hour, 28 * time.Minute, time.Minute},
 }
 
 // At most this many reference points per node, as on the page.
@@ -118,8 +119,14 @@ type statusPingSample struct {
 }
 
 type statusPingSeries struct {
-	Name    string             `json:"name"`
-	Samples []statusPingSample `json:"samples"`
+	Name       string             `json:"name"`
+	Latest     *float64           `json:"latest,omitempty"`
+	Avg        float64            `json:"avg,omitempty"`
+	Min        float64            `json:"min,omitempty"`
+	Max        float64            `json:"max,omitempty"`
+	Loss       float64            `json:"loss"`
+	Volatility float64            `json:"volatility,omitempty"`
+	Samples    []statusPingSample `json:"samples"`
 }
 
 type statusPingHistory struct {
@@ -228,6 +235,29 @@ func round2(v float64) float64 {
 }
 
 func (h *Handler) buildStatusMetricHistory(nodeID int64, rangeName string, rg statusHistoryRange, showTraffic bool, now time.Time) (*statusMetricHistory, error) {
+	if rangeName == "live" {
+		ring := h.statusLive.ring(nodeID)
+		out := &statusMetricHistory{Range: rangeName, BucketSec: 2, Points: make([]statusMetricPoint, 0, len(ring))}
+		for _, s := range ring {
+			p := statusMetricPoint{
+				T:     s.at.UnixMilli(),
+				CPU:   round2(s.cpu),
+				Mem:   round2(s.mem),
+				Swap:  round2(swapUsage(s.swapUsed, s.swapTotal)),
+				Disk:  round2(s.disk),
+				Load:  round2(s.load[0]),
+				TCP:   float64(s.tcp),
+				UDP:   float64(s.udp),
+				Procs: float64(s.procs),
+			}
+			if showTraffic {
+				in, outv := float64(s.down), float64(s.up)
+				p.NetIn, p.NetOut = &in, &outv
+			}
+			out.Points = append(out.Points, p)
+		}
+		return out, nil
+	}
 	end := now.UnixMilli()
 	rows, err := h.repo.NodeMetricBuckets(nodeID, end-rg.span.Milliseconds(), end, rg.bucket.Milliseconds())
 	if err != nil {
@@ -255,6 +285,9 @@ func (h *Handler) buildStatusPingHistory(nodeID int64, rangeName string, rg stat
 		return nil, err
 	}
 	series := map[string]*statusPingSeries{}
+	validByPoint := map[string][]float64{}
+	lossSumByPoint := map[string]float64{}
+	countByPoint := map[string]int{}
 	var names []string
 	for _, b := range rows {
 		s := series[b.Point]
@@ -264,9 +297,12 @@ func (h *Handler) buildStatusPingHistory(nodeID int64, rangeName string, rg stat
 			names = append(names, b.Point)
 		}
 		sample := statusPingSample{T: b.T, Loss: round2(b.Loss)}
+		lossSumByPoint[b.Point] += b.Loss
+		countByPoint[b.Point]++
 		if b.Ms.Valid {
 			ms := math.Round(b.Ms.Float64)
 			sample.Ms = &ms
+			validByPoint[b.Point] = append(validByPoint[b.Point], ms)
 		}
 		s.Samples = append(s.Samples, sample)
 	}
@@ -276,7 +312,19 @@ func (h *Handler) buildStatusPingHistory(nodeID int64, rangeName string, rg stat
 	}
 	out := &statusPingHistory{Range: rangeName, BucketSec: int64(rg.bucket / time.Second), Points: make([]statusPingSeries, 0, len(names))}
 	for _, n := range names {
-		out.Points = append(out.Points, *series[n])
+		s := *series[n]
+		if c := countByPoint[n]; c > 0 {
+			s.Loss = round2(lossSumByPoint[n] / float64(c))
+		}
+		if vals := validByPoint[n]; len(vals) > 0 {
+			minV, maxV, avgV, latestV, _, _, vol := summarizeLatencySlice(vals)
+			s.Min = round2(minV)
+			s.Max = round2(maxV)
+			s.Avg = round2(avgV)
+			s.Latest = &latestV
+			s.Volatility = vol
+		}
+		out.Points = append(out.Points, s)
 	}
 	return out, nil
 }

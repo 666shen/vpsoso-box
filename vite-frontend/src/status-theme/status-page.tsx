@@ -28,11 +28,13 @@ import {
   expiryText,
   fetchStatus,
   hostLine,
+  kpiGlassClass,
   latencyText,
   lossText,
   nodeFlag,
   nodeHref,
   Notice,
+  OsIcon,
   priceText,
   quotaOf,
   RouteTag,
@@ -51,9 +53,51 @@ import { siteConfig } from "@/config/site";
 
 const REFRESH_MS = 2_000;
 const VIEW_KEY = "flyx-status:view";
+const COLS_KEY = "vpsoso-status:cols";
 
 type View = "cards" | "list";
 type QuickFilter = "all" | "offline" | "highload" | "expiring";
+type SortBy = "default" | "traffic" | "load" | "expiry";
+type ColChoice = "auto" | "2" | "3" | "4" | "5" | "6";
+
+function resolveGridColsClass(choice: ColChoice, count: number): string {
+  const eff =
+    choice === "auto" ? (count <= 2 ? "2" : count === 3 ? "3" : "4") : choice;
+
+  switch (eff) {
+    case "2":
+      return "grid-cols-1 md:grid-cols-2";
+    case "3":
+      return "grid-cols-1 md:grid-cols-2 xl:grid-cols-3";
+    case "5":
+      return "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5";
+    case "6":
+      return "grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6";
+    default:
+      return "grid-cols-1 md:grid-cols-2 xl:grid-cols-4";
+  }
+}
+
+function storedCols(): ColChoice | null {
+  try {
+    const v = localStorage.getItem(COLS_KEY);
+
+    if (
+      v === "auto" ||
+      v === "2" ||
+      v === "3" ||
+      v === "4" ||
+      v === "5" ||
+      v === "6"
+    ) {
+      return v;
+    }
+  } catch {
+    // ignore
+  }
+
+  return null;
+}
 
 // Approximate FX rates to CNY for aggregate remaining value estimation
 const FX_TO_CNY: Record<string, number> = {
@@ -149,63 +193,48 @@ function sampleBarColor(ms: number): string {
 
 // ---------------------------------------------------------------- pieces
 
-interface KpiCardProps {
-  label: string;
-  value: string;
-  unit?: string;
-  sub?: string;
-  icon: React.ReactNode;
-  valueClass?: string;
-  barPct?: number;
-}
-
 function KpiCard({
   label,
   value,
   unit,
-  sub,
+  inlineTotal,
   icon,
   valueClass,
-  barPct,
-}: KpiCardProps) {
+}: {
+  label: string;
+  value: string;
+  unit?: string;
+  inlineTotal?: string;
+  icon: React.ReactNode;
+  valueClass?: string;
+}) {
   return (
     <div
-      className={`${cardClass} flex min-w-0 flex-col justify-between gap-2 px-4 py-3.5 transition hover:border-primary/35`}
+      className={`${kpiGlassClass} flex min-w-0 flex-col justify-between gap-3 px-4 py-3.5 transition hover:border-white/90 dark:hover:border-white/20`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-xs font-medium text-default-500">
+        <span className="truncate text-[12px] font-medium text-slate-500 dark:text-slate-400">
           {label}
         </span>
-        <span className="shrink-0 text-default-400">{icon}</span>
+        <span className="shrink-0 text-slate-400/75">{icon}</span>
       </div>
       <div className="flex items-baseline gap-1 truncate">
         <span
-          className={`text-xl font-bold tracking-tight tabular-nums ${valueClass ?? "text-foreground"}`}
+          className={`text-[22px] font-semibold leading-none tracking-tight tabular-nums ${valueClass ?? "text-slate-900 dark:text-slate-100"}`}
         >
           {value}
         </span>
         {unit && (
-          <span className="truncate text-xs font-medium text-default-500">
+          <span className="text-[12px] font-medium text-slate-500 dark:text-slate-400">
             {unit}
           </span>
         )}
+        {inlineTotal && (
+          <span className="truncate text-[12px] font-normal tabular-nums text-slate-400 dark:text-slate-500">
+            / {inlineTotal}
+          </span>
+        )}
       </div>
-      {barPct !== undefined ? (
-        <div className="space-y-1">
-          <Bar value={barPct} />
-          {sub && (
-            <div className="truncate text-[11px] tabular-nums text-default-500">
-              {sub}
-            </div>
-          )}
-        </div>
-      ) : (
-        sub && (
-          <div className="truncate text-[11px] tabular-nums text-default-500">
-            {sub}
-          </div>
-        )
-      )}
     </div>
   );
 }
@@ -216,49 +245,77 @@ const Up = () => (
 const Down = () => <span className="text-sky-600 dark:text-sky-400">↓</span>;
 
 function PingStrip({ ping }: { ping: PublicStatusPing }) {
-  const samples = (ping.samples ?? []).slice(-20);
+  const samples = (ping.samples ?? []).slice(-14);
   const padded =
-    samples.length < 20
-      ? [...Array(20 - samples.length).fill(null), ...samples]
+    samples.length < 14
+      ? [...Array(14 - samples.length).fill(null), ...samples]
       : samples;
 
+  const shortName = ping.name.length > 6 ? ping.name.slice(0, 6) : ping.name;
+
   return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between gap-2 text-[11px]">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate font-medium text-default-600">
-            {ping.name}
+    <div
+      className="grid grid-cols-2 gap-3"
+      title={`${ping.name}${ping.route ? ` (${ping.route})` : ""} · 延迟 ${ping.ms === null ? "超时" : `${ping.ms}ms`} · 丢包 ${ping.loss.toFixed(1)}%${ping.volatility ? ` · 抖动 ${ping.volatility.toFixed(2)}` : ""}`}
+    >
+      {/* 左半边：运营商 + 延迟 ms + 彩色延迟竖条 */}
+      <div className="min-w-0 space-y-1">
+        <div className="flex items-baseline justify-between gap-1 text-[11px]">
+          <span className="truncate font-medium text-slate-600 dark:text-slate-300">
+            {shortName}
           </span>
-          <RouteTag route={ping.route} v6={ping.routeV6} />
-        </div>
-        <div className="flex shrink-0 items-center gap-2 tabular-nums">
-          <span className={`font-semibold ${latencyText(ping.ms)}`}>
+          <span
+            className={`shrink-0 font-medium tabular-nums ${
+              ping.ms === null
+                ? "text-rose-500"
+                : "text-slate-700 dark:text-slate-200"
+            }`}
+          >
             {ping.ms === null ? "超时" : `${ping.ms} ms`}
           </span>
-          <span className={`text-[10px] ${lossText(ping.loss)}`}>
-            丢包 {ping.loss.toFixed(1)}%
-          </span>
+        </div>
+        <div className="flex h-[10px] items-stretch gap-[2px]">
+          {padded.map((s, idx) => (
+            <span
+              key={idx}
+              className={`flex-1 rounded-[2px] ${
+                s === null
+                  ? "bg-slate-200/75 dark:bg-slate-700/60"
+                  : sampleBarColor(s)
+              }`}
+            />
+          ))}
         </div>
       </div>
-      <div
-        aria-label={`${ping.name} 最近延迟趋势`}
-        className="flex h-2.5 items-stretch gap-[2px]"
-      >
-        {padded.map((s, idx) => (
+
+      {/* 右半边：丢包率 + 独立绿色/红色竖条 */}
+      <div className="min-w-0 space-y-1">
+        <div className="flex items-baseline justify-between gap-1 text-[11px]">
+          <span className="text-slate-400">丢包</span>
           <span
-            key={idx}
-            className={`flex-1 rounded-[2px] ${
-              s === null ? "bg-default-200/70" : sampleBarColor(s)
+            className={`shrink-0 font-medium tabular-nums ${
+              ping.loss > 0
+                ? lossText(ping.loss)
+                : "text-slate-600 dark:text-slate-300"
             }`}
-            title={
-              s === null
-                ? "无数据"
-                : s < 0
-                  ? `${ping.name}: 超时`
-                  : `${ping.name}: ${s} ms`
-            }
-          />
-        ))}
+          >
+            {ping.loss.toFixed(1)}%
+          </span>
+        </div>
+        <div className="flex h-[10px] items-stretch gap-[2px]">
+          {padded.map((s, idx) => (
+            <span
+              key={idx}
+              className={`flex-1 rounded-[2px] ${
+                s === null
+                  ? "bg-slate-200/75 dark:bg-slate-700/60"
+                  : s < 0
+                    ? "bg-rose-500"
+                    : "bg-emerald-500"
+              }`}
+            />
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -281,30 +338,37 @@ function MetricBox({
   pctValue,
   subText,
   barValue,
+  barColor,
+  pctClass,
 }: {
   icon: React.ReactNode;
   label: string;
   pctValue: string;
   subText: string;
   barValue?: number;
+  barColor?: string;
+  pctClass?: string;
 }) {
   return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between gap-1 text-[11px]">
-        <span className="inline-flex items-center gap-1 text-default-500">
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-1 text-[12px]">
+        <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
           {icon}
           <span>{label}</span>
         </span>
         <span
-          className={`font-semibold tabular-nums ${
-            barValue !== undefined ? usageText(barValue) : "text-foreground"
+          className={`font-medium tabular-nums ${
+            pctClass ??
+            (barValue !== undefined
+              ? usageText(barValue) || "text-slate-800 dark:text-slate-100"
+              : "text-slate-800 dark:text-slate-100")
           }`}
         >
           {pctValue}
         </span>
       </div>
-      <Bar value={barValue ?? 0} />
-      <div className="truncate font-mono text-[10px] tabular-nums text-default-400">
+      <Bar colorClass={barColor} value={barValue ?? 0} />
+      <div className="truncate text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
         {subText}
       </div>
     </div>
@@ -322,48 +386,48 @@ function NodeCard({
   const live = node.online && node.cpu !== undefined;
   const remaining = node.expiry ? daysUntil(node.expiry) : null;
   const remVal = remainingValue(node);
-  const host = hostLine(node);
   const quota = showTraffic ? quotaOf(node) : null;
   const price = priceText(node);
   const totalMonth = (node.monthUp ?? 0) + (node.monthDown ?? 0);
 
   return (
     <a
-      className={`${cardClass} group flex min-w-0 flex-col gap-3 p-4 transition-all hover:-translate-y-0.5 hover:border-primary/45 hover:shadow-md ${
+      className={`${cardClass} group flex min-w-0 flex-col gap-3.5 p-4 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_32px_rgba(30,64,120,0.1)] ${
         node.online ? "" : "opacity-75"
       }`}
       href={nodeHref(node.id)}
     >
-      {/* 头部：在线指示灯 + 名称 + 国旗 */}
-      <div className="space-y-1.5">
+      {/* 头部：在线指示灯 + 名称 + 精致 SVG 系统图标 + 国旗 */}
+      <div className="space-y-2">
         <div className="flex min-w-0 items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <span className="relative flex h-2.5 w-2.5 shrink-0">
+            <span className="relative flex h-2 w-2 shrink-0">
               {node.online && (
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-55" />
               )}
               <span
-                className={`relative inline-flex h-2.5 w-2.5 rounded-full ${
-                  node.online ? "bg-emerald-500" : "bg-red-500"
+                className={`relative inline-flex h-2 w-2 rounded-full ${
+                  node.online ? "bg-emerald-500" : "bg-rose-500"
                 }`}
               />
             </span>
-            <h3 className="truncate text-[15px] font-bold tracking-tight text-foreground">
+            <h3 className="truncate text-[15px] font-semibold tracking-tight text-slate-900 dark:text-slate-100">
               {name}
             </h3>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {flag && <span className="text-base leading-none">{flag}</span>}
+            <OsIcon className="h-4 w-4 shrink-0" os={node.os} />
+            {flag && <span className="text-[17px] leading-none">{flag}</span>}
           </div>
         </div>
 
-        {/* 标签行：在线时长 + 价格 + 系统摘要 */}
+        {/* 轻柔胶囊行：在线天数 + 价格 */}
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           <span
-            className={`rounded-md px-1.5 py-0.5 font-medium ${
+            className={`rounded-md px-2 py-0.5 font-medium tabular-nums ${
               node.online
-                ? "bg-default-100 text-default-700"
-                : "bg-red-500/12 text-red-600 dark:text-red-400"
+                ? "bg-slate-100/90 text-slate-600 dark:bg-slate-800/80 dark:text-slate-300"
+                : "bg-rose-500/12 text-rose-600 dark:text-rose-400"
             }`}
           >
             {node.online
@@ -371,34 +435,19 @@ function NodeCard({
               : "已离线"}
           </span>
           {price && (
-            <span className="rounded-md bg-default-100 px-1.5 py-0.5 font-mono text-default-700">
+            <span className="rounded-md bg-slate-100/90 px-2 py-0.5 font-medium tabular-nums text-slate-600 dark:bg-slate-800/80 dark:text-slate-300">
               {price}
             </span>
           )}
-          {host && (
-            <span
-              className="truncate text-default-400"
-              title={node.cpuName || host}
-            >
-              {host}
-            </span>
-          )}
         </div>
-        {node.note && (
-          <p
-            className="truncate text-[11px] text-default-500"
-            title={node.note}
-          >
-            {node.note}
-          </p>
-        )}
       </div>
 
-      {/* 核心 2×2 指标网格：CPU / 内存 / 硬盘 / 流量 */}
-      <div className="grid grid-cols-2 gap-x-3.5 gap-y-2.5 border-y border-divider/70 py-2.5">
+      {/* 核心 2×2 四色语义进度网格：CPU / 内存 / 硬盘 / 流量 */}
+      <div className="grid grid-cols-2 gap-x-4 gap-y-3">
         <MetricBox
+          barColor="bg-sky-400"
           barValue={live ? node.cpu : 0}
-          icon={<Cpu className="h-3 w-3 text-sky-500" />}
+          icon={<Cpu className="h-3.5 w-3.5 text-sky-500" />}
           label="CPU"
           pctValue={
             live && node.cpu !== undefined ? `${node.cpu.toFixed(1)}%` : "—"
@@ -412,8 +461,9 @@ function NodeCard({
           }
         />
         <MetricBox
+          barColor="bg-emerald-500"
           barValue={live ? node.mem : 0}
-          icon={<MemoryStick className="h-3 w-3 text-emerald-500" />}
+          icon={<MemoryStick className="h-3.5 w-3.5 text-emerald-500" />}
           label="内存"
           pctValue={
             live && node.mem !== undefined ? `${node.mem.toFixed(1)}%` : "—"
@@ -425,8 +475,9 @@ function NodeCard({
           }
         />
         <MetricBox
+          barColor="bg-amber-500"
           barValue={live ? node.disk : 0}
-          icon={<HardDrive className="h-3 w-3 text-amber-500" />}
+          icon={<HardDrive className="h-3.5 w-3.5 text-amber-500" />}
           label="硬盘"
           pctValue={
             live && node.disk !== undefined ? `${node.disk.toFixed(1)}%` : "—"
@@ -439,18 +490,25 @@ function NodeCard({
         />
         {showTraffic ? (
           <MetricBox
+            barColor="bg-cyan-500"
             barValue={quota ? quota.pct : undefined}
-            icon={<Activity className="h-3 w-3 text-indigo-500" />}
+            icon={<Activity className="h-3.5 w-3.5 text-cyan-500" />}
             label="流量"
+            pctClass={
+              quota && quota.pct < 80
+                ? "text-teal-600 dark:text-teal-400"
+                : undefined
+            }
             pctValue={
               quota ? `${quota.pct.toFixed(1)}%` : bytesText(totalMonth)
             }
-            subText={quota ? quota.text : `本月累计`}
+            subText={quota ? quota.text : "本月累计"}
           />
         ) : (
           <MetricBox
+            barColor="bg-indigo-400"
             barValue={live && node.swapTotal ? node.swap : undefined}
-            icon={<Activity className="h-3 w-3 text-indigo-500" />}
+            icon={<Activity className="h-3.5 w-3.5 text-indigo-500" />}
             label="连接"
             pctValue={live ? `${(node.tcp ?? 0) + (node.udp ?? 0)}` : "—"}
             subText={live ? `TCP ${node.tcp ?? 0} · UDP ${node.udp ?? 0}` : "—"}
@@ -458,9 +516,9 @@ function NodeCard({
         )}
       </div>
 
-      {/* 实时速率 / 本月上下行 / 剩余天数与价值 */}
-      <div className="grid grid-cols-3 gap-2 rounded-lg bg-default-50/70 px-2.5 py-2 text-[11px] dark:bg-default-100/20">
-        <div className="min-w-0 space-y-0.5 tabular-nums">
+      {/* 通透无底框三列实时数据行 */}
+      <div className="grid grid-cols-3 gap-2 border-t border-slate-200/60 pt-2.5 text-[11px] dark:border-slate-700/50">
+        <div className="min-w-0 space-y-1 tabular-nums">
           <div className="truncate font-medium text-emerald-600 dark:text-emerald-400">
             ↑ {live && showTraffic ? speedText(node.speedUp) : "—"}
           </div>
@@ -468,7 +526,7 @@ function NodeCard({
             ↓ {live && showTraffic ? speedText(node.speedDown) : "—"}
           </div>
         </div>
-        <div className="min-w-0 space-y-0.5 tabular-nums text-default-600">
+        <div className="min-w-0 space-y-1 tabular-nums text-slate-600 dark:text-slate-300">
           <div className="truncate">
             ↑ {showTraffic ? bytesText(node.monthUp) : "—"}
           </div>
@@ -476,13 +534,15 @@ function NodeCard({
             ↓ {showTraffic ? bytesText(node.monthDown) : "—"}
           </div>
         </div>
-        <div className="min-w-0 space-y-0.5 text-right tabular-nums">
+        <div className="min-w-0 space-y-1 text-right tabular-nums">
           {remaining !== null ? (
             <>
-              <div className={`truncate font-medium ${expiryText(remaining)}`}>
-                {remaining < 0 ? "已过期" : `剩 ${remaining} 天`}
+              <div
+                className={`truncate font-medium ${expiryText(remaining) || "text-slate-600 dark:text-slate-300"}`}
+              >
+                {remaining < 0 ? "已过期" : `剩余 ${remaining} 天`}
               </div>
-              <div className="truncate text-[10px] text-default-500">
+              <div className="truncate text-slate-500 dark:text-slate-400">
                 {remVal
                   ? `${currencySymbol(remVal.currency)}${remVal.raw.toFixed(remVal.raw >= 100 ? 0 : 2)}`
                   : node.expiry}
@@ -490,10 +550,10 @@ function NodeCard({
             </>
           ) : (
             <>
-              <div className="truncate text-default-600">
+              <div className="truncate text-slate-600 dark:text-slate-300">
                 TCP {live ? (node.tcp ?? 0) : "—"}
               </div>
-              <div className="truncate text-[10px] text-default-400">
+              <div className="truncate text-slate-400">
                 UDP {live ? (node.udp ?? 0) : "—"}
               </div>
             </>
@@ -501,9 +561,9 @@ function NodeCard({
         </div>
       </div>
 
-      {/* 三网 / 区域延迟彩色历史条（Komari 同款） */}
+      {/* 三网 / 区域双列对齐延迟 & 丢包历史条（Komari 原版同款布局） */}
       {node.ping && node.ping.length > 0 && (
-        <div className="space-y-2">
+        <div className="space-y-2 border-t border-slate-200/60 pt-2.5 dark:border-slate-700/50">
           {node.ping.map((p) => (
             <PingStrip key={p.name} ping={p} />
           ))}
@@ -741,8 +801,29 @@ export default function StatusPage() {
   const [loading, setLoading] = useState(true);
   const [region, setRegion] = useState("");
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
+  const [sortBy, setSortBy] = useState<SortBy>("default");
+  const [colOverride, setColOverride] = useState<ColChoice | null>(storedCols);
   const [query, setQuery] = useState("");
   const [view, setView] = useState<View>(storedView);
+
+  const effectiveCols: ColChoice =
+    colOverride ??
+    ((data?.columns === "2" ||
+    data?.columns === "3" ||
+    data?.columns === "4" ||
+    data?.columns === "5" ||
+    data?.columns === "6"
+      ? data.columns
+      : "auto") as ColChoice);
+
+  const changeCols = (next: ColChoice) => {
+    setColOverride(next);
+    try {
+      localStorage.setItem(COLS_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -861,7 +942,7 @@ export default function StatusPage() {
   const nodes = useMemo(() => {
     const q = query.trim().toLowerCase();
 
-    return allNodes.filter((n) => {
+    const filtered = allNodes.filter((n) => {
       if (region && groupOf(n, groupBy).key !== region) return false;
       if (quickFilter === "offline" && n.online) return false;
       if (quickFilter === "highload" && !isHighLoad(n)) return false;
@@ -877,7 +958,26 @@ export default function StatusPage() {
 
       return true;
     });
-  }, [allNodes, region, quickFilter, query, groupBy]);
+
+    if (sortBy === "default") return filtered;
+
+    return [...filtered].sort((a, b) => {
+      if (sortBy === "traffic") {
+        return (
+          (b.monthUp ?? 0) +
+          (b.monthDown ?? 0) -
+          ((a.monthUp ?? 0) + (a.monthDown ?? 0))
+        );
+      }
+      if (sortBy === "load") {
+        return (b.cpu ?? -1) - (a.cpu ?? -1);
+      }
+      const da = a.expiry ? daysUntil(a.expiry) : Number.MAX_SAFE_INTEGER;
+      const db = b.expiry ? daysUntil(b.expiry) : Number.MAX_SAFE_INTEGER;
+
+      return da - db;
+    });
+  }, [allNodes, region, quickFilter, query, groupBy, sortBy]);
 
   const sections: Section[] = useMemo(() => {
     if (region || quickFilter !== "all" || groups.length < 2) {
@@ -967,29 +1067,23 @@ export default function StatusPage() {
             </div>
           )}
 
-          {/* Komari 同款 6-KPI 全局概览条 */}
+          {/* Komari 同款 6-KPI 超薄高透毛玻璃概览条 */}
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
             <KpiCard
-              barPct={agg.memPct}
               icon={<MemoryStick className="h-4 w-4" />}
-              label="内存用量"
-              sub={
-                agg.memTotal > 0
-                  ? `总量 ${bytesText(agg.memTotal)} (${agg.memPct?.toFixed(1)}%)`
-                  : "等待上报"
+              inlineTotal={
+                agg.memTotal > 0 ? bytesText(agg.memTotal) : undefined
               }
+              label="内存用量"
               unit={memUsedU}
               value={memUsedV}
             />
             <KpiCard
-              barPct={agg.diskPct}
               icon={<HardDrive className="h-4 w-4" />}
-              label="硬盘用量"
-              sub={
-                agg.diskTotal > 0
-                  ? `总量 ${bytesText(agg.diskTotal)} (${agg.diskPct?.toFixed(1)}%)`
-                  : "等待上报"
+              inlineTotal={
+                agg.diskTotal > 0 ? bytesText(agg.diskTotal) : undefined
               }
+              label="硬盘用量"
               unit={diskUsedU}
               value={diskUsedV}
             />
@@ -997,7 +1091,6 @@ export default function StatusPage() {
               <KpiCard
                 icon={<Wallet className="h-4 w-4" />}
                 label="剩余价值"
-                sub={`在线 ${t.online} / ${t.nodes} 台服务器`}
                 value={`¥${agg.remValueCNY.toLocaleString("zh-CN", {
                   minimumFractionDigits: 2,
                   maximumFractionDigits: 2,
@@ -1006,48 +1099,36 @@ export default function StatusPage() {
             ) : (
               <KpiCard
                 icon={<Server className="h-4 w-4" />}
+                inlineTotal={`${t.nodes} 台`}
                 label="在线服务器"
-                sub={
-                  t.online === t.nodes
-                    ? "全部节点在线"
-                    : `${t.nodes - t.online} 台离线`
-                }
-                unit={`/ ${t.nodes}`}
                 value={String(t.online)}
                 valueClass={
-                  t.online < t.nodes ? "text-red-600 dark:text-red-400" : ""
+                  t.online < t.nodes ? "text-rose-600 dark:text-rose-400" : ""
                 }
               />
             )}
             <KpiCard
               icon={<Activity className="h-4 w-4" />}
-              label="本月累计流量"
-              sub={
-                data.showTraffic
-                  ? `↑ ${bytesText(t.monthUp)} · ↓ ${bytesText(t.monthDown)}`
-                  : "流量统计已隐藏"
-              }
+              label="累计流量"
               unit={data.showTraffic ? monthU : ""}
               value={data.showTraffic ? monthV : "—"}
             />
             <KpiCard
-              icon={<ArrowUp className="h-4 w-4 text-emerald-500" />}
+              icon={<ArrowUp className="h-4 w-4" />}
               label="实时上行"
-              sub="所有在线服务器汇总"
               unit={data.showTraffic ? `${upU}/s` : ""}
               value={data.showTraffic ? upV : "—"}
             />
             <KpiCard
-              icon={<ArrowDown className="h-4 w-4 text-sky-500" />}
+              icon={<ArrowDown className="h-4 w-4" />}
               label="实时下行"
-              sub="所有在线服务器汇总"
               unit={data.showTraffic ? `${downU}/s` : ""}
               value={data.showTraffic ? downV : "—"}
             />
           </div>
 
           {/* 快捷筛选 + 分组 + 搜索 + 视图切换 */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
@@ -1059,10 +1140,10 @@ export default function StatusPage() {
               ).map(([key, label, count]) => (
                 <button
                   key={key}
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors ${
                     quickFilter === key && !region
-                      ? "border-primary bg-primary text-primary-foreground shadow-xs"
-                      : "border-border bg-background text-default-600 hover:bg-default-100"
+                      ? "bg-emerald-500/15 text-emerald-700 ring-1 ring-emerald-500/25 dark:bg-emerald-500/20 dark:text-emerald-300"
+                      : "bg-white/45 text-slate-600 hover:bg-white/75 dark:bg-slate-900/45 dark:text-slate-300 dark:hover:bg-slate-800/70"
                   }`}
                   type="button"
                   onClick={() => {
@@ -1072,7 +1153,7 @@ export default function StatusPage() {
                 >
                   {key === "expiring" && <Clock className="h-3 w-3" />}
                   <span>{label}</span>
-                  <span className="tabular-nums opacity-70">{count}</span>
+                  <span className="tabular-nums opacity-65">{count}</span>
                 </button>
               ))}
 
@@ -1104,18 +1185,45 @@ export default function StatusPage() {
               )}
             </div>
 
-            <div className="flex items-center gap-2">
-              <div className="relative w-44 sm:w-52">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-40 sm:w-48">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-default-400" />
                 <input
                   aria-label="搜索服务器"
-                  className="h-8 w-full rounded-lg border border-border bg-background pl-8 pr-3 text-xs outline-none placeholder:text-default-400 focus:border-primary"
+                  className="h-8 w-full rounded-lg border border-white/70 bg-white/75 pl-8 pr-3 text-xs outline-none backdrop-blur-md placeholder:text-default-400 focus:border-primary dark:border-white/12 dark:bg-slate-900/70"
                   placeholder="搜索名称 / 分组 / 备注..."
                   type="search"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                 />
               </div>
+              <select
+                aria-label="排序方式"
+                className="h-8 rounded-lg border border-white/70 bg-white/75 px-2 text-xs text-foreground outline-none backdrop-blur-md focus:border-primary dark:border-white/12 dark:bg-slate-900/70"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortBy)}
+              >
+                <option value="default">默认排序</option>
+                <option value="traffic">按本月流量</option>
+                <option value="load">按 CPU 负载</option>
+                <option value="expiry">按到期时间</option>
+              </select>
+              {view === "cards" && (
+                <select
+                  aria-label="每行卡片列数"
+                  className="hidden h-8 rounded-lg border border-white/70 bg-white/75 px-2 text-xs text-foreground outline-none backdrop-blur-md focus:border-primary md:block dark:border-white/12 dark:bg-slate-900/70"
+                  title="自定义每行卡片列数"
+                  value={effectiveCols}
+                  onChange={(e) => changeCols(e.target.value as ColChoice)}
+                >
+                  <option value="auto">列数：自动</option>
+                  <option value="2">每行 2 列</option>
+                  <option value="3">每行 3 列</option>
+                  <option value="4">每行 4 列</option>
+                  <option value="5">每行 5 列</option>
+                  <option value="6">每行 6 列</option>
+                </select>
+              )}
               <Segmented
                 label="视图"
                 options={[
@@ -1167,7 +1275,9 @@ export default function StatusPage() {
                     </span>
                   </h3>
                 )}
-                <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-4">
+                <div
+                  className={`grid gap-3.5 ${resolveGridColsClass(effectiveCols, section.nodes.length)}`}
+                >
                   {section.nodes.map((node) => (
                     <NodeCard
                       key={node.id}

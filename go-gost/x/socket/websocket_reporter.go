@@ -1934,7 +1934,7 @@ func cpuCores() int {
 	return cpuCoresValue
 }
 
-// getMemoryInfo 获取内存信息
+// getMemoryInfo 获取内存信息（对齐 Linux free -h / Komari 口径：Used = Total - Available）
 func getMemoryInfo() MemoryInfo {
 	var memInfo MemoryInfo
 
@@ -1943,8 +1943,15 @@ func getMemoryInfo() MemoryInfo {
 		return memInfo
 	}
 
-	memInfo.Usage = vmStat.UsedPercent
-	memInfo.Used = vmStat.Used
+	used := vmStat.Used
+	usage := vmStat.UsedPercent
+	if vmStat.Total > 0 && vmStat.Available > 0 && vmStat.Total >= vmStat.Available {
+		used = vmStat.Total - vmStat.Available
+		usage = float64(used) * 100 / float64(vmStat.Total)
+	}
+
+	memInfo.Usage = usage
+	memInfo.Used = used
 	memInfo.Total = vmStat.Total
 
 	return memInfo
@@ -1984,6 +1991,12 @@ func getLoadInfo() LoadInfo {
 
 // getConnectionInfo 获取连接信息
 func getConnectionInfo() ConnectionInfo {
+	// Fast O(1) path on Linux: read /proc/net/sockstat + /proc/net/sockstat6 (~200 bytes)
+	// directly on every 2s tick with near-zero overhead so connection counts stay live.
+	if tcp, udp, ok := readProcSockstatCounts(); ok {
+		return ConnectionInfo{TCPConns: tcp, UDPConns: udp}
+	}
+
 	now := time.Now().UnixMilli()
 	const refreshEveryMs = int64((15 * time.Second) / time.Millisecond)
 
@@ -1996,19 +2009,11 @@ func getConnectionInfo() ConnectionInfo {
 	connInfoCachedMu.Unlock()
 
 	var connInfo ConnectionInfo
-
-	// Fast O(1) path on Linux: read /proc/net/sockstat + /proc/net/sockstat6 (~200 bytes)
-	// instead of parsing every socket in /proc/net/tcp* (multi-MB on busy proxy nodes).
-	if tcp, udp, ok := readProcSockstatCounts(); ok {
-		connInfo.TCPConns = tcp
-		connInfo.UDPConns = udp
-	} else {
-		if connStats, err := psnet.Connections("tcp"); err == nil {
-			connInfo.TCPConns = int64(len(connStats))
-		}
-		if udpStats, err := psnet.Connections("udp"); err == nil {
-			connInfo.UDPConns = int64(len(udpStats))
-		}
+	if connStats, err := psnet.Connections("tcp"); err == nil {
+		connInfo.TCPConns = int64(len(connStats))
+	}
+	if udpStats, err := psnet.Connections("udp"); err == nil {
+		connInfo.UDPConns = int64(len(udpStats))
 	}
 
 	connInfoCachedMu.Lock()

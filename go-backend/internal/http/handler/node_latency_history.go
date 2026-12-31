@@ -34,8 +34,13 @@ const (
 func (h *Handler) recordLatencySamples(results map[int64]reachProbe) {
 	var rows []model.NodeLatencySample
 	for nodeID, p := range results {
+		// Never pollute packet-loss history when the agent itself is offline or
+		// mid-reconnect (e.g. right after a panel restart).
+		if allPointsAgentOffline(p.Points) {
+			continue
+		}
 		for _, pt := range p.Points {
-			if pt.Name == "" {
+			if pt.Name == "" || pt.Error == "服务器离线" {
 				continue
 			}
 			row := model.NodeLatencySample{NodeID: nodeID, CreatedTime: p.CheckedAt, Point: pt.Name, LossPct: 100}
@@ -44,6 +49,9 @@ func (h *Handler) recordLatencySamples(results map[int64]reachProbe) {
 			}
 			rows = append(rows, row)
 		}
+	}
+	if len(rows) == 0 {
+		return
 	}
 	if err := h.repo.InsertNodeLatencySamples(rows); err != nil {
 		log.Printf("store latency samples: %v", err)

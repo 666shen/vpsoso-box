@@ -10,6 +10,7 @@ const linearSlateTheme: ThemePackage = {
   tokens: {
     light: {
       "--background": "#f6f8fa",
+      "--app-canvas-bg": "#f6f8fa",
       "--foreground": "#0f172a",
       "--border": "#e2e8f0",
       "--input": "#cbd5e1",
@@ -60,6 +61,7 @@ const linearSlateTheme: ThemePackage = {
 
     dark: {
       "--background": "#0b0f17",
+      "--app-canvas-bg": "#0b0f17",
       "--foreground": "#f1f5f9",
       "--border": "#1e293b",
       "--input": "#334155",

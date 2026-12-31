@@ -12,11 +12,13 @@
 import { registerTheme } from "./registry";
 // ── Built-in themes ──────────────────────────────────────────────────────────
 import defaultTheme from "./default";
+import warmAmberTheme from "./warm-amber";
 import linearSlateTheme from "./linear-slate";
 import oceanTealTheme from "./ocean-teal";
 
 // Register all themes
 registerTheme(defaultTheme);
+registerTheme(warmAmberTheme);
 registerTheme(linearSlateTheme);
 registerTheme(oceanTealTheme);
 

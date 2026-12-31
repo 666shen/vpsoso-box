@@ -161,8 +161,95 @@ export const expiryText = (days: number) =>
 
 // ---------------------------------------------------------------- building blocks
 
+export const kpiGlassClass =
+  "rounded-2xl border border-white/65 bg-white/46 text-foreground shadow-[0_4px_20px_rgba(30,64,120,0.04)] backdrop-blur-md dark:border-white/10 dark:bg-slate-900/50 dark:shadow-[0_4px_20px_rgba(0,0,0,0.22)]";
+
 export const cardClass =
-  "rounded-xl border border-border bg-background text-foreground shadow-xs dark:bg-content1";
+  "rounded-2xl border border-white/85 bg-white/88 text-foreground shadow-[0_8px_28px_rgba(30,64,120,0.06)] backdrop-blur-md dark:border-white/10 dark:bg-slate-900/78 dark:shadow-[0_8px_28px_rgba(0,0,0,0.32)]";
+
+/** Refined 15x15 SVG distro icon (replaces clunky text pills). */
+export function OsIcon({
+  os,
+  className = "h-4 w-4",
+}: {
+  os?: string;
+  className?: string;
+}) {
+  const s = (os ?? "").toLowerCase();
+
+  if (!s) return null;
+  if (s.includes("debian")) {
+    return (
+      <svg aria-label="Debian" className={className} viewBox="0 0 24 24">
+        <title>{os}</title>
+        <path
+          d="M14.3 11.4c-.3.4-.9.5-1.3.2-.6-.4-.7-1.3-.2-1.9.7-.9 2-1 2.9-.2 1.2 1.1 1.2 3 .1 4.2-1.4 1.6-3.9 1.6-5.4.1-2-1.9-2-5.1-.1-7.1 2.3-2.4 6.2-2.4 8.6 0 1.4 1.4 2.1 3.3 2 5.3-.1 3.6-2.5 6.8-5.9 7.8-4.2 1.3-8.7-1.1-9.9-5.3C3.9 10.3 6.3 5.8 10.5 4.6c1.5-.4 3.1-.4 4.6.1"
+          fill="none"
+          stroke="#d70a53"
+          strokeLinecap="round"
+          strokeWidth="1.9"
+        />
+      </svg>
+    );
+  }
+  if (s.includes("ubuntu")) {
+    return (
+      <svg aria-label="Ubuntu" className={className} viewBox="0 0 24 24">
+        <title>{os}</title>
+        <circle cx="12" cy="12" fill="#e95420" r="9.5" />
+        <circle
+          cx="12"
+          cy="12"
+          fill="none"
+          r="4.2"
+          stroke="#fff"
+          strokeWidth="1.6"
+        />
+        <circle cx="17.2" cy="12" fill="#fff" r="1.4" />
+        <circle cx="9.4" cy="7.5" fill="#fff" r="1.4" />
+        <circle cx="9.4" cy="16.5" fill="#fff" r="1.4" />
+      </svg>
+    );
+  }
+  if (s.includes("alpine")) {
+    return (
+      <svg aria-label="Alpine" className={className} viewBox="0 0 24 24">
+        <title>{os}</title>
+        <polygon fill="#0d597f" points="12,3 21,18 3,18" />
+        <polyline
+          fill="none"
+          points="7.5,15.5 11,10.5 14,14.5 16.5,11.5"
+          stroke="#fff"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth="1.6"
+        />
+      </svg>
+    );
+  }
+
+  return (
+    <svg aria-label={os || "Linux"} className={className} viewBox="0 0 24 24">
+      <title>{os || "Linux"}</title>
+      <circle cx="12" cy="12" fill="#64748b" opacity="0.16" r="9.5" />
+      <circle
+        cx="12"
+        cy="10"
+        fill="none"
+        r="3.5"
+        stroke="#475569"
+        strokeWidth="1.7"
+      />
+      <path
+        d="M7.5 18.2c1-2.4 2.7-3.7 4.5-3.7s3.5 1.3 4.5 3.7"
+        fill="none"
+        stroke="#475569"
+        strokeLinecap="round"
+        strokeWidth="1.7"
+      />
+    </svg>
+  );
+}
 
 export function Card({
   className = "",
@@ -269,11 +356,24 @@ export function Segmented<T extends string>({
   );
 }
 
-export function Bar({ value }: { value: number }) {
+export function Bar({
+  value,
+  colorClass,
+}: {
+  value: number;
+  colorClass?: string;
+}) {
+  const fill =
+    value >= 90
+      ? "bg-red-500"
+      : value >= 80
+        ? "bg-amber-500"
+        : (colorClass ?? usageBar(value));
+
   return (
-    <div className="h-1.5 overflow-hidden rounded-full bg-default-100">
+    <div className="h-[5px] overflow-hidden rounded-full bg-slate-200/75 dark:bg-slate-700/60">
       <div
-        className={`h-full rounded-full ${usageBar(value)}`}
+        className={`h-full rounded-full transition-all duration-300 ${fill}`}
         style={{ width: `${Math.min(Math.max(value, 0), 100)}%` }}
       />
     </div>
@@ -281,7 +381,7 @@ export function Bar({ value }: { value: number }) {
 }
 
 const buttonBase =
-  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border bg-background text-[13px] font-medium shadow-xs transition-colors hover:bg-default-100";
+  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-white/70 bg-white/75 text-[13px] font-medium shadow-xs backdrop-blur-md transition-colors hover:bg-white dark:border-white/12 dark:bg-slate-900/70 dark:hover:bg-slate-800/80";
 const buttonClass = `${buttonBase} px-3`;
 
 function ThemeToggle() {
@@ -312,8 +412,14 @@ export function Shell({
   const home = import.meta.env.BASE_URL;
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      <header className="sticky top-0 z-10 border-b border-border bg-background/90 backdrop-blur">
+    <div
+      className="min-h-screen text-foreground"
+      style={{
+        background: "var(--app-canvas-bg, var(--background))",
+        backgroundAttachment: "fixed",
+      }}
+    >
+      <header className="sticky top-0 z-20 border-b border-white/60 bg-white/65 backdrop-blur-md dark:border-white/10 dark:bg-slate-950/65">
         <div className="mx-auto flex h-14 max-w-[87.5rem] items-center gap-3 px-4 sm:px-8">
           <a className="flex min-w-0 items-center gap-2" href={home}>
             <BrandLogo className="h-6 w-6 shrink-0" size={24} />

@@ -206,6 +206,50 @@ export function StatusPageSettings({
             </div>
           </div>
 
+          <div>
+            <span className="mb-1 block text-xs font-medium text-default-600">
+              默认每行卡片列数（桌面端）
+            </span>
+            <div
+              className="flex h-8 items-center gap-1 rounded-lg bg-default-100 p-[3px]"
+              role="radiogroup"
+            >
+              {(
+                [
+                  ["auto", "自动铺满"],
+                  ["2", "2 列"],
+                  ["3", "3 列"],
+                  ["4", "4 列"],
+                  ["5", "5 列"],
+                  ["6", "6 列"],
+                ] as const
+              ).map(([key, label]) => {
+                const on = (configs.status_page_columns || "auto") === key;
+
+                return (
+                  <button
+                    key={key}
+                    aria-checked={on}
+                    className={`h-full flex-1 rounded-md px-2 text-xs font-medium transition-colors ${
+                      on
+                        ? "bg-background text-foreground shadow-sm"
+                        : "text-default-500 hover:text-foreground"
+                    }`}
+                    role="radio"
+                    type="button"
+                    onClick={() => onChange("status_page_columns", key)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-1 text-[11px] text-default-400">
+              「自动铺满」会按服务器数量智能选 2~4
+              列避免留白；访客在公开探针页右上角也可随时临时切换。
+            </p>
+          </div>
+
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {switchCards.map((item) => (
               <div

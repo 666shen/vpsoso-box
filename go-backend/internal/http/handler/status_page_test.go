@@ -234,3 +234,25 @@ func TestStatusPingRoutes(t *testing.T) {
 		t.Fatalf("rows = %+v", rows)
 	}
 }
+
+func TestSummarizeLatencySliceAndLiveRing(t *testing.T) {
+	minV, maxV, avgV, latestV, p50, p99, vol := summarizeLatencySlice([]float64{200, 205, 210, 208, 226})
+	if minV != 200 || maxV != 226 || latestV != 226 || avgV < 209 || p50 != 208 || p99 <= p50 || vol <= 0 {
+		t.Fatalf("unexpected latency summary: min=%v max=%v avg=%v latest=%v p50=%v p99=%v vol=%v",
+			minV, maxV, avgV, latestV, p50, p99, vol)
+	}
+
+	store := newStatusLiveStore()
+	for i := 0; i < statusLiveRingMax+25; i++ {
+		store.set(1, statusLiveSample{cpu: float64(i), up: int64(i * 100), down: int64(i * 200)})
+	}
+	ring := store.ring(1)
+	if len(ring) != statusLiveRingMax {
+		t.Fatalf("ring len = %d, want %d", len(ring), statusLiveRingMax)
+	}
+	pUp, pDn, ok := store.peak24h(1)
+	wantLast := int64(statusLiveRingMax + 24)
+	if !ok || pUp != wantLast*100 || pDn != wantLast*200 {
+		t.Fatalf("peak24h = (%d, %d, %v), want (%d, %d, true)", pUp, pDn, ok, wantLast*100, wantLast*200)
+	}
+}

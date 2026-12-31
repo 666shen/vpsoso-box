@@ -19,8 +19,9 @@ import (
 )
 
 var (
-	reachProbeInterval = 3 * time.Minute
-	reachProbeTimeout  = 4 * time.Second
+	reachProbeInterval       = 3 * time.Minute
+	nodeLatencyProbeInterval = 60 * time.Second
+	reachProbeTimeout        = 4 * time.Second
 )
 
 const reachProbeParallel = 16
@@ -366,14 +367,35 @@ func (h *Handler) runReachProbeLoop(ctx context.Context) {
 		if _, err := h.probeInboundReach(ctx, nil); err != nil && ctx.Err() == nil {
 			log.Printf("inbound reachability probe failed: %v", err)
 		}
-		if _, err := h.probeNodeLatency(ctx, nil); err != nil && ctx.Err() == nil {
-			log.Printf("node latency probe failed: %v", err)
-		}
 		if _, err := h.probeRelayLatency(ctx, nil); err != nil && ctx.Err() == nil {
 			log.Printf("relay latency probe failed: %v", err)
 		}
 		if _, err := h.traceNodeRoutes(ctx, nil, false); err != nil && ctx.Err() == nil {
 			log.Printf("node route trace failed: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// runNodeLatencyLoop probes domestic reference points every 60s so public probe
+// charts get 60 crisp samples per hour (3x denser than the 3-minute reach loop).
+// Wait briefly on startup so reconnecting agents do not record false 100% loss.
+func (h *Handler) runNodeLatencyLoop(ctx context.Context) {
+	defer h.jobsWG.Done()
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(15 * time.Second):
+	}
+	ticker := time.NewTicker(nodeLatencyProbeInterval)
+	defer ticker.Stop()
+	for {
+		if _, err := h.probeNodeLatency(ctx, nil); err != nil && ctx.Err() == nil {
+			log.Printf("node latency probe failed: %v", err)
 		}
 		select {
 		case <-ctx.Done():

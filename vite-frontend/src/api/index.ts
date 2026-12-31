@@ -1349,6 +1349,10 @@ export interface PublicStatusNode {
   load?: [number, number, number];
   speedUp?: number;
   speedDown?: number;
+  peakUp24h?: number;
+  peakDown24h?: number;
+  hasIpv4?: boolean;
+  hasIpv6?: boolean;
   uptime?: number;
   tcp?: number;
   udp?: number;
@@ -1388,7 +1392,7 @@ export interface PublicStatusNode {
 }
 
 /** GET /public/status/history?node=&range= (node is PublicStatusNode.id). */
-export type PublicStatusRange = "1h" | "6h" | "24h" | "7d";
+export type PublicStatusRange = "live" | "1h" | "6h" | "24h" | "7d";
 
 export interface PublicStatusMetricPoint {
   t: number;
@@ -1417,6 +1421,12 @@ export interface PublicStatusPingHistory {
   bucketSec: number;
   points: Array<{
     name: string;
+    latest?: number;
+    avg?: number;
+    min?: number;
+    max?: number;
+    loss?: number;
+    volatility?: number;
     samples: Array<{ t: number; ms: number | null; loss: number }>;
   }>;
 }
@@ -1427,6 +1437,8 @@ export interface PublicStatusPing {
   ms: number | null;
   /** Average loss over the hour, percent. */
   loss: number;
+  /** Normalized P99-P50 jitter index. */
+  volatility?: number;
   /** The hour's rounds, oldest first; -1 = failed. */
   samples: number[];
   /** Return route line ("CN2 GIA", "9929"…), once traced. */
@@ -1443,6 +1455,8 @@ export interface PublicStatus {
   showTraffic: boolean;
   /** How the page groups servers: the admin's groups or regions. */
   groupBy?: "group" | "region";
+  /** Default desktop card columns ("auto" | "2".."6"). */
+  columns?: string;
   nodes: PublicStatusNode[];
   totals: {
     nodes: number;

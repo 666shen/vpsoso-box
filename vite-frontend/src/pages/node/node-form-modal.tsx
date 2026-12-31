@@ -615,14 +615,28 @@ export function NodeFormModal({
                   </div>
                   {form.id && (
                     <details className="group rounded-xl border border-divider px-3.5 py-2.5 [&_summary::-webkit-details-marker]:hidden">
-                      <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm">
-                        <span className="text-default-400 transition-transform group-open:rotate-90">
-                          ▸
+                      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm">
+                        <span className="flex items-center gap-1.5">
+                          <span className="text-default-400 transition-transform group-open:rotate-90">
+                            ▸
+                          </span>
+                          流量校正
+                          <span className="text-xs text-default-400">
+                            统计和服务商对不上时，填服务商显示的本期用量
+                          </span>
                         </span>
-                        流量校正
-                        <span className="text-xs text-default-400">
-                          统计和服务商对不上时，填服务商显示的本期用量
-                        </span>
+                        <button
+                          className="rounded-md border border-primary/35 bg-primary/8 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/15"
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            set("correctUpGb", "0");
+                            set("correctDownGb", "0");
+                          }}
+                        >
+                          一键清零本月流量
+                        </button>
                       </summary>
                       <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <Input
