@@ -16,13 +16,14 @@ const (
 )
 
 type Claims struct {
-	Sub    string `json:"sub"`
-	Iat    int64  `json:"iat"`
-	IatMs  int64  `json:"iat_ms"`
-	Exp    int64  `json:"exp"`
-	User   string `json:"user"`
-	Name   string `json:"name"`
-	RoleID int    `json:"role_id"`
+	Sub           string `json:"sub"`
+	Iat           int64  `json:"iat"`
+	IatMs         int64  `json:"iat_ms"`
+	Exp           int64  `json:"exp"`
+	User          string `json:"user"`
+	Name          string `json:"name"`
+	RoleID        int    `json:"role_id"`
+	MustChangePwd bool   `json:"must_change_pwd,omitempty"`
 }
 
 type tokenHeader struct {
@@ -35,15 +36,20 @@ func GenerateToken(userID int64, username string, roleID int, secret string) (st
 }
 
 func GenerateTokenAt(userID int64, username string, roleID int, secret string, now time.Time) (string, error) {
+	return GenerateTokenWithOptions(userID, username, roleID, secret, now, false)
+}
+
+func GenerateTokenWithOptions(userID int64, username string, roleID int, secret string, now time.Time, mustChangePwd bool) (string, error) {
 	header := tokenHeader{Alg: algorithm, Typ: "JWT"}
 	claims := Claims{
-		Sub:    strconv.FormatInt(userID, 10),
-		Iat:    now.Unix(),
-		IatMs:  now.UnixMilli(),
-		Exp:    now.Add(expireTime).Unix(),
-		User:   username,
-		Name:   username,
-		RoleID: roleID,
+		Sub:           strconv.FormatInt(userID, 10),
+		Iat:           now.Unix(),
+		IatMs:         now.UnixMilli(),
+		Exp:           now.Add(expireTime).Unix(),
+		User:          username,
+		Name:          username,
+		RoleID:        roleID,
+		MustChangePwd: mustChangePwd,
 	}
 
 	headerPart, err := encodeJSON(header)

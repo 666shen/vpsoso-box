@@ -211,7 +211,7 @@ func (h *Handler) sampleNodeUptime(now time.Time) {
 	}
 	online := make(map[int64]bool, len(nodes))
 	for _, n := range nodes {
-		online[n.ID] = n.Status == 1
+		online[n.ID] = n.Status == 1 || (h.wsServer != nil && h.wsServer.IsNodeOnline(n.ID))
 	}
 	bucket := now.Unix() / uptimeBucketSeconds
 	_ = h.repo.RecordNodeUptime(bucket, online)
@@ -451,7 +451,8 @@ func (h *Handler) buildStatusPage(cfg map[string]string, now time.Time) (*status
 	var d30N int
 	for i, n := range shown {
 		// The position, not the database id: nothing on the page needs it.
-		v := statusPageNode{ID: int64(i + 1), Name: n.Name, Online: n.Status == 1, Availability: avail[n.ID]}
+		isOnline := n.Status == 1 || (h.wsServer != nil && h.wsServer.IsNodeOnline(n.ID))
+		v := statusPageNode{ID: int64(i + 1), Name: n.Name, Online: isOnline, Availability: avail[n.ID]}
 		if v.Availability == nil {
 			v.Availability = emptyStatusAvailability(len(out.Days))
 		}

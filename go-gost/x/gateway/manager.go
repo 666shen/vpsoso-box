@@ -152,6 +152,18 @@ func installNativeNginx(ctx context.Context) error {
 	return fmt.Errorf("未识别系统包管理器，请手动安装支持 stream_ssl_preread 的 nginx")
 }
 
+func findNginxBin() (string, error) {
+	if p, err := exec.LookPath("nginx"); err == nil {
+		return p, nil
+	}
+	for _, candidate := range []string{"/usr/sbin/nginx", "/sbin/nginx", "/usr/bin/nginx"} {
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("nginx not found")
+}
+
 func findCaddyBin() (string, error) {
 	if p, err := exec.LookPath("caddy"); err == nil {
 		return p, nil
@@ -399,8 +411,9 @@ func extractDecoyZip(targetDir string, rawZip []byte) error {
 	return nil
 }
 
-// Apply atomically writes nginx.conf and Caddyfile, validates both, rolls back
-// on any error, and hot-reloads native nginx + caddy.
+// Apply validates rendered nginx.conf and Caddyfile in staged temp files
+// (non-destructive Dry-Run) BEFORE touching live files, then atomically swaps
+// and hot-reloads native nginx + caddy with full rollback on reload failure.
 func (m *Manager) Apply(req ApplyRequest) (*StatusReport, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -417,12 +430,76 @@ func (m *Manager) Apply(req ApplyRequest) (*StatusReport, error) {
 		return nil, err
 	}
 
-	if err := syncDecoyTemplates(req.DecoyDir, req.DecoyArchives); err != nil {
-		m.lastErr = err.Error()
-		return nil, fmt.Errorf("初始化伪装站目录失败: %w", err)
+	if !req.DryRun {
+		if err := syncDecoyTemplates(req.DecoyDir, req.DecoyArchives); err != nil {
+			m.lastErr = err.Error()
+			return nil, fmt.Errorf("初始化伪装站目录失败: %w", err)
+		}
 	}
 
-	// Backup existing configs for automatic rollback
+	if err := os.MkdirAll(filepath.Dir(m.nginxConfPath), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(m.caddyfilePath), 0o755); err != nil {
+		return nil, err
+	}
+
+	// Stage 1 (Non-destructive Dry-Run): write to staged temp files and run
+	// nginx -t + caddy validate BEFORE modifying live production configs.
+	stagedNginx := m.nginxConfPath + ".dryrun"
+	stagedCaddy := m.caddyfilePath + ".dryrun"
+	defer func() {
+		_ = os.Remove(stagedNginx)
+		_ = os.Remove(stagedCaddy)
+	}()
+
+	if err := os.WriteFile(stagedNginx, []byte(nginxCfg), 0o644); err != nil {
+		return nil, fmt.Errorf("写入暂存 nginx.conf 失败: %w", err)
+	}
+	if err := os.WriteFile(stagedCaddy, []byte(caddyCfg), 0o644); err != nil {
+		return nil, fmt.Errorf("写入暂存 Caddyfile 失败: %w", err)
+	}
+
+	// Validate nginx -t against staged config
+	if m.validateNginx != nil {
+		if err := m.validateNginx(stagedNginx); err != nil {
+			msg := fmt.Sprintf("nginx -t 预检失败（未改动线上配置）: %v", err)
+			m.lastErr = msg
+			return nil, fmt.Errorf("%s", msg)
+		}
+	} else if nginxBin, err := findNginxBin(); err == nil {
+		cmd := exec.Command(nginxBin, "-t", "-c", stagedNginx)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			msg := fmt.Sprintf("nginx -t 预检失败（未改动线上配置）: %s", strings.TrimSpace(string(out)))
+			m.lastErr = msg
+			return nil, fmt.Errorf("%s", msg)
+		}
+	}
+
+	// Validate caddy validate against staged config
+	if m.validateCaddy != nil {
+		if err := m.validateCaddy(stagedCaddy); err != nil {
+			msg := fmt.Sprintf("caddy validate 预检失败（未改动线上配置）: %v", err)
+			m.lastErr = msg
+			return nil, fmt.Errorf("%s", msg)
+		}
+	} else if caddyBin, err := findCaddyBin(); err == nil {
+		cmd := exec.Command(caddyBin, "validate", "--config", stagedCaddy, "--adapter", "caddyfile")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			msg := fmt.Sprintf("caddy validate 预检失败（未改动线上配置）: %s", strings.TrimSpace(string(out)))
+			m.lastErr = msg
+			return nil, fmt.Errorf("%s", msg)
+		}
+	}
+
+	if req.DryRun {
+		st := m.statusLocked(false)
+		st.NginxConfig = nginxCfg
+		st.CaddyConfig = caddyCfg
+		return st, nil
+	}
+
+	// Stage 2 (Atomic swap + automatic rollback on reload failure):
 	oldNginx, hadNginx := readFileBytes(m.nginxConfPath)
 	oldCaddy, hadCaddy := readFileBytes(m.caddyfilePath)
 
@@ -439,54 +516,12 @@ func (m *Manager) Apply(req ApplyRequest) (*StatusReport, error) {
 		}
 	}
 
-	if err := os.MkdirAll(filepath.Dir(m.nginxConfPath), 0o755); err != nil {
-		return nil, err
+	if err := os.Rename(stagedNginx, m.nginxConfPath); err != nil {
+		return nil, fmt.Errorf("原子替换 nginx.conf 失败: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(m.caddyfilePath), 0o755); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(m.nginxConfPath, []byte(nginxCfg), 0o644); err != nil {
-		return nil, fmt.Errorf("写入 nginx.conf 失败: %w", err)
-	}
-	if err := os.WriteFile(m.caddyfilePath, []byte(caddyCfg), 0o644); err != nil {
+	if err := os.Rename(stagedCaddy, m.caddyfilePath); err != nil {
 		rollback()
-		return nil, fmt.Errorf("写入 Caddyfile 失败: %w", err)
-	}
-
-	// Validate nginx -t
-	if m.validateNginx != nil {
-		if err := m.validateNginx(m.nginxConfPath); err != nil {
-			rollback()
-			msg := fmt.Sprintf("nginx -t 校验失败，已自动回滚: %v", err)
-			m.lastErr = msg
-			return nil, fmt.Errorf("%s", msg)
-		}
-	} else if nginxBin, err := exec.LookPath("nginx"); err == nil {
-		cmd := exec.Command(nginxBin, "-t", "-c", m.nginxConfPath)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			rollback()
-			msg := fmt.Sprintf("nginx -t 校验失败，已自动回滚: %s", strings.TrimSpace(string(out)))
-			m.lastErr = msg
-			return nil, fmt.Errorf("%s", msg)
-		}
-	}
-
-	// Validate caddy validate
-	if m.validateCaddy != nil {
-		if err := m.validateCaddy(m.caddyfilePath); err != nil {
-			rollback()
-			msg := fmt.Sprintf("caddy validate 校验失败，已自动回滚: %v", err)
-			m.lastErr = msg
-			return nil, fmt.Errorf("%s", msg)
-		}
-	} else if caddyBin, err := findCaddyBin(); err == nil {
-		cmd := exec.Command(caddyBin, "validate", "--config", m.caddyfilePath, "--adapter", "caddyfile")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			rollback()
-			msg := fmt.Sprintf("caddy validate 校验失败，已自动回滚: %s", strings.TrimSpace(string(out)))
-			m.lastErr = msg
-			return nil, fmt.Errorf("%s", msg)
-		}
+		return nil, fmt.Errorf("原子替换 Caddyfile 失败: %w", err)
 	}
 
 	// Reload or start services and propagate errors (rolling back on failure)
@@ -614,7 +649,7 @@ func (m *Manager) statusLocked(includeLogs bool) *StatusReport {
 	if m.lastReq != nil {
 		r.RouteCount = len(m.lastReq.Routes)
 	}
-	if nginxBin, err := exec.LookPath("nginx"); err == nil {
+	if nginxBin, err := findNginxBin(); err == nil {
 		r.NginxInstalled = true
 		if out, err := exec.Command(nginxBin, "-v").CombinedOutput(); err == nil {
 			r.NginxVersion = strings.TrimSpace(string(out))
@@ -664,7 +699,7 @@ func (m *Manager) statusLocked(includeLogs bool) *StatusReport {
 }
 
 func nginxHasStreamPreread() bool {
-	nginxBin, err := exec.LookPath("nginx")
+	nginxBin, err := findNginxBin()
 	if err != nil {
 		return false
 	}

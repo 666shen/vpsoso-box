@@ -616,7 +616,20 @@ func (h *Handler) openSubscription(w http.ResponseWriter, r *http.Request) {
 
 	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
 	if format == "" {
+		format = strings.ToLower(strings.TrimSpace(r.URL.Query().Get("target")))
+	}
+	switch format {
+	case "sing-box", "sb":
+		format = kernel.FormatSingbox
+	case "mihomo", "clashmeta", "clash.meta":
+		format = kernel.FormatClash
+	case "v2ray", "v2rayn", "uri":
+		format = kernel.FormatBase64
+	}
+	autoFormat := false
+	if format == "" {
 		format = kernel.FormatForUserAgent(r.UserAgent())
+		autoFormat = true
 	}
 	rows, err := h.repo.ListNodeInbounds()
 	if err != nil {
@@ -680,6 +693,9 @@ func (h *Handler) openSubscription(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "no-store")
+	if autoFormat {
+		w.Header().Set("Vary", "User-Agent")
+	}
 	w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", up, down, total, expire))
 	w.Header().Set("Profile-Update-Interval", "12")
 	// Clients use the file name as the profile name.

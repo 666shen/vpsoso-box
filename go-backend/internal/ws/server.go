@@ -64,7 +64,7 @@ type pendingRequest struct {
 
 const (
 	wsPingPeriod = 15 * time.Second
-	wsPongWait   = 45 * time.Second
+	wsPongWait   = 60 * time.Second
 	wsWriteWait  = 5 * time.Second
 )
 
@@ -84,11 +84,12 @@ type Server struct {
 	onNodeOffline    func(nodeID int64)
 	getUserAuthState func(userID int64) (*auth.UserAuthState, error)
 
-	mu      sync.RWMutex
-	admins  map[*adminSession]struct{}
-	nodes   map[int64]*nodeSession
-	byConn  map[*websocket.Conn]*nodeSession
-	pending map[string]pendingRequest
+	mu       sync.RWMutex
+	statusMu sync.Mutex
+	admins   map[*adminSession]struct{}
+	nodes    map[int64]*nodeSession
+	byConn   map[*websocket.Conn]*nodeSession
+	pending  map[string]pendingRequest
 	// lastMetric holds each online node's latest broadcast metric message, so
 	// a page that connects between agent reports shows metrics right away
 	// instead of waiting for the next report.
@@ -321,8 +322,12 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	s.byConn[conn] = ns
 	s.mu.Unlock()
 
-	_ = s.repo.UpdateNodeOnline(nodeID, 1, version, httpVal, tlsVal, socksVal)
-	s.broadcastStatus(nodeID, 1)
+	s.statusMu.Lock()
+	if s.IsNodeOnline(nodeID) {
+		_ = s.repo.UpdateNodeOnline(nodeID, 1, version, httpVal, tlsVal, socksVal)
+		s.broadcastStatus(nodeID, 1)
+	}
+	s.statusMu.Unlock()
 
 	s.mu.RLock()
 	onlineHook := s.onNodeOnline
@@ -346,14 +351,21 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 		}
 		s.mu.Unlock()
 		if needOfflineBroadcast {
-			s.failPendingForNode(nodeID, "服务器连接已断开")
-			_ = s.repo.UpdateNodeStatus(nodeID, 0)
-			s.broadcastStatus(nodeID, 0)
-			s.mu.RLock()
-			offlineHook := s.onNodeOffline
-			s.mu.RUnlock()
-			if offlineHook != nil {
-				go offlineHook(nodeID)
+			s.statusMu.Lock()
+			stillOffline := !s.IsNodeOnline(nodeID)
+			if stillOffline {
+				s.failPendingForNode(nodeID, "服务器连接已断开")
+				_ = s.repo.UpdateNodeStatus(nodeID, 0)
+				s.broadcastStatus(nodeID, 0)
+			}
+			s.statusMu.Unlock()
+			if stillOffline {
+				s.mu.RLock()
+				offlineHook := s.onNodeOffline
+				s.mu.RUnlock()
+				if offlineHook != nil {
+					go offlineHook(nodeID)
+				}
 			}
 		}
 		_ = conn.Close()
@@ -362,8 +374,10 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	for {
 		_, payload, err := conn.ReadMessage()
 		if err != nil {
+			log.Printf("node %d ws disconnected: %v", nodeID, err)
 			return
 		}
+		_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 
 		msg := decryptIfNeeded(payload, ns.crypto, secret)
 		s.tryResolvePending(nodeID, msg)

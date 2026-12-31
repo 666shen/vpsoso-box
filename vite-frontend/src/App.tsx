@@ -14,7 +14,7 @@ import H5SimpleLayout from "@/layouts/h5-simple";
 import { isLoggedIn } from "@/utils/auth";
 import { siteConfig, updateSiteConfig } from "@/config/site";
 import { useH5Mode } from "@/hooks/useH5Mode";
-import { SESSION_UPDATED_EVENT } from "@/utils/session";
+import { requiresPasswordChange, SESSION_UPDATED_EVENT } from "@/utils/session";
 import { useThemeContext } from "@/themes/context";
 import { PageLoadingState } from "@/components/page-state";
 import { ErrorBoundary } from "@/components/error-boundary";
@@ -102,6 +102,12 @@ const ProtectedRoute = ({
     return <Navigate replace to="/" />;
   }
 
+  // Enforce first-login password change: block direct navigation to any panel
+  // route until default credentials have been replaced.
+  if (requiresPasswordChange() && pathname !== "/change-password") {
+    return <Navigate replace to="/change-password" />;
+  }
+
   // 如果跳过布局，直接返回子组件
   // Inside the layout, so the menus still work after a page fails; keyed
   // by path, so moving to another page clears the error.
@@ -129,15 +135,17 @@ const LoginRoute = () => {
   const authenticated = isLoggedIn();
   const navigate = useNavigate();
 
+  const target = requiresPasswordChange() ? "/change-password" : "/dashboard";
+
   useEffect(() => {
     if (authenticated) {
       // 使用 React Router 导航，避免无限跳转
-      navigate("/dashboard", { replace: true });
+      navigate(target, { replace: true });
     }
-  }, [authenticated, navigate]);
+  }, [authenticated, navigate, target]);
 
   if (authenticated) {
-    return <Navigate replace to="/dashboard" />;
+    return <Navigate replace to={target} />;
   }
 
   return <IndexPage />;

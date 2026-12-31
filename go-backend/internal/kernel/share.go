@@ -633,11 +633,16 @@ func FormatForUserAgent(ua string) string {
 		return FormatLoon
 	case strings.Contains(ua, "quantumult"):
 		return FormatQX
-	case strings.Contains(ua, "sing-box") || strings.Contains(ua, "singbox") || strings.Contains(ua, "sfa") || strings.Contains(ua, "sfi") || strings.Contains(ua, "sfm"):
+	case strings.Contains(ua, "sing-box") || strings.Contains(ua, "singbox") ||
+		strings.Contains(ua, "sfa") || strings.Contains(ua, "sfi") || strings.Contains(ua, "sfm") ||
+		strings.Contains(ua, "hiddify") || strings.Contains(ua, "nekobox") ||
+		strings.Contains(ua, "nekoray") || strings.Contains(ua, "karing"):
 		return FormatSingbox
 	case strings.Contains(ua, "stash"):
 		return FormatStash
-	case strings.Contains(ua, "clash") || strings.Contains(ua, "mihomo") || strings.Contains(ua, "meta"):
+	case strings.Contains(ua, "clash") || strings.Contains(ua, "mihomo") ||
+		strings.Contains(ua, "meta") || strings.Contains(ua, "sparkle") ||
+		strings.Contains(ua, "nikki") || strings.Contains(ua, "egern"):
 		return FormatClash
 	case strings.Contains(ua, "surge"):
 		return FormatSurge

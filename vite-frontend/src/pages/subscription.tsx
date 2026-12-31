@@ -1526,33 +1526,44 @@ export default function SubscriptionPage() {
                     <SubTrafficStats id={detail.id} />
                   ) : (
                     <>
-                      <div className="flex gap-2">
-                        <Button
-                          className="flex-1"
-                          color="primary"
-                          size="sm"
-                          startContent={<Copy className="h-3.5 w-3.5" />}
-                          onPress={() =>
-                            copyText(url(detail), "订阅链接已复制")
-                          }
-                        >
-                          复制订阅链接（自动识别客户端）
-                        </Button>
-                        <Button
-                          isIconOnly
-                          aria-expanded={qrFor === detail.id}
-                          aria-label="订阅二维码"
-                          size="sm"
-                          title="订阅二维码"
-                          variant={qrFor === detail.id ? "flat" : "bordered"}
-                          onPress={() =>
-                            setQrFor((id) =>
-                              id === detail.id ? null : detail.id,
-                            )
-                          }
-                        >
-                          <QrCode className="h-4 w-4" />
-                        </Button>
+                      <div className="space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-primary">
+                            通用智能订阅链接（推荐 · 单链接自动识别）
+                          </span>
+                          <span className="text-[11px] text-default-500">
+                            支持 Clash / sing-box / 小火箭 / v2rayN / Hiddify /
+                            Karing / Surge / Loon
+                          </span>
+                        </div>
+                        <div className="flex gap-2">
+                          <Button
+                            className="flex-1"
+                            color="primary"
+                            size="sm"
+                            startContent={<Copy className="h-3.5 w-3.5" />}
+                            onPress={() =>
+                              copyText(url(detail), "通用智能订阅链接已复制")
+                            }
+                          >
+                            复制通用订阅链接（自动适配客户端）
+                          </Button>
+                          <Button
+                            isIconOnly
+                            aria-expanded={qrFor === detail.id}
+                            aria-label="订阅二维码"
+                            size="sm"
+                            title="订阅二维码"
+                            variant={qrFor === detail.id ? "flat" : "bordered"}
+                            onPress={() =>
+                              setQrFor((id) =>
+                                id === detail.id ? null : detail.id,
+                              )
+                            }
+                          >
+                            <QrCode className="h-4 w-4" />
+                          </Button>
+                        </div>
                       </div>
                       {qrFor === detail.id && (
                         <div className="flex flex-col items-center gap-2 py-2">

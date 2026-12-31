@@ -526,13 +526,13 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	token, err := auth.GenerateTokenAt(user.ID, user.User, user.RoleID, h.jwtSecret, issueAt)
+	requirePasswordChange := req.Username == "vpsoso" || req.Password == "vpsoso" || req.Username == "admin_user" || req.Password == "admin_user"
+	token, err := auth.GenerateTokenWithOptions(user.ID, user.User, user.RoleID, h.jwtSecret, issueAt, requirePasswordChange)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
 
-	requirePasswordChange := req.Username == "vpsoso" || req.Password == "vpsoso" || req.Username == "admin_user" || req.Password == "admin_user"
 	response.WriteJSON(w, response.OK(map[string]interface{}{
 		"token":                 token,
 		"name":                  user.User,
@@ -628,6 +628,9 @@ func (h *Handler) nodeList(w http.ResponseWriter, r *http.Request) {
 	hidden := parseStatusHiddenNodes(hiddenCfg[statusPageHiddenNodesKey])
 	for _, item := range items {
 		id := asInt64(item["id"], 0)
+		if asInt64(item["isRemote"], 0) != 1 && h.wsServer != nil && h.wsServer.IsNodeOnline(id) {
+			item["status"] = 1
+		}
 		item["statusVisible"] = !hidden[id]
 		item["notifyEvents"] = parseNodeNotifyEvents(asString(item["notifyEvents"]))
 		if c := parseNodeTargetChoice(asString(item["latencyTargets"])); c != nil {
@@ -1112,6 +1115,19 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.NewPassword != req.ConfirmPassword {
 		response.WriteJSON(w, response.ErrDefault("新密码和确认密码不匹配"))
+		return
+	}
+	trimmedUser := strings.TrimSpace(req.NewUsername)
+	if strings.EqualFold(trimmedUser, "vpsoso") || strings.EqualFold(trimmedUser, "admin_user") {
+		response.WriteJSON(w, response.ErrDefault("出于安全考虑，不能继续使用默认用户名，请更换为自定义用户名"))
+		return
+	}
+	if len(req.NewPassword) < 6 {
+		response.WriteJSON(w, response.ErrDefault("新密码长度不能少于 6 位"))
+		return
+	}
+	if req.NewPassword == "vpsoso" || req.NewPassword == "admin_user" {
+		response.WriteJSON(w, response.ErrDefault("出于安全考虑，不能继续使用默认密码，请设置更强的新密码"))
 		return
 	}
 

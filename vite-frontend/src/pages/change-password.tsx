@@ -27,13 +27,19 @@ export default function ChangePasswordPage() {
 
   const validateForm = (): boolean => {
     const newErrors: Partial<PasswordForm> = {};
+    const trimmedUser = form.newUsername.trim();
 
-    if (!form.newUsername.trim()) {
+    if (!trimmedUser) {
       newErrors.newUsername = "请输入新用户名";
-    } else if (form.newUsername.length < 3) {
+    } else if (trimmedUser.length < 3) {
       newErrors.newUsername = "用户名长度至少3位";
-    } else if (form.newUsername.length > 20) {
+    } else if (trimmedUser.length > 20) {
       newErrors.newUsername = "用户名长度不能超过20位";
+    } else if (
+      trimmedUser.toLowerCase() === "vpsoso" ||
+      trimmedUser.toLowerCase() === "admin_user"
+    ) {
+      newErrors.newUsername = "出于安全考虑，请勿继续使用默认用户名";
     }
 
     if (!form.currentPassword.trim()) {
@@ -46,6 +52,11 @@ export default function ChangePasswordPage() {
       newErrors.newPassword = "新密码长度不能少于6位";
     } else if (form.newPassword.length > 20) {
       newErrors.newPassword = "新密码长度不能超过20位";
+    } else if (
+      form.newPassword === "vpsoso" ||
+      form.newPassword === "admin_user"
+    ) {
+      newErrors.newPassword = "请设置更强的自定义密码，勿使用默认密码";
     }
 
     if (!form.confirmPassword.trim()) {
@@ -203,8 +214,18 @@ export default function ChangePasswordPage() {
                 </Button>
 
                 <div className="bg-warning-50 border border-warning-200 text-warning-700 px-3 py-2 rounded-lg text-sm text-center">
-                  ⚠️ 注意：修改账号密码后需要重新登录
+                  ⚠️ 首次登录须更换默认账号和密码，修改完成后请重新登录
                 </div>
+
+                <Button
+                  className="text-default-500"
+                  disabled={loading}
+                  size="sm"
+                  variant="light"
+                  onPress={logout}
+                >
+                  退出登录并返回登录页
+                </Button>
               </div>
             </CardBody>
           </Card>

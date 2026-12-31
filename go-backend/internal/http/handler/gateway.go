@@ -47,6 +47,7 @@ type gatewayApplyPayload struct {
 	BlackholePort int                   `json:"blackholePort"`
 	Routes        []gatewayRoutePayload `json:"routes"`
 	DecoyArchives map[string]string     `json:"decoyArchives,omitempty"`
+	DryRun        bool                  `json:"dryRun,omitempty"`
 }
 
 type gatewayRouteView struct {
@@ -109,6 +110,10 @@ func (h *Handler) ensureGatewaySettings(nodeID int64) (model.NodeGateway, error)
 }
 
 func (h *Handler) applyNodeGateway(nodeID int64) (interface{}, error) {
+	return h.applyNodeGatewayWithOptions(nodeID, false)
+}
+
+func (h *Handler) applyNodeGatewayWithOptions(nodeID int64, dryRun bool) (interface{}, error) {
 	unlock := lockGatewayApply(nodeID)
 	defer unlock()
 
@@ -136,7 +141,7 @@ func (h *Handler) applyNodeGateway(nodeID int64) (interface{}, error) {
 			DecoyTemplate: r.DecoyTemplate,
 			Remark:        r.Remark,
 		})
-		if r.Mode == model.GatewayModeRealitySelf && r.ProxyPort == 0 && decoyIDPattern.MatchString(r.DecoyTemplate) {
+		if !dryRun && r.Mode == model.GatewayModeRealitySelf && r.ProxyPort == 0 && decoyIDPattern.MatchString(r.DecoyTemplate) {
 			if _, loaded := decoyArchives[r.DecoyTemplate]; !loaded {
 				if b64, ok := h.customDecoyArchiveBase64(r.DecoyTemplate); ok {
 					decoyArchives[r.DecoyTemplate] = b64
@@ -152,9 +157,16 @@ func (h *Handler) applyNodeGateway(nodeID int64) (interface{}, error) {
 		BlackholePort: settings.BlackholePort,
 		Routes:        routes,
 		DecoyArchives: decoyArchives,
+		DryRun:        dryRun,
 	}
 
 	res, err := h.wsServer.SendCommand(nodeID, "GatewayApply", payload, gatewayCommandTimeout)
+	if dryRun {
+		if err != nil {
+			return nil, err
+		}
+		return res.Data, nil
+	}
 	now := time.Now().UnixMilli()
 	if err != nil {
 		_ = h.repo.UpdateNodeGatewayFields(nodeID, map[string]interface{}{
@@ -819,14 +831,19 @@ func (h *Handler) gatewayApply(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		NodeID int64 `json:"nodeId"`
+		DryRun bool  `json:"dryRun"`
 	}
 	if err := decodeJSON(r.Body, &req); err != nil || req.NodeID <= 0 {
 		response.WriteJSON(w, response.ErrDefault("请选择有效的服务器"))
 		return
 	}
-	data, err := h.applyNodeGateway(req.NodeID)
+	data, err := h.applyNodeGatewayWithOptions(req.NodeID, req.DryRun)
 	if err != nil {
-		response.WriteJSON(w, response.ErrDefault("同步 443 网关失败: "+err.Error()))
+		prefix := "同步 443 网关失败: "
+		if req.DryRun {
+			prefix = "443 网关预检未通过: "
+		}
+		response.WriteJSON(w, response.ErrDefault(prefix+err.Error()))
 		return
 	}
 	response.WriteJSON(w, response.OK(data))

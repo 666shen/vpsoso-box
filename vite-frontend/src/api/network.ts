@@ -73,113 +73,153 @@ function isTokenExpired(response: ApiResponse<unknown>) {
   );
 }
 
+// Transient 502/503/504 or dropped TCP connections from upstream reverse
+// proxies (e.g. Caddy <-> Nginx keepalive race or brief panel restart) can
+// safely be retried once for idempotent read endpoints.
+const READ_RETRY_DELAY_MS = 350;
+
+function isTransientNetworkError(error: unknown): boolean {
+  if (!axios.isAxiosError(error)) return false;
+  if (error.code === "ERR_CANCELED") return false;
+  if (!error.response) return true;
+
+  return (
+    error.response.status === 502 ||
+    error.response.status === 503 ||
+    error.response.status === 504
+  );
+}
+
+function isSafeReadPostPath(path: string): boolean {
+  const clean = path.split("?")[0].replace(/\/+$/, "");
+
+  return (
+    clean.endsWith("/list") ||
+    clean.endsWith("/capabilities") ||
+    clean.endsWith("/month") ||
+    clean.endsWith("/releases") ||
+    clean.endsWith("/preview") ||
+    clean === "/gateway/status" ||
+    clean.endsWith("/gateway/status")
+  );
+}
+
+const delay = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 const Network = {
-  get: function <T = unknown>(
+  get: async function <T = unknown>(
     path: string = "",
     data: unknown = {},
     options: RequestOptions = {},
   ): Promise<ApiResponse<T>> {
-    return new Promise(function (resolve) {
-      // 如果baseURL是默认值且是WebView环境，说明没有设置面板地址
-      if (baseURL === "") {
-        resolve({ code: -1, msg: " - 请先设置面板地址", data: null as T });
+    // 如果baseURL是默认值且是WebView环境，说明没有设置面板地址
+    if (baseURL === "") {
+      return { code: -1, msg: " - 请先设置面板地址", data: null as T };
+    }
 
-        return;
+    const execute = () =>
+      axios.get(path, {
+        params: data,
+        timeout: options.timeout ?? 30000,
+        headers: {
+          Authorization: getToken(),
+        },
+      });
+
+    try {
+      let response: AxiosResponse<ApiResponse<T>>;
+
+      try {
+        response = await execute();
+      } catch (firstErr) {
+        if (!isTransientNetworkError(firstErr)) throw firstErr;
+        await delay(READ_RETRY_DELAY_MS);
+        response = await execute();
       }
 
-      axios
-        .get(path, {
-          params: data,
-          timeout: options.timeout ?? 30000,
-          headers: {
-            Authorization: getToken(),
-          },
-        })
-        .then(function (response: AxiosResponse<ApiResponse<T>>) {
-          // 检查是否token失效
-          if (isTokenExpired(response.data)) {
-            handleTokenExpired();
-          }
+      if (isTokenExpired(response.data)) {
+        handleTokenExpired();
+      }
 
-          resolve(response.data);
-        })
-        .catch(function (error: unknown) {
-          const errorMessage = extractApiErrorMessage(error);
+      return response.data;
+    } catch (error: unknown) {
+      const errorMessage = extractApiErrorMessage(error);
 
-          // 检查是否是401错误（token失效）
-          if (isUnauthorizedError(error)) {
-            handleTokenExpired();
+      if (isUnauthorizedError(error)) {
+        handleTokenExpired();
 
-            resolve({
-              code: 401,
-              msg: "未登录或token已过期",
-              data: null as T,
-            });
+        return {
+          code: 401,
+          msg: "未登录或token已过期",
+          data: null as T,
+        };
+      }
 
-            return;
-          }
-
-          resolve({
-            code: -1,
-            msg: errorMessage,
-            data: null as T,
-          });
-        });
-    });
+      return {
+        code: -1,
+        msg: errorMessage,
+        data: null as T,
+      };
+    }
   },
 
-  post: function <T = unknown>(
+  post: async function <T = unknown>(
     path: string = "",
     data: unknown = {},
     options: RequestOptions = {},
   ): Promise<ApiResponse<T>> {
-    return new Promise(function (resolve) {
-      // 如果baseURL是默认值且是WebView环境，说明没有设置面板地址
-      if (baseURL === "") {
-        resolve({ code: -1, msg: " - 请先设置面板地址", data: null as T });
+    // 如果baseURL是默认值且是WebView环境，说明没有设置面板地址
+    if (baseURL === "") {
+      return { code: -1, msg: " - 请先设置面板地址", data: null as T };
+    }
 
-        return;
+    const execute = () =>
+      axios.post(path, data, {
+        timeout: options.timeout ?? 30000,
+        headers: {
+          Authorization: getToken(),
+          "Content-Type": "application/json",
+        },
+      });
+
+    try {
+      let response: AxiosResponse<ApiResponse<T>>;
+
+      try {
+        response = await execute();
+      } catch (firstErr) {
+        if (!isSafeReadPostPath(path) || !isTransientNetworkError(firstErr)) {
+          throw firstErr;
+        }
+        await delay(READ_RETRY_DELAY_MS);
+        response = await execute();
       }
 
-      axios
-        .post(path, data, {
-          timeout: options.timeout ?? 30000,
-          headers: {
-            Authorization: getToken(),
-            "Content-Type": "application/json",
-          },
-        })
-        .then(function (response: AxiosResponse<ApiResponse<T>>) {
-          // 检查是否token失效
-          if (isTokenExpired(response.data)) {
-            handleTokenExpired();
-          }
+      if (isTokenExpired(response.data)) {
+        handleTokenExpired();
+      }
 
-          resolve(response.data);
-        })
-        .catch(function (error: unknown) {
-          const errorMessage = extractApiErrorMessage(error);
+      return response.data;
+    } catch (error: unknown) {
+      const errorMessage = extractApiErrorMessage(error);
 
-          // 检查是否是401错误（token失效）
-          if (isUnauthorizedError(error)) {
-            handleTokenExpired();
+      if (isUnauthorizedError(error)) {
+        handleTokenExpired();
 
-            resolve({
-              code: 401,
-              msg: "未登录或token已过期",
-              data: null as T,
-            });
+        return {
+          code: 401,
+          msg: "未登录或token已过期",
+          data: null as T,
+        };
+      }
 
-            return;
-          }
-
-          resolve({
-            code: -1,
-            msg: errorMessage,
-            data: null as T,
-          });
-        });
-    });
+      return {
+        code: -1,
+        msg: errorMessage,
+        data: null as T,
+      };
+    }
   },
 };
 

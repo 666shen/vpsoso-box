@@ -221,6 +221,7 @@ export default function GatewayPage() {
   const [loading, setLoading] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [dryRunning, setDryRunning] = useState(false);
   const [statusData, setStatusData] = useState<GatewayStatusResponse | null>(
     null,
   );
@@ -414,16 +415,34 @@ export default function GatewayPage() {
     if (!nodeId) return;
     setApplying(true);
     try {
-      const res = await applyGateway(nodeId);
+      const res = await applyGateway(nodeId, false);
 
       if (res.code === 0) {
-        toast.success("443 网关配置已原子校验并热重载成功！");
+        toast.success("443 网关配置已通过预检并原子热重载成功！");
         await loadGateway(nodeId);
       } else {
         toast.error(res.msg || "下发失败");
       }
     } finally {
       setApplying(false);
+    }
+  };
+
+  const handleDryRun = async () => {
+    if (!nodeId) return;
+    setDryRunning(true);
+    try {
+      const res = await applyGateway(nodeId, true);
+
+      if (res.code === 0) {
+        toast.success(
+          "Dry-Run 预检通过：nginx -t 与 caddy validate 全部正常，未改动线上配置",
+        );
+      } else {
+        toast.error(res.msg || "配置预检未通过");
+      }
+    } finally {
+      setDryRunning(false);
     }
   };
 
@@ -1079,6 +1098,17 @@ export default function GatewayPage() {
                     {st?.nginxInstalled && st?.caddyInstalled
                       ? "修复网关"
                       : "一键安装网关"}
+                  </Button>
+                  <Button
+                    isDisabled={!nodeId || currentNode.status !== 1}
+                    isLoading={dryRunning}
+                    size="sm"
+                    startContent={<ShieldCheck className="h-3.5 w-3.5" />}
+                    title="在暂存文件上执行 nginx -t 与 caddy validate，不改动线上配置"
+                    variant="bordered"
+                    onPress={handleDryRun}
+                  >
+                    预检配置
                   </Button>
                   <Button
                     isDisabled={!nodeId || currentNode.status !== 1}

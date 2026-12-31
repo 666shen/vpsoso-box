@@ -28,6 +28,7 @@ type ApplyRequest struct {
 	DecoyDir      string            `json:"decoyDir,omitempty"`      // Static decoy root (default /var/www/vpsoso-decoy)
 	Routes        []Route           `json:"routes"`
 	DecoyArchives map[string]string `json:"decoyArchives,omitempty"` // templateID -> base64-encoded zip of static site
+	DryRun        bool              `json:"dryRun,omitempty"`        // Validate rendered configs in staged temp files without touching live files or reloading
 }
 
 // ControlRequest controls native nginx / caddy services on the node.

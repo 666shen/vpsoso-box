@@ -45,7 +45,8 @@ const (
 	gistConfigLastError  = "gist_last_error"
 	gistConfigLastHash   = "gist_last_hash"
 
-	gistFileName       = "flyx-backup.json"
+	gistFileName       = "vpsoso-box-backup.json"
+	legacyGistFileName = "flyx-backup.json"
 	gistMaxBackupBytes = 20 << 20
 	notifyEventBackup  = "backup_failed"
 )
@@ -340,7 +341,7 @@ func (h *Handler) gistUploadLocked(ctx context.Context, cfg map[string]string, t
 		}
 	}
 	if id == "" {
-		body := map[string]interface{}{"description": "FLYX 面板备份", "public": false, "files": files}
+		body := map[string]interface{}{"description": "Vpsoso Box 面板备份", "public": false, "files": files}
 		if err := gistRequest(ctx, http.MethodPost, gistAPIBase()+"/gists", token, body, &doc); err != nil {
 			if errors.Is(err, errGistNotFound) {
 				return gistUploadResult{}, errText("GitHub 找不到接口，请检查令牌权限")
@@ -573,7 +574,10 @@ func (h *Handler) gistBackupRestore(w http.ResponseWriter, r *http.Request) {
 	}
 	file, ok := doc.Files[gistFileName]
 	if !ok {
-		response.WriteJSON(w, response.ErrDefault("这个版本里没有 FLYX 备份文件"))
+		file, ok = doc.Files[legacyGistFileName]
+	}
+	if !ok {
+		response.WriteJSON(w, response.ErrDefault("这个版本里没有 Vpsoso Box 备份文件"))
 		return
 	}
 	content, err := gistContent(r.Context(), token, file)

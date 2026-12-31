@@ -114,12 +114,20 @@ func TestSubscriptionEmpty(t *testing.T) {
 func TestFormatForUserAgent(t *testing.T) {
 	cases := map[string]string{
 		"clash-verge/v2.0":            FormatClash,
+		"FlClash/v0.8.7":              FormatClash,
 		"mihomo/1.19":                 FormatClash,
+		"Nikki/1.20":                  FormatClash,
+		"Sparkle/1.5":                 FormatClash,
+		"Egern/2.1":                   FormatClash,
 		"Stash/2.4":                   FormatStash,
 		"sing-box 1.12.0":             FormatSingbox,
 		"SFA/1.11":                    FormatSingbox,
+		"HiddifyNext/2.5.7":           FormatSingbox,
+		"NekoBox/Android/1.3.4":       FormatSingbox,
+		"Karing/1.0.30":               FormatSingbox,
 		"Surge iOS/2920":              FormatSurge,
 		"v2rayN/7.0":                  FormatBase64,
+		"v2rayNG/1.9.10":              FormatBase64,
 		"Shadowrocket/2070 CFNetwork": FormatShadowrocket,
 	}
 	for ua, want := range cases {

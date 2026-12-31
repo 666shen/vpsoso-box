@@ -275,3 +275,33 @@ func TestShouldSkipBypassesLoginMethods(t *testing.T) {
 		t.Fatal("the login page reads the login methods before anyone logs in")
 	}
 }
+
+func TestJWTEnforcesMustChangePassword(t *testing.T) {
+	secret := "unit-test-secret"
+	token, err := auth.GenerateTokenWithOptions(1, "vpsoso", 0, secret, time.Now(), true)
+	if err != nil {
+		t.Fatalf("generate token: %v", err)
+	}
+	wrapped := JWT(AuthOptions{
+		JWTSecret: secret,
+		GetUserAuthState: func(userID int64) (*auth.UserAuthState, error) {
+			return &auth.UserAuthState{ID: userID, RoleID: 0, Status: 1}, nil
+		},
+	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response.WriteJSON(w, response.OK("pass"))
+	}))
+
+	// Management APIs must be blocked with 403 until password is changed.
+	blockedReq := httptest.NewRequest(http.MethodPost, "/api/v1/node/list", nil)
+	blockedReq.Header.Set("Authorization", token)
+	blockedRes := httptest.NewRecorder()
+	wrapped.ServeHTTP(blockedRes, blockedReq)
+	assertCode(t, blockedRes, 403)
+
+	// updatePassword must remain accessible so the user can change credentials.
+	allowedReq := httptest.NewRequest(http.MethodPost, "/api/v1/user/updatePassword", nil)
+	allowedReq.Header.Set("Authorization", token)
+	allowedRes := httptest.NewRecorder()
+	wrapped.ServeHTTP(allowedRes, allowedReq)
+	assertCode(t, allowedRes, 0)
+}

@@ -1096,7 +1096,7 @@ export default function InboundPage() {
                 onPress: () => setSelectMode(true),
               },
             ]}
-            placeholder="搜索入站名称、服务器、协议、端口、标签"
+            placeholder="搜索名称、服务器、协议、端口"
             primary={{
               key: "create",
               label: "新建入站",

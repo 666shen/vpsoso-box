@@ -1621,8 +1621,8 @@ export const controlGateway = (
   action: "start" | "stop" | "restart" | "reload",
 ) => Network.post<unknown>("/gateway/control", { nodeId, service, action });
 
-export const applyGateway = (nodeId: number) =>
-  Network.post<unknown>("/gateway/apply", { nodeId });
+export const applyGateway = (nodeId: number, dryRun = false) =>
+  Network.post<unknown>("/gateway/apply", { nodeId, dryRun });
 
 export const scanRealityNeighbors = (payload: {
   nodeId: number;

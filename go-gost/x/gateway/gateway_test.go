@@ -154,6 +154,57 @@ func TestManagerApplyRollsBackOnValidationFailure(t *testing.T) {
 	if string(gotNg) != origNginx || string(gotCad) != origCaddy {
 		t.Fatalf("rollback failed: nginx=%q caddy=%q", string(gotNg), string(gotCad))
 	}
+	if _, err := os.Stat(ngPath + ".dryrun"); !os.IsNotExist(err) {
+		t.Fatalf("expected staged dryrun nginx file to be cleaned up")
+	}
+}
+
+func TestManagerApplyDryRunDoesNotTouchLiveConfigs(t *testing.T) {
+	tmp := t.TempDir()
+	ngPath := filepath.Join(tmp, "nginx.conf")
+	cadPath := filepath.Join(tmp, "Caddyfile")
+	decoyDir := filepath.Join(tmp, "decoy")
+	origNginx := "# live nginx\n"
+	origCaddy := "# live caddy\n"
+	_ = os.WriteFile(ngPath, []byte(origNginx), 0o644)
+	_ = os.WriteFile(cadPath, []byte(origCaddy), 0o644)
+
+	reloaded := false
+	validatedStaged := false
+	m := NewManager(filepath.Join(tmp, "state"), ngPath, cadPath)
+	m.validateNginx = func(p string) error {
+		if strings.HasSuffix(p, ".dryrun") {
+			validatedStaged = true
+		}
+		return nil
+	}
+	m.validateCaddy = func(string) error { return nil }
+	m.reloadServices = func() { reloaded = true }
+
+	st, err := m.Apply(ApplyRequest{
+		DecoyDir: decoyDir,
+		DryRun:   true,
+		Routes: []Route{
+			{Domain: "dry.example.com", Mode: ModeRealitySelf, BackendPort: 18443},
+		},
+	})
+	if err != nil {
+		t.Fatalf("DryRun Apply failed: %v", err)
+	}
+	if !validatedStaged {
+		t.Fatalf("expected validation to run against staged .dryrun file")
+	}
+	if reloaded {
+		t.Fatalf("DryRun must not reload services")
+	}
+	gotNg, _ := os.ReadFile(ngPath)
+	gotCad, _ := os.ReadFile(cadPath)
+	if string(gotNg) != origNginx || string(gotCad) != origCaddy {
+		t.Fatalf("DryRun modified live files: nginx=%q caddy=%q", string(gotNg), string(gotCad))
+	}
+	if !strings.Contains(st.NginxConfig, "dry.example.com") || !strings.Contains(st.CaddyConfig, "dry.example.com") {
+		t.Fatalf("expected DryRun response to include rendered preview configs")
+	}
 }
 
 func TestListCaddyCertsDiscovery(t *testing.T) {

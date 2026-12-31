@@ -341,7 +341,7 @@ export default function NodePage({
 
   const { clearOfflineTimer, scheduleNodeOffline, clearAllOfflineTimers } =
     useNodeOfflineTimers({
-      delayMs: 3000,
+      delayMs: 8000,
       onNodeOffline: handleNodeOffline,
     });
 

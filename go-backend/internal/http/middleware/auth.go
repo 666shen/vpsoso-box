@@ -73,10 +73,17 @@ func JWT(opts AuthOptions) func(http.Handler) http.Handler {
 				}
 			}
 
-			// FLYX is single-user: only the admin may use the panel, whatever
+			// Vpsoso Box is single-user: only the admin may use the panel, whatever
 			// other accounts an older version left in the database.
 			if claims.RoleID != 0 {
 				response.WriteJSON(w, response.Err(401, "只有管理员可以登录"))
+				return
+			}
+
+			// Enforce first-login password change on the backend too so default
+			// credentials cannot bypass the prompt via direct API calls.
+			if claims.MustChangePwd && !allowsDuringPasswordChange(r.URL.Path) {
+				response.WriteJSON(w, response.Err(403, "检测到默认账号密码，请先完成修改后再继续操作"))
 				return
 			}
 
@@ -88,6 +95,12 @@ func JWT(opts AuthOptions) func(http.Handler) http.Handler {
 
 func allowsOptionalAuth(path string) bool {
 	return path == "/api/v1/config/get"
+}
+
+func allowsDuringPasswordChange(path string) bool {
+	return path == "/api/v1/user/updatePassword" ||
+		path == "/api/v1/config/get" ||
+		path == "/api/v1/config/list"
 }
 
 func shouldSkip(path string) bool {

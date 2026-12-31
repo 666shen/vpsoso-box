@@ -306,12 +306,13 @@ func (h *Handler) githubLoginFinish(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("只有管理员可以登录"))
 		return
 	}
-	token, err := auth.GenerateTokenAt(user.ID, user.User, user.RoleID, h.jwtSecret, time.Now())
+	requirePasswordChange := user.User == "vpsoso" || user.User == "admin_user"
+	token, err := auth.GenerateTokenWithOptions(user.ID, user.User, user.RoleID, h.jwtSecret, time.Now(), requirePasswordChange)
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault("登录失败"))
 		return
 	}
-	response.WriteJSON(w, response.OK(map[string]interface{}{"token": token, "name": user.User, "role_id": user.RoleID, "requirePasswordChange": user.User == "vpsoso" || user.User == "admin_user"}))
+	response.WriteJSON(w, response.OK(map[string]interface{}{"token": token, "name": user.User, "role_id": user.RoleID, "requirePasswordChange": requirePasswordChange}))
 }
 
 func (h *Handler) githubInfo(w http.ResponseWriter, r *http.Request) {

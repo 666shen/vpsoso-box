@@ -329,13 +329,7 @@ func seedData(db *gorm.DB) {
 
 	appNameConfig := model.ViteConfig{ID: 1, Name: "app_name", Value: "Vpsoso Box", Time: 1755147963000}
 	db.Where("id = ?", 1).FirstOrCreate(&appNameConfig)
-	db.Model(&model.ViteConfig{}).Where("name = ? AND value = ?", "app_name", "VPSOSO Box").Update("value", "Vpsoso Box")
-	// "flux" was the seeded name, hidden behind the old commercial license
-	// (it could not be changed without one); show the product name instead.
-	db.Model(&model.ViteConfig{}).Where("name = ? AND value = ?", "app_name", "flux").Update("value", "FLYX")
-	// The project was renamed FLVX → FLYX; panels still on the old default
-	// follow, a name the admin chose is kept.
-	db.Model(&model.ViteConfig{}).Where("name = ? AND value = ?", "app_name", "FLVX").Update("value", "FLYX")
+	db.Model(&model.ViteConfig{}).Where("name = ? AND value IN ?", "app_name", []string{"VPSOSO Box", "flux", "FLVX", "FLYX"}).Update("value", "Vpsoso Box")
 	now := time.Now().UnixMilli()
 	seedDefaults := map[string]string{
 		"hide_footer_brand": "false",

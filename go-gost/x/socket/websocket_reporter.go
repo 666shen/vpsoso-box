@@ -758,6 +758,7 @@ func (w *WebSocketReporter) receiveMessages() {
 				w.connMutex.Unlock()
 				return
 			}
+			_ = conn.SetReadDeadline(time.Now().Add(reporterReadWait))
 
 			// 处理接收到的消息
 			w.handleReceivedMessage(messageType, message)
