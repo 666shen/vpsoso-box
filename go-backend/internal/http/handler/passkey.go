@@ -281,6 +281,10 @@ func (h *Handler) passkeyLoginBegin(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
 	}
+	if !h.validateAdminEntry(r) {
+		response.WriteJSON(w, response.Err(403, "请通过正确的安全入口路径登录面板"))
+		return
+	}
 	wa, origin := passkeyConfig()
 	if wa == nil {
 		response.WriteJSON(w, response.ErrDefault("通行证密钥未配置"))
@@ -309,6 +313,10 @@ func (h *Handler) passkeyLoginBegin(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	if !h.validateAdminEntry(r) {
+		response.WriteJSON(w, response.Err(403, "请通过正确的安全入口路径登录面板"))
 		return
 	}
 	wa, origin := passkeyConfig()

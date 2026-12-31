@@ -567,10 +567,40 @@ func (h *Handler) inboundChainTest(w http.ResponseWriter, r *http.Request) {
 				if ms < 1 {
 					ms = 1
 				}
+				loss := asFloat(data["packetLoss"], 0)
 				out["outboundReachable"] = true
 				out["outboundLatencyMs"] = ms
+				out["outboundLossPct"] = loss
+				if inMs, ok := out["inboundLatencyMs"].(int64); ok && inMs > 0 {
+					out["totalLatencyMs"] = inMs + ms
+				}
 			}
 		}
+	}
+
+	// Build concise actionable diagnosis suggestion
+	var suggestions []string
+	if !nodeOnline {
+		suggestions = append(suggestions, "入口服务器离线，请先检查该机器的 Agent 状态与网络。")
+	} else if st := asString(out["kernelStatus"]); st != "running" {
+		suggestions = append(suggestions, "入口内核未运行，请前往「配置 → 内核管理」启动或重启内核。")
+	}
+	if errMsg := asString(out["kernelLastError"]); errMsg != "" {
+		suggestions = append(suggestions, "入口内核存在配置报错："+errMsg)
+	}
+	if inOK, hasIn := out["inboundReachable"].(bool); hasIn && !inOK {
+		suggestions = append(suggestions, "入站端口从公网不可达，请检查防火墙安全组或 443 网关端口监听。")
+	}
+	if compat := asString(out["compatError"]); compat != "" {
+		suggestions = append(suggestions, "协议/内核版本不兼容："+compat)
+	}
+	if outOK, hasOut := out["outboundReachable"].(bool); hasOut && !outOK {
+		suggestions = append(suggestions, "入口服务器无法直连落地出站，请检查落地机防火墙、IP 白名单或出站端口/密码。")
+	} else if loss, ok := out["outboundLossPct"].(float64); ok && loss >= 20 {
+		suggestions = append(suggestions, fmt.Sprintf("入口机到落地机存在 %.0f%% 丢包，建议更换更优前置线路。", loss))
+	}
+	if len(suggestions) > 0 {
+		out["suggestion"] = strings.Join(suggestions, " ")
 	}
 
 	response.WriteJSON(w, response.OK(out))

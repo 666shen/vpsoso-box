@@ -29,6 +29,11 @@ export const NODE_NOTIFY_EVENTS = [
     label: "服务器即将到期",
     description: "到期前 3 天提醒一次",
   },
+  {
+    key: "resource_high",
+    label: "CPU / 内存 / 流量配额告警",
+    description: "CPU、内存持续超阈值或月流量达到配额上限时提醒",
+  },
 ] as const;
 
 export type NodeNotifyEvent = (typeof NODE_NOTIFY_EVENTS)[number]["key"];

@@ -292,16 +292,23 @@ function ChainDiagBanner({ diag }: { diag: InboundChainTestResult }) {
           : "border-danger/35 bg-danger/5"
       }`}
     >
-      <div className="flex items-center gap-1.5 font-semibold text-foreground">
-        {allOk ? (
-          <CheckCircle2 className="h-4 w-4 text-success" />
-        ) : (
-          <AlertTriangle className="h-4 w-4 text-danger" />
-        )}
-        <span>
-          链路诊断结果 — {diag.inboundName}
-          {diag.outboundName ? ` → ${diag.outboundName}` : ""}
-        </span>
+      <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-foreground">
+        <div className="flex items-center gap-1.5">
+          {allOk ? (
+            <CheckCircle2 className="h-4 w-4 text-success" />
+          ) : (
+            <AlertTriangle className="h-4 w-4 text-danger" />
+          )}
+          <span>
+            全链路逐跳诊断 — {diag.inboundName}
+            {diag.outboundName ? ` → ${diag.outboundName}` : ""}
+          </span>
+        </div>
+        {allOk && diag.totalLatencyMs ? (
+          <span className="rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium tabular-nums text-success-700 dark:text-success">
+            端到端参考延迟 ≈ {diag.totalLatencyMs} ms
+          </span>
+        ) : null}
       </div>
       <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
         <div className="flex items-center gap-1.5">
@@ -311,7 +318,7 @@ function ChainDiagBanner({ diag }: { diag: InboundChainTestResult }) {
             <XCircle className="h-3.5 w-3.5 shrink-0 text-danger" />
           )}
           <span className="truncate">
-            内核 ({diag.kernelType}):{" "}
+            ① 入口内核 ({diag.kernelType}):{" "}
             {kernelOk
               ? "运行中"
               : diag.kernelLastError || diag.kernelStatus || "异常"}
@@ -324,7 +331,7 @@ function ChainDiagBanner({ diag }: { diag: InboundChainTestResult }) {
             <XCircle className="h-3.5 w-3.5 shrink-0 text-danger" />
           )}
           <span className="truncate">
-            入站端口:{" "}
+            ② 入站端口:{" "}
             {diag.inboundSkipped
               ? "跳过 (UDP/内网)"
               : inOk
@@ -340,16 +347,23 @@ function ChainDiagBanner({ diag }: { diag: InboundChainTestResult }) {
               <XCircle className="h-3.5 w-3.5 shrink-0 text-danger" />
             )}
             <span className="truncate">
-              出站 ({diag.nodeName} → {diag.outboundEndpoint || "出站"}):{" "}
+              ③ 入口直测落地 ({diag.nodeName} →{" "}
+              {diag.outboundEndpoint || "出站"}
+              ):{" "}
               {diag.compatError
                 ? diag.compatError
                 : outOk
-                  ? `可达 (${diag.outboundLatencyMs}ms)`
+                  ? `可达 ${diag.outboundLatencyMs}ms${diag.outboundLossPct ? ` · 丢包 ${diag.outboundLossPct.toFixed(0)}%` : ""}`
                   : diag.outboundError || "不通"}
             </span>
           </div>
         )}
       </div>
+      {diag.suggestion && (
+        <div className="rounded-lg bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning-700 dark:text-warning">
+          排查建议：{diag.suggestion}
+        </div>
+      )}
     </div>
   );
 }
@@ -370,7 +384,8 @@ export default function ChainPage() {
   const [search, setSearch] = useState("");
   const [busyId, setBusyId] = useState<number>(0);
 
-  // Outbound reachability probes (from master/panel server)
+  // Outbound reachability probes (0 = master/panel server, >0 = direct from entry node)
+  const [probeFromNodeId, setProbeFromNodeId] = useState<number>(0);
   const [probingAllOutbounds, setProbingAllOutbounds] = useState(false);
   const [probingOutboundIds, setProbingOutboundIds] = useState<Set<number>>(
     new Set(),
@@ -615,10 +630,17 @@ export default function ChainPage() {
     loadInboundIntoEditor(item, alreadyRouted);
   };
 
+  const probeSourceLabel = useMemo(() => {
+    if (!probeFromNodeId) return "主控机";
+    const n = nodes.find((x) => x.id === probeFromNodeId);
+
+    return n ? `入口机「${n.name}」` : "所选入口机";
+  }, [nodes, probeFromNodeId]);
+
   const probeSingleOutbound = async (id: number) => {
     setProbingOutboundIds((prev) => new Set(prev).add(id));
     try {
-      const res = await probeInbounds([id]);
+      const res = await probeInbounds([id], probeFromNodeId || undefined);
       const probe = res.code === 0 ? res.data?.[String(id)] : undefined;
 
       if (!probe) {
@@ -632,9 +654,13 @@ export default function ChainPage() {
       if (probe.skipped) {
         toast("该出站为 UDP 协议，跳过 TCP 连通测试", { icon: "ℹ️" });
       } else if (probe.ok) {
-        toast.success(`主控直连出站可达 · ${probe.latencyMs} ms`);
+        toast.success(
+          `${probeSourceLabel}直测出站可达 · ${probe.latencyMs} ms`,
+        );
       } else {
-        toast.error(`出站不可达：${probe.error || "连接超时"}`);
+        toast.error(
+          `${probeSourceLabel}直测不可达：${probe.error || "连接超时"}`,
+        );
       }
     } finally {
       setProbingOutboundIds((prev) => {
@@ -653,7 +679,7 @@ export default function ChainPage() {
     if (ids.length === 0) return;
     setProbingAllOutbounds(true);
     try {
-      const res = await probeInbounds(ids);
+      const res = await probeInbounds(ids, probeFromNodeId || undefined);
 
       if (res.code !== 0 || !res.data) {
         toast.error(res.msg || "批量测试失败");
@@ -673,11 +699,14 @@ export default function ChainPage() {
       if (tested.length === 0) {
         toast("所选出站均为 UDP 协议，跳过 TCP 测试", { icon: "ℹ️" });
       } else if (okCount === tested.length) {
-        toast.success(`全部 ${okCount} 个出站从主控连通正常`);
+        toast.success(`全部 ${okCount} 个出站从${probeSourceLabel}连通正常`);
       } else {
-        toast(`${okCount} 个可达，${tested.length - okCount} 个不通`, {
-          icon: "⚠️",
-        });
+        toast(
+          `${probeSourceLabel}直测：${okCount} 个可达，${tested.length - okCount} 个不通`,
+          {
+            icon: "⚠️",
+          },
+        );
       }
     } finally {
       setProbingAllOutbounds(false);
@@ -1573,6 +1602,22 @@ export default function ChainPage() {
             search={search}
             onSearch={setSearch}
           >
+            <select
+              aria-label="选择出站测速发起服务器"
+              className="h-8 rounded-lg border border-divider bg-content1 px-2.5 text-xs text-foreground outline-none focus:border-primary"
+              title="切换测速来源：选择前置入口机可直接测量 入口机 → 落地机 真实延迟"
+              value={String(probeFromNodeId)}
+              onChange={(e) => setProbeFromNodeId(Number(e.target.value) || 0)}
+            >
+              <option value="0">测速视角：主控机（参考）</option>
+              {nodes
+                .filter((n) => n.isRemote !== 1 && n.status === 1)
+                .map((n) => (
+                  <option key={n.id} value={String(n.id)}>
+                    前置直测：{n.name}
+                  </option>
+                ))}
+            </select>
             <Button
               color="secondary"
               isDisabled={externalOutbounds.length === 0}
@@ -1582,7 +1627,11 @@ export default function ChainPage() {
               variant="flat"
               onPress={() => void probeAllOutbounds()}
             >
-              {probingAllOutbounds ? "探测中..." : "一键测出站"}
+              {probingAllOutbounds
+                ? "探测中..."
+                : probeFromNodeId
+                  ? "入口机直测全部"
+                  : "一键测出站"}
             </Button>
             <Button
               color="primary"

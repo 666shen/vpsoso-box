@@ -191,9 +191,11 @@ func (h *Handler) loginMethods(w http.ResponseWriter, r *http.Request) {
 	_, _, github := h.githubOAuthConfig()
 	wa, _ := passkeyConfig()
 	response.WriteJSON(w, response.OK(map[string]bool{
-		"password": !h.adminPasswordLoginDisabled(),
-		"github":   github,
-		"passkey":  wa != nil,
+		"password":        !h.adminPasswordLoginDisabled(),
+		"github":          github,
+		"passkey":         wa != nil,
+		"hasEntryPath":    h.adminEntryPath() != "",
+		"entryAuthorized": h.validateAdminEntry(r),
 	}))
 }
 
@@ -243,6 +245,10 @@ func (h *Handler) checkPasswordLoginSwitch(payload map[string]string) error {
 func (h *Handler) githubLoginBegin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	if !h.validateAdminEntry(r) {
+		response.WriteJSON(w, response.Err(403, "请通过正确的安全入口路径登录面板"))
 		return
 	}
 	clientID, _, ok := h.githubOAuthConfig()

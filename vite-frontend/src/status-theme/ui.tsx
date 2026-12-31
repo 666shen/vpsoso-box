@@ -404,9 +404,11 @@ function ThemeToggle() {
 /** The top bar and the page column both pages sit in. */
 export function Shell({
   title,
+  headerRight,
   children,
 }: {
   title: string;
+  headerRight?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const home = import.meta.env.BASE_URL;
@@ -420,23 +422,27 @@ export function Shell({
       }}
     >
       <header className="sticky top-0 z-20 border-b border-white/60 bg-white/65 backdrop-blur-md dark:border-white/10 dark:bg-slate-950/65">
-        <div className="mx-auto flex h-14 max-w-[87.5rem] items-center gap-3 px-4 sm:px-8">
+        <div className="mx-auto flex h-12 max-w-[87.5rem] items-center gap-2 px-3 sm:h-14 sm:gap-3 sm:px-8">
           <a className="flex min-w-0 items-center gap-2" href={home}>
             <BrandLogo className="h-6 w-6 shrink-0" size={24} />
-            <span className="truncate font-semibold tracking-tight">
+            <span className="truncate text-sm font-semibold tracking-tight sm:text-base">
               {title}
             </span>
           </a>
           <div className="flex-1" />
+          {headerRight}
           <ThemeToggle />
           {isLoggedIn() && (
-            <a className={buttonClass} href="/dashboard">
+            <a
+              className={`${buttonClass} hidden sm:inline-flex`}
+              href="/dashboard"
+            >
               进入面板
             </a>
           )}
         </div>
       </header>
-      <main className="mx-auto flex max-w-[87.5rem] flex-col gap-4 px-4 py-6 sm:px-8 sm:py-8">
+      <main className="mx-auto flex max-w-[87.5rem] flex-col gap-3.5 px-3 py-4 sm:gap-4 sm:px-8 sm:py-6">
         {children}
       </main>
     </div>

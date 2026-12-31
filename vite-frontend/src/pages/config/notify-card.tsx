@@ -172,6 +172,67 @@ export function NotifySettings({
         ))}
       </div>
 
+      <SubHeading>资源与流量阈值（CPU / 内存 / 月流量配额）</SubHeading>
+      <p className="text-xs text-default-500">
+        连续 3 次采样超阈值触发告警并带 30 分钟冷却防轰炸；填 0 关闭该项告警。
+      </p>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <Field help="默认 90，填 0 关闭" label="CPU 超过">
+          <Input
+            aria-label="CPU 告警阈值"
+            classNames={{
+              input: "text-sm",
+              inputWrapper: changedClass("notify_cpu_pct"),
+            }}
+            endContent="%"
+            max={100}
+            min={0}
+            placeholder="90"
+            size="sm"
+            type="number"
+            value={configs.notify_cpu_pct ?? ""}
+            variant="bordered"
+            onChange={(e) => onChange("notify_cpu_pct", e.target.value)}
+          />
+        </Field>
+        <Field help="默认 90，填 0 关闭" label="内存超过">
+          <Input
+            aria-label="内存告警阈值"
+            classNames={{
+              input: "text-sm",
+              inputWrapper: changedClass("notify_mem_pct"),
+            }}
+            endContent="%"
+            max={100}
+            min={0}
+            placeholder="90"
+            size="sm"
+            type="number"
+            value={configs.notify_mem_pct ?? ""}
+            variant="bordered"
+            onChange={(e) => onChange("notify_mem_pct", e.target.value)}
+          />
+        </Field>
+        <Field help="默认 90，填 0 关闭" label="月流量配额超过">
+          <Input
+            aria-label="月流量告警阈值"
+            classNames={{
+              input: "text-sm",
+              inputWrapper: changedClass("notify_traffic_pct"),
+            }}
+            endContent="%"
+            max={100}
+            min={0}
+            placeholder="90"
+            size="sm"
+            type="number"
+            value={configs.notify_traffic_pct ?? ""}
+            variant="bordered"
+            onChange={(e) => onChange("notify_traffic_pct", e.target.value)}
+          />
+        </Field>
+      </div>
+
       <SubHeading>延迟 / 丢包阈值</SubHeading>
       <p className="text-xs text-default-500">
         全局及单台服务器开启的延迟 / 丢包通知均使用以下阈值。

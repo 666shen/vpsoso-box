@@ -412,10 +412,85 @@ func (h *Handler) inboundProbe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		IDs []int64 `json:"ids"`
+		IDs        []int64 `json:"ids"`
+		FromNodeID int64   `json:"fromNodeId"`
 	}
 	if err := decodeJSON(r.Body, &req); err != nil {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
+		return
+	}
+	// When fromNodeId is specified, probe outbound targets directly FROM that
+	// entry server's Agent so admins see the real entry -> landing latency.
+	if req.FromNodeID > 0 {
+		node, err := h.repo.GetNodeByID(req.FromNodeID)
+		if err != nil || node == nil {
+			response.WriteJSON(w, response.ErrDefault("指定的入口服务器不存在"))
+			return
+		}
+		if node.Status != 1 && (h.wsServer == nil || !h.wsServer.IsNodeOnline(req.FromNodeID)) {
+			response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("入口服务器「%s」当前离线，无法发起直测", node.Name)))
+			return
+		}
+		rows, err := h.repo.ListNodeInbounds()
+		if err != nil {
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+		want := make(map[int64]bool, len(req.IDs))
+		for _, id := range req.IDs {
+			want[id] = true
+		}
+		targets := make([]model.NodeInbound, 0, len(req.IDs))
+		for _, row := range rows {
+			if len(want) == 0 || want[row.ID] {
+				targets = append(targets, row)
+			}
+		}
+		out := make(map[string]reachProbe, len(targets))
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 6)
+		nowMs := time.Now().UnixMilli()
+		for _, row := range targets {
+			row := row
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				ep, epErr := h.chainEndpoint(&row, req.FromNodeID)
+				p := reachProbe{CheckedAt: nowMs}
+				if epErr != nil {
+					p.Error = epErr.Error()
+				} else if strings.EqualFold(row.Protocol, kernel.ProtocolHysteria2) || strings.EqualFold(row.Protocol, kernel.ProtocolTUIC) {
+					p.Skipped = true
+					p.OK = true
+				} else {
+					data, pingErr := nodeLatencyPing(h, req.FromNodeID, ep.Host, ep.Port)
+					if pingErr != nil {
+						p.Error = pingErr.Error()
+					} else if !asBool(data["success"], false) {
+						msg := strings.TrimSpace(asString(data["errorMessage"]))
+						if msg == "" {
+							msg = "从入口机 TCP 握手超时或被拒绝"
+						}
+						p.Error = msg
+					} else {
+						ms := int64(asFloat(data["averageTime"], 0) + 0.5)
+						if ms < 1 {
+							ms = 1
+						}
+						p.OK = true
+						p.LatencyMs = ms
+					}
+				}
+				mu.Lock()
+				out[strconv.FormatInt(row.ID, 10)] = p
+				mu.Unlock()
+			}()
+		}
+		wg.Wait()
+		response.WriteJSON(w, response.OK(out))
 		return
 	}
 	results, err := h.probeInboundReach(r.Context(), req.IDs)

@@ -65,14 +65,15 @@ type Handler struct {
 	nodeOnlineRedeploying       map[int64]struct{}
 	nodeLocalRuntimeRetryQueued map[int64]struct{}
 
-	qualityProber *tunnelQualityProber
-	reachProbes   *reachProbeStore
-	nodeLatency   *nodeLatencyStore
-	nodeRoutes    *nodeRouteStore
-	relayLatency  *relayLatencyStore
-	latencyAlerts *latencyAlertTracker
-	notifier      *notifier
-	bestExit      *bestExitManager
+	qualityProber  *tunnelQualityProber
+	reachProbes    *reachProbeStore
+	nodeLatency    *nodeLatencyStore
+	nodeRoutes     *nodeRouteStore
+	relayLatency   *relayLatencyStore
+	latencyAlerts  *latencyAlertTracker
+	resourceAlerts *resourceAlertState
+	notifier       *notifier
+	bestExit       *bestExitManager
 	// statusLive and statusCache serve the public status page.
 	statusLive  *statusLiveStore
 	statusCache *statusPageCache
@@ -151,6 +152,7 @@ func New(repo *repo.Repository, jwtSecret string) *Handler {
 		nodeRoutes:               newNodeRouteStore(),
 		relayLatency:             newRelayLatencyStore(),
 		latencyAlerts:            newLatencyAlertTracker(),
+		resourceAlerts:           newResourceAlertState(),
 		notifier:                 newNotifier(),
 		pingSlots:                newNodePingSlots(),
 		statusLive:               newStatusLiveStore(),
@@ -194,6 +196,7 @@ func New(repo *repo.Repository, jwtSecret string) *Handler {
 			diskUsed: info.DiskUsed, diskTotal: info.DiskTotal,
 			swapUsed: info.SwapUsed, swapTotal: info.SwapTotal, procs: info.ProcessCount,
 		})
+		h.checkNodeResources(nodeID, info)
 	})
 	h.wsServer.SetUserAuthStateLookup(h.GetUserAuthState)
 	return h
@@ -432,6 +435,10 @@ func (h *Handler) Register(mux *http.ServeMux) {
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	if !h.validateAdminEntry(r) {
+		response.WriteJSON(w, response.Err(403, "请通过正确的安全入口路径登录面板"))
 		return
 	}
 
@@ -932,6 +939,13 @@ func (h *Handler) updateConfigs(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			response.WriteJSON(w, response.ErrDefault(err.Error()))
 			return
+		}
+		if key == adminEntryPathConfigKey {
+			if err := validateAdminEntrySlug(value); err != nil {
+				response.WriteJSON(w, response.ErrDefault(err.Error()))
+				return
+			}
+			value = normalizeAdminEntryPath(value)
 		}
 
 		prevPool := h.latencyPoolBefore(key)

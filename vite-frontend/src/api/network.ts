@@ -48,8 +48,44 @@ interface ApiResponse<T = unknown> {
   data: T;
 }
 
+const ADMIN_ENTRY_STORAGE_KEY = "vpsoso_admin_entry";
+
+export function getStoredAdminEntry(): string {
+  try {
+    return (sessionStorage.getItem(ADMIN_ENTRY_STORAGE_KEY) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredAdminEntry(slug: string): void {
+  try {
+    const clean = slug.trim().replace(/^\/+|\/+$/g, "");
+
+    if (clean) sessionStorage.setItem(ADMIN_ENTRY_STORAGE_KEY, clean);
+    else sessionStorage.removeItem(ADMIN_ENTRY_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const buildHeaders = (json = false, entryOverride?: string) => {
+  const headers: Record<string, string> = {};
+  const token = getToken();
+
+  if (token) headers.Authorization = token;
+  if (json) headers["Content-Type"] = "application/json";
+  const entry =
+    entryOverride !== undefined ? entryOverride : getStoredAdminEntry();
+
+  if (entry) headers["X-Admin-Entry"] = entry;
+
+  return headers;
+};
+
 interface RequestOptions {
   timeout?: number;
+  adminEntry?: string;
 }
 
 // 处理token失效的逻辑
@@ -122,9 +158,7 @@ const Network = {
       axios.get(path, {
         params: data,
         timeout: options.timeout ?? 30000,
-        headers: {
-          Authorization: getToken(),
-        },
+        headers: buildHeaders(false, options.adminEntry),
       });
 
     try {
@@ -177,10 +211,7 @@ const Network = {
     const execute = () =>
       axios.post(path, data, {
         timeout: options.timeout ?? 30000,
-        headers: {
-          Authorization: getToken(),
-          "Content-Type": "application/json",
-        },
+        headers: buildHeaders(true, options.adminEntry),
       });
 
     try {

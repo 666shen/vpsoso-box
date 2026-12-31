@@ -50,6 +50,7 @@ import {
   isBrowserBack,
   markInAppBack,
 } from "@/hooks/useRouteTransition";
+import { AdminEntryCard } from "@/pages/config/admin-entry-card";
 import { NotifySettings, notifySummary } from "@/pages/config/notify-card";
 import {
   type ConfigSearchHit,
@@ -385,6 +386,7 @@ const SECTION_CONFIG_KEYS: Partial<Record<SectionKey, string[]>> = {
     "github_oauth_client_id",
     "github_oauth_secret",
     "admin_password_login_disabled",
+    "admin_entry_path",
     "fetch_allow_local",
   ],
   network: [
@@ -1750,6 +1752,11 @@ export default function ConfigPage() {
             summary={summaries.security}
             title="安全与登录"
           >
+            <AdminEntryCard
+              configs={configs}
+              originalConfigs={originalConfigs}
+              onChange={handleConfigChange}
+            />
             {renderItem("captcha_enabled")}
             {renderItem("cloudflare_site_key")}
             {renderItem("cloudflare_secret_key")}

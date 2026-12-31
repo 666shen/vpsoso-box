@@ -3,14 +3,17 @@ import {
   Routes,
   useLocation,
   useNavigate,
+  useParams,
   Navigate,
 } from "react-router-dom";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 
 import IndexPage from "@/pages/index";
 import AdminLayout from "@/layouts/admin";
 import H5Layout from "@/layouts/h5";
 import H5SimpleLayout from "@/layouts/h5-simple";
+import { getLoginMethods } from "@/api";
+import { setStoredAdminEntry } from "@/api/network";
 import { isLoggedIn } from "@/utils/auth";
 import { siteConfig, updateSiteConfig } from "@/config/site";
 import { useH5Mode } from "@/hooks/useH5Mode";
@@ -130,25 +133,72 @@ const ProtectedRoute = ({
   return <Layout>{page}</Layout>;
 };
 
-// 登录页面路由组件 - 已登录则重定向到dashboard
-const LoginRoute = () => {
+// 登录页面路由组件 - 已登录则重定向到dashboard；若开启安全入口且未命中则直开公开探针页 /status/
+const LoginRoute = ({ entrySlug }: { entrySlug?: string }) => {
   const authenticated = isLoggedIn();
   const navigate = useNavigate();
-
   const target = requiresPasswordChange() ? "/change-password" : "/dashboard";
+  const [checkingEntry, setCheckingEntry] = useState(!authenticated);
+  const [allowed, setAllowed] = useState(false);
 
   useEffect(() => {
     if (authenticated) {
-      // 使用 React Router 导航，避免无限跳转
       navigate(target, { replace: true });
+
+      return;
     }
-  }, [authenticated, navigate, target]);
+
+    let cancelled = false;
+    const candidate = (entrySlug ?? "").trim();
+
+    setCheckingEntry(true);
+    void getLoginMethods(candidate)
+      .then((res) => {
+        if (cancelled) return;
+        const hasEntry = Boolean(res.code === 0 && res.data?.hasEntryPath);
+        const authorized =
+          res.code !== 0 || res.data?.entryAuthorized !== false;
+
+        if (hasEntry && !authorized) {
+          setStoredAdminEntry("");
+          window.location.replace("/status/");
+
+          return;
+        }
+        if (hasEntry && candidate) {
+          setStoredAdminEntry(candidate);
+        } else if (!hasEntry) {
+          setStoredAdminEntry("");
+        }
+        setAllowed(true);
+      })
+      .catch(() => {
+        if (!cancelled) setAllowed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setCheckingEntry(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authenticated, entrySlug, navigate, target]);
 
   if (authenticated) {
     return <Navigate replace to={target} />;
   }
 
+  if (checkingEntry || !allowed) {
+    return <PageLoadingState message="正在加载..." />;
+  }
+
   return <IndexPage />;
+};
+
+const EntryLoginRoute = () => {
+  const { entrySlug } = useParams();
+
+  return <LoginRoute entrySlug={entrySlug} />;
 };
 
 function App() {
@@ -373,6 +423,8 @@ function App() {
         }
         path="/panel-sharing"
       />
+      {/* Custom security admin entry path (e.g. /box-8a9k2m) when not logged in */}
+      <Route element={<EntryLoginRoute />} path="/:entrySlug" />
       {/* Unknown addresses, and pages that are gone (用户, 分组, 限速, 我的订阅). */}
       <Route
         element={<Navigate replace to={isLoggedIn() ? "/dashboard" : "/"} />}

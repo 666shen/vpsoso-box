@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import toast from "react-hot-toast";
-import { LayoutGrid, Table2 } from "lucide-react";
+import { LayoutGrid, Sparkles, Table2 } from "lucide-react";
 import {
   DndContext,
   KeyboardSensor,
@@ -35,8 +35,13 @@ import {
   dismissNodeExpiryReminder,
   probeNodeLatency,
   getNodeMonthTraffic,
+  installKernel,
+  getKernelList,
+  nodeTune,
+  probeNodeUnlock,
   type ReleaseChannel,
 } from "@/api";
+import { QuickInitModal } from "@/pages/node/quick-init-modal";
 import { RouteModal } from "@/components/route-modal";
 import { LatencyTrendModal } from "@/components/lazy-charts";
 import { LatencyTargetsModal } from "@/pages/node/latency-targets-modal";
@@ -249,6 +254,8 @@ export default function NodePage({
   const [trendNode, setTrendNode] = useState<Node | null>(null);
   const [targetNodes, setTargetNodes] = useState<Node[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [quickInitOpen, setQuickInitOpen] = useState(false);
+  const [batchOpLoading, setBatchOpLoading] = useState<string>("");
   const [batchDeleteModalOpen, setBatchDeleteModalOpen] = useState(false);
   const [batchLoading, setBatchLoading] = useState(false);
 
@@ -1288,6 +1295,157 @@ export default function NodePage({
     setSelectedIds(new Set());
   };
 
+  const selectedOnlineLocalNodes = useMemo(
+    () =>
+      nodeList.filter(
+        (n) =>
+          selectedIds.has(n.id) &&
+          n.isRemote !== 1 &&
+          n.connectionStatus === "online",
+      ),
+    [nodeList, selectedIds],
+  );
+
+  const handleBatchInstallXray = async () => {
+    const targets = selectedOnlineLocalNodes;
+
+    if (targets.length === 0) {
+      toast.error("请先选择至少一台在线的本地服务器");
+
+      return;
+    }
+    setBatchOpLoading("xray");
+    const toastId = toast.loading(
+      `正在为 ${targets.length} 台服务器批量安装 Xray (25.10.15)...`,
+    );
+
+    try {
+      const existingRes = await getKernelList();
+      const installedNodeIds = new Set(
+        (existingRes.code === 0 ? (existingRes.data ?? []) : [])
+          .filter((k) => k.kernelType === "xray")
+          .map((k) => k.nodeId),
+      );
+      let ok = 0;
+      let skipped = 0;
+      let fail = 0;
+
+      await Promise.all(
+        targets.map(async (n) => {
+          if (installedNodeIds.has(n.id)) {
+            skipped++;
+
+            return;
+          }
+          const res = await installKernel({
+            nodeId: n.id,
+            kernelType: "xray",
+            version: "25.10.15",
+          });
+
+          if (res.code === 0) ok++;
+          else fail++;
+        }),
+      );
+      toast.dismiss(toastId);
+      const parts = [];
+
+      if (ok > 0) parts.push(`新装成功 ${ok} 台`);
+      if (skipped > 0) parts.push(`已安装跳过 ${skipped} 台`);
+      if (fail > 0) parts.push(`失败 ${fail} 台`);
+      if (fail > 0) toast(parts.join(" · "), { icon: "⚠️" });
+      else toast.success(parts.join(" · ") || "批量装内核完成");
+    } finally {
+      toast.dismiss(toastId);
+      setBatchOpLoading("");
+    }
+  };
+
+  const handleBatchTuneBBR = async () => {
+    const targets = selectedOnlineLocalNodes;
+
+    if (targets.length === 0) {
+      toast.error("请先选择至少一台在线的本地服务器");
+
+      return;
+    }
+    setBatchOpLoading("bbr");
+    const toastId = toast.loading(
+      `正在为 ${targets.length} 台服务器批量开启 BBR TCP 调优...`,
+    );
+
+    try {
+      let ok = 0;
+      let fail = 0;
+
+      await Promise.all(
+        targets.map(async (n) => {
+          const res = await nodeTune(n.id, "auto");
+
+          if (res.code === 0) ok++;
+          else fail++;
+        }),
+      );
+      toast.dismiss(toastId);
+      if (fail > 0) {
+        toast(`BBR 调优：成功 ${ok} 台，失败 ${fail} 台`, { icon: "⚠️" });
+      } else {
+        toast.success(`全部 ${ok} 台服务器 BBR TCP 调优已生效`);
+      }
+    } finally {
+      toast.dismiss(toastId);
+      setBatchOpLoading("");
+    }
+  };
+
+  const handleBatchUnlockProbe = async () => {
+    const targets = selectedOnlineLocalNodes;
+
+    if (targets.length === 0) {
+      toast.error("请先选择至少一台在线的本地服务器");
+
+      return;
+    }
+    setBatchOpLoading("unlock");
+    const toastId = toast.loading(
+      `正在对 ${targets.length} 台服务器并发检测 AI / 流媒体解锁...`,
+    );
+
+    try {
+      let ok = 0;
+      let fail = 0;
+      const highlights: string[] = [];
+
+      await Promise.all(
+        targets.map(async (n) => {
+          const res = await probeNodeUnlock(n.id, true);
+
+          if (res.code === 0 && res.data) {
+            ok++;
+            const tags = (res.data.report?.tags ?? []).slice(0, 3).join("/");
+
+            if (tags) highlights.push(`${n.name}: ${tags}`);
+          } else {
+            fail++;
+          }
+        }),
+      );
+      toast.dismiss(toastId);
+      if (fail > 0) {
+        toast(`解锁检测完成：成功 ${ok} 台，失败 ${fail} 台`, { icon: "⚠️" });
+      } else {
+        toast.success(
+          highlights.length > 0
+            ? `检测完成（已自动打标）：${highlights.slice(0, 2).join("；")}`
+            : `全部 ${ok} 台服务器解锁检测完成`,
+        );
+      }
+    } finally {
+      toast.dismiss(toastId);
+      setBatchOpLoading("");
+    }
+  };
+
   const handleBatchDelete = async (uninstall: boolean) => {
     if (selectedIds.size === 0) return;
     setBatchLoading(true);
@@ -1562,9 +1720,36 @@ export default function NodePage({
           actions={[
             {
               key: "upgrade",
-              label: "升级",
-              disabled: !canBatchUpgrade || batchUpgradeLoading,
+              label: "升级 Agent",
+              disabled:
+                !canBatchUpgrade ||
+                batchUpgradeLoading ||
+                Boolean(batchOpLoading),
               onPress: () => openUpgradeModal("batch"),
+            },
+            {
+              key: "batch-xray",
+              label: batchOpLoading === "xray" ? "装 Xray 中..." : "装 Xray",
+              disabled:
+                selectedOnlineLocalNodes.length === 0 ||
+                Boolean(batchOpLoading),
+              onPress: () => void handleBatchInstallXray(),
+            },
+            {
+              key: "batch-bbr",
+              label: batchOpLoading === "bbr" ? "开 BBR 中..." : "开 BBR",
+              disabled:
+                selectedOnlineLocalNodes.length === 0 ||
+                Boolean(batchOpLoading),
+              onPress: () => void handleBatchTuneBBR(),
+            },
+            {
+              key: "batch-unlock",
+              label: batchOpLoading === "unlock" ? "测解锁中..." : "测解锁",
+              disabled:
+                selectedOnlineLocalNodes.length === 0 ||
+                Boolean(batchOpLoading),
+              onPress: () => void handleBatchUnlockProbe(),
             },
             {
               key: "targets",
@@ -1621,6 +1806,12 @@ export default function NodePage({
           search={currentSearchKeyword}
           onSearch={setCurrentSearchKeyword}
         >
+          {activeTab === "local" && (
+            <ToolbarButton onPress={() => setQuickInitOpen(true)}>
+              <Sparkles className="mr-1 h-3.5 w-3.5 text-primary" />
+              一键向导
+            </ToolbarButton>
+          )}
           {canUseExpiryFilter && (
             <ToolbarButton
               active={nodeFilterMode !== "all"}
@@ -2130,6 +2321,12 @@ export default function NodePage({
         nodes={targetNodes}
         onClose={() => setTargetNodes([])}
         onSaved={() => loadNodes({ silent: true })}
+      />
+      <QuickInitModal
+        isOpen={quickInitOpen}
+        nodes={localNodes}
+        onClose={() => setQuickInitOpen(false)}
+        onDone={() => void loadNodes({ silent: true })}
       />
     </PageShell>
   );

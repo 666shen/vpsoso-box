@@ -125,10 +125,14 @@ export interface GithubInfo {
 }
 
 /** Which ways in the login page offers; no login needed. */
-export const getLoginMethods = () =>
-  Network.post<{ password: boolean; github: boolean; passkey: boolean }>(
-    "/user/login/methods",
-  );
+export const getLoginMethods = (adminEntry?: string) =>
+  Network.post<{
+    password: boolean;
+    github: boolean;
+    passkey: boolean;
+    hasEntryPath?: boolean;
+    entryAuthorized?: boolean;
+  }>("/user/login/methods", {}, adminEntry !== undefined ? { adminEntry } : {});
 export const getGithubStatus = () =>
   Network.post<{ enabled: boolean }>("/user/github/status");
 export const beginGithubLogin = (redirectUri: string) =>
@@ -1189,10 +1193,10 @@ export const testNotify = (data: {
   telegramApiBase: string;
   webhookUrl: string;
 }) => Network.post("/notify/test", data, { timeout: 30000 });
-export const probeInbounds = (ids: number[] = []) =>
+export const probeInbounds = (ids: number[] = [], fromNodeId?: number) =>
   Network.post<Record<string, InboundProbe>>(
     "/inbound/probe",
-    { ids },
+    fromNodeId && fromNodeId > 0 ? { ids, fromNodeId } : { ids },
     { timeout: 60000 },
   );
 export const diagnoseInbound = (id: number) =>
@@ -1265,7 +1269,10 @@ export interface InboundChainTestResult {
   compatError?: string;
   outboundReachable?: boolean;
   outboundLatencyMs?: number;
+  outboundLossPct?: number;
+  totalLatencyMs?: number;
   outboundError?: string;
+  suggestion?: string;
 }
 export const testInboundChain = (data: {
   inboundId: number;

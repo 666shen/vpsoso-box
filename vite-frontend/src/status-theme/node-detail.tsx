@@ -1173,7 +1173,7 @@ export default function NodeDetailPage({ id }: { id: number }) {
               rel="noopener noreferrer"
               target="_blank"
             >
-              Vpsoso Box · vpsoso.com
+              Powered by 6神 · vpsoso.com 实时监控网
             </a>
           </footer>
         </>

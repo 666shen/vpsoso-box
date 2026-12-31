@@ -24,6 +24,10 @@ func main() {
 		enablePasswordLogin(cfg)
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "reset-admin-entry" {
+		resetAdminEntry(cfg)
+		return
+	}
 	generated, err := config.EnsureJWTSecret(&cfg)
 	if err != nil {
 		log.Fatalf("JWT_SECRET is empty and no secret could be stored: %v", err)
@@ -75,4 +79,19 @@ func enablePasswordLogin(cfg config.Config) {
 		log.Fatalf("enable password login: %v", err)
 	}
 	fmt.Println("已重新开启密码登录，现在可以在登录页用账号密码登录")
+}
+
+// resetAdminEntry clears the custom admin security entry path so an admin who
+// forgot it can log in at "/" again:
+// docker compose exec backend /app/paneld reset-admin-entry
+func resetAdminEntry(cfg config.Config) {
+	r, err := app.OpenRepository(cfg)
+	if err != nil {
+		log.Fatalf("open database: %v", err)
+	}
+	defer r.Close()
+	if err := r.UpsertConfig("admin_entry_path", "", time.Now().UnixMilli()); err != nil {
+		log.Fatalf("reset admin entry path: %v", err)
+	}
+	fmt.Println("已清除后台安全入口路径，现在可以直接访问根路径 / 登录面板")
 }

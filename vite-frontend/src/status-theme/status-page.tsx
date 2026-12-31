@@ -1002,8 +1002,28 @@ export default function StatusPage() {
   const [memUsedV, memUsedU] = splitBytes(agg.memUsed);
   const [diskUsedV, diskUsedU] = splitBytes(agg.diskUsed);
 
+  const headerRight = data ? (
+    <div
+      className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400"
+      title={`每 ${REFRESH_MS / 1000} 秒自动实时刷新`}
+    >
+      {error ? (
+        <Badge title={error} tone="warn">
+          重试中
+        </Badge>
+      ) : (
+        <Badge>2s 实时</Badge>
+      )}
+      <span className="hidden tabular-nums sm:inline">
+        {new Date(data.generatedAt).toLocaleTimeString("zh-CN", {
+          hour12: false,
+        })}
+      </span>
+    </div>
+  ) : null;
+
   return (
-    <Shell title={title}>
+    <Shell headerRight={headerRight} title={title}>
       {loading && !data ? (
         <div className="flex min-h-[40vh] items-center justify-center">
           <Spinner label="加载中..." size="lg" />
@@ -1018,34 +1038,6 @@ export default function StatusPage() {
         )
       ) : (
         <>
-          {/* 标题与实时刷新指示 */}
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-xl font-bold tracking-tight">实时监控概览</h1>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-                在线 {t.online} / {t.nodes}
-              </span>
-            </div>
-            <div
-              className="flex items-center gap-2 text-xs text-default-500"
-              title={`每 ${REFRESH_MS / 1000} 秒自动实时刷新`}
-            >
-              {error ? (
-                <Badge title={error} tone="warn">
-                  重试中
-                </Badge>
-              ) : (
-                <Badge>2s 实时</Badge>
-              )}
-              <span className="tabular-nums">
-                {new Date(data.generatedAt).toLocaleTimeString("zh-CN", {
-                  hour12: false,
-                })}
-              </span>
-            </div>
-          </div>
-
           {offline.length > 0 && (
             <div
               className={`${cardClass} flex items-center gap-3 border-amber-500/40 bg-amber-500/5 px-4 py-2.5`}
@@ -1068,7 +1060,7 @@ export default function StatusPage() {
           )}
 
           {/* Komari 同款 6-KPI 超薄高透毛玻璃概览条 */}
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-3 xl:grid-cols-6">
             <KpiCard
               icon={<MemoryStick className="h-4 w-4" />}
               inlineTotal={
@@ -1300,7 +1292,7 @@ export default function StatusPage() {
               rel="noopener noreferrer"
               target="_blank"
             >
-              Vpsoso Box · vpsoso.com
+              Powered by 6神 · vpsoso.com 实时监控网
             </a>
           </footer>
         </>
