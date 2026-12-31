@@ -58,10 +58,30 @@ export default defineConfig({
     },
   },
   server: {
-    port: 3000,
+    port: Number(process.env.VITE_PORT || 5173),
     // Bind localhost by default so the dev server is not exposed on public interfaces.
     // Set VITE_HOST=0.0.0.0 only on trusted LAN / SSH tunnel setups.
     host: process.env.VITE_HOST || "127.0.0.1",
+    proxy: process.env.VITE_DEV_API
+      ? {
+          "/api": {
+            target: process.env.VITE_DEV_API,
+            changeOrigin: true,
+            secure: false,
+          },
+          "/status": {
+            target: process.env.VITE_DEV_API,
+            changeOrigin: true,
+            secure: false,
+          },
+          "/system-info": {
+            target: process.env.VITE_DEV_API.replace(/^http/, "ws"),
+            ws: true,
+            changeOrigin: true,
+            secure: false,
+          },
+        }
+      : undefined,
     watch: {
       followSymlinks: false,
       ignored: (watchPath: string) =>
