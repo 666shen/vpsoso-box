@@ -2346,6 +2346,65 @@ export function InboundFormModal({
                         onChange={(e) => set("realityDest", e.target.value)}
                       />
                     </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <Select
+                        description="写入通用分享链接的 fp 参数，默认 chrome 适配全平台客户端"
+                        label="uTLS 指纹 (fp)"
+                        selectedKeys={[form.fingerprint || "chrome"]}
+                        variant="bordered"
+                        onSelectionChange={(keys) => {
+                          const v = String(Array.from(keys)[0] ?? "chrome");
+
+                          set("fingerprint", v);
+                        }}
+                      >
+                        <SelectItem key="chrome" textValue="chrome（推荐）">
+                          chrome（推荐）
+                        </SelectItem>
+                        <SelectItem key="firefox" textValue="firefox">
+                          firefox
+                        </SelectItem>
+                        <SelectItem key="safari" textValue="safari">
+                          safari
+                        </SelectItem>
+                        <SelectItem key="ios" textValue="ios">
+                          ios
+                        </SelectItem>
+                        <SelectItem key="edge" textValue="edge">
+                          edge
+                        </SelectItem>
+                        <SelectItem key="random" textValue="random">
+                          random
+                        </SelectItem>
+                        <SelectItem key="randomized" textValue="randomized">
+                          randomized
+                        </SelectItem>
+                      </Select>
+                      <div className="flex items-center rounded-xl border border-sky-500/20 bg-sky-500/8 px-3 py-2 text-[11px] leading-relaxed text-default-600">
+                        <div>
+                          <span className="font-medium text-sky-700 dark:text-sky-300">
+                            小火箭适配提示：
+                          </span>
+                          若使用 Xray{" "}
+                          <span className="font-mono text-foreground">
+                            v26.9.8+
+                          </span>
+                          ，请在 Shadowrocket{" "}
+                          <span className="font-mono text-foreground">
+                            v2.2.94+
+                          </span>{" "}
+                          的{" "}
+                          <span className="font-medium text-foreground">
+                            设置 → TLS
+                          </span>{" "}
+                          开启「强制使用指纹」并选择{" "}
+                          <span className="font-mono font-semibold text-sky-700 dark:text-sky-300">
+                            Chrome155
+                          </span>
+                          。
+                        </div>
+                      </div>
+                    </div>
                     {sniCheckResult &&
                       sniCheckResult.domain ===
                         form.sni.trim().toLowerCase() && (

@@ -4,7 +4,7 @@ import axios from "axios";
 import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
-import { Copy, QrCode } from "lucide-react";
+import { Copy, QrCode, ShieldCheck } from "lucide-react";
 
 import { copyWithToast } from "@/utils/clipboard";
 import { getInboundShare } from "@/api";
@@ -17,8 +17,7 @@ import {
   ModalHeader,
 } from "@/shadcn-bridge/heroui/modal";
 
-const modalBase =
-  "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden";
+const modalBase = "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden";
 
 export async function copyText(text: string, label = "已复制") {
   await copyWithToast(text, label);
@@ -233,6 +232,37 @@ export function ShareModal({
                   />
                 ))}
               </div>
+              {item?.security?.type === "reality" && (
+                <div className="mt-1 flex items-start gap-2.5 rounded-xl border border-sky-500/20 bg-sky-500/8 px-3.5 py-2.5 text-xs leading-relaxed text-default-600">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
+                  <div>
+                    <span className="font-semibold text-foreground">
+                      小火箭（Shadowrocket）连接小贴士：
+                    </span>
+                    若该服务器使用 Xray{" "}
+                    <code className="rounded bg-default-100 px-1 py-0.5 font-mono text-[11px] text-foreground">
+                      v26.9.8+
+                    </code>
+                    ，请将小火箭升级至{" "}
+                    <code className="rounded bg-default-100 px-1 py-0.5 font-mono text-[11px] text-foreground">
+                      v2.2.94+
+                    </code>
+                    ，并在{" "}
+                    <span className="font-medium text-foreground">
+                      设置 → TLS
+                    </span>{" "}
+                    开启{" "}
+                    <span className="font-semibold text-sky-700 dark:text-sky-300">
+                      「强制使用指纹」
+                    </span>{" "}
+                    并选择{" "}
+                    <code className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                      Chrome155
+                    </code>
+                    （设一次永久生效）。
+                  </div>
+                </div>
+              )}
             </ModalBody>
           </>
         )}

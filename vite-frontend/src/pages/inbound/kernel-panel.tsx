@@ -576,10 +576,10 @@ export function KernelPanel({
                             k.installedVersion || k.version,
                           ) && (
                             <span
-                              className="inline-block rounded border border-warning/30 bg-warning/10 px-1.5 py-0.5 text-[10px] font-medium text-warning-700 dark:text-warning-400"
-                              title="Xray v26.9.8+ 强制要求客户端支持 X25519MLKEM768，小火箭当前版本 Reality 会不通；点击右侧「版本」切换为 v26.7.28 即可兼容"
+                              className="inline-block rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300"
+                              title="Xray v26.9.8+ 已启用后量子 X25519MLKEM768：小火箭请升级至 v2.2.94+，在 设置 → TLS 开启「强制使用指纹」并选择 Chrome155（设一次永久生效）"
                             >
-                              小火箭不兼容 Reality
+                              后量子 · 小火箭需 2.2.94+
                             </span>
                           )}
                       </div>
@@ -834,7 +834,7 @@ export function KernelPanel({
                         <Select
                           description={
                             installForm.kernelType === "xray"
-                              ? `已默认选择兼容小火箭的 v${XRAY_SHADOWROCKET_SAFE_VERSION}，可按需切换其他版本`
+                              ? `默认选用免配置全兼容版 v${XRAY_SHADOWROCKET_SAFE_VERSION}；使用最新版时小火箭需 2.2.94+ 并开启强制指纹 Chrome155`
                               : "最新版出问题时可以切换其他版本"
                           }
                           label="版本"
@@ -866,9 +866,9 @@ export function KernelPanel({
                               ? [
                                   <SelectItem
                                     key={XRAY_SHADOWROCKET_SAFE_VERSION}
-                                    textValue={`${XRAY_SHADOWROCKET_SAFE_VERSION}（推荐 · 兼容小火箭）`}
+                                    textValue={`${XRAY_SHADOWROCKET_SAFE_VERSION}（推荐 · 全客户端免调直连）`}
                                   >
-                                    {`${XRAY_SHADOWROCKET_SAFE_VERSION}（推荐 · 兼容小火箭）`}
+                                    {`${XRAY_SHADOWROCKET_SAFE_VERSION}（推荐 · 全客户端免调直连）`}
                                   </SelectItem>,
                                 ]
                               : []),
@@ -876,12 +876,12 @@ export function KernelPanel({
                               key="latest"
                               textValue={
                                 installForm.kernelType === "xray"
-                                  ? "最新版（latest · 不兼容小火箭 Reality）"
+                                  ? "最新版（latest · 后量子 Reality）"
                                   : "最新版（latest）"
                               }
                             >
                               {installForm.kernelType === "xray"
-                                ? "最新版（latest · 不兼容小火箭 Reality）"
+                                ? "最新版（latest · 后量子 Reality）"
                                 : "最新版（latest）"}
                             </SelectItem>,
                             ...releaseItems
@@ -931,13 +931,13 @@ export function KernelPanel({
                       )}
                       {installForm.kernelType === "xray" &&
                         (isXrayStrictMLKEMVersion(installForm.version) ? (
-                          <div className="rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs leading-relaxed text-warning-800 dark:text-warning-300">
+                          <div className="rounded-xl border border-sky-500/25 bg-sky-500/8 p-3 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="font-semibold">
-                                Xray Reality 客户端兼容性提醒
+                              <span className="font-semibold text-sky-700 dark:text-sky-300">
+                                小火箭（Shadowrocket）连接提示
                               </span>
                               <Button
-                                color="warning"
+                                color="primary"
                                 size="sm"
                                 variant="flat"
                                 onPress={() => {
@@ -948,35 +948,47 @@ export function KernelPanel({
                                   }));
                                 }}
                               >
-                                一键切回 v{XRAY_SHADOWROCKET_SAFE_VERSION}
+                                切回免调版 v{XRAY_SHADOWROCKET_SAFE_VERSION}
                               </Button>
                             </div>
-                            <p className="mt-1">
-                              Xray{" "}
-                              <span className="font-mono font-semibold">
+                            <p className="mt-1.5 text-[11.5px] leading-relaxed text-default-600">
+                              使用 Xray{" "}
+                              <code className="rounded bg-default-100 px-1 py-0.5 font-mono text-[11px] text-foreground">
                                 v26.9.8+
-                              </span>
-                              （含 <span className="font-mono">latest</span>）起
-                              Reality 强制要求客户端支持{" "}
-                              <span className="font-mono font-semibold">
+                              </code>{" "}
+                              （启用后量子{" "}
+                              <code className="rounded bg-default-100 px-1 py-0.5 font-mono text-[11px]">
                                 X25519MLKEM768
-                              </span>
-                              ，小火箭（Shadowrocket）当前版本直连与链式均会超时不通（v2rayN、Clash
-                              Mihomo 正常）。如需兼容小火箭全客户端，推荐使用{" "}
-                              <span className="font-mono font-semibold">
-                                v{XRAY_SHADOWROCKET_SAFE_VERSION}
-                              </span>
-                              。
+                              </code>
+                              ）时，v2rayN / Clash Mihomo 开箱即用；
+                              <strong>Shadowrocket</strong> 请升级至{" "}
+                              <code className="rounded bg-default-100 px-1 py-0.5 font-mono text-[11px] text-foreground">
+                                v2.2.94+
+                              </code>
+                              ，在{" "}
+                              <span className="font-medium text-foreground">
+                                设置 → TLS
+                              </span>{" "}
+                              开启{" "}
+                              <span className="font-semibold text-sky-700 dark:text-sky-300">
+                                「强制使用指纹」
+                              </span>{" "}
+                              并选择{" "}
+                              <code className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                                Chrome155
+                              </code>
+                              （设一次永久生效）。
                             </p>
                           </div>
                         ) : (
-                          <div className="rounded-lg border border-success/30 bg-success/10 p-3 text-xs leading-relaxed text-success-800 dark:text-success-300">
+                          <div className="rounded-xl border border-success/30 bg-success/10 p-3 text-xs leading-relaxed text-success-800 dark:text-success-300">
                             <span className="font-semibold">
-                              已选用全客户端兼容版本（v
+                              已选用全客户端免调兼容版（v
                               {installForm.version.replace(/^v/i, "")}）
                             </span>
-                            ：完美兼容小火箭（Shadowrocket）、v2rayN、Clash
-                            Mihomo 等主流客户端的 Reality 直连与链式代理。
+                            ：无需调整客户端指纹，直接兼容新旧版
+                            Shadowrocket、v2rayN、Clash Mihomo
+                            等所有主流客户端。
                           </div>
                         ))}
                     </>
