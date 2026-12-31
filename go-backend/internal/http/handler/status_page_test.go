@@ -187,7 +187,7 @@ func TestPublicStatusMethodsAndCache(t *testing.T) {
 
 	w = httptest.NewRecorder()
 	h.publicStatus(w, httptest.NewRequest(http.MethodHead, "/api/v1/public/status", nil))
-	if w.Body.Len() != 0 || w.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(w.Header().Get("Cache-Control"), "max-age=5") {
+	if w.Body.Len() != 0 || w.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(w.Header().Get("Cache-Control"), "max-age=2") {
 		t.Fatalf("HEAD = %q, headers %v", w.Body.String(), w.Header())
 	}
 }

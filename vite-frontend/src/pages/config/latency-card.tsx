@@ -259,46 +259,93 @@ export function LatencySettings({
 
   return (
     <div className="space-y-3">
-      <p className="text-xs leading-relaxed text-default-500">
-        服务器定时用 TCP
-        连接测到这些地址的延迟和丢包，代表该地区运营商用户到服务器的延迟。
-        打开“默认”的测试点所有服务器都测；某台服务器要测别的，到服务器页的“测试点”单独选或批量设置。
-        内置全国 31 省电信 / 联通 / 移动共 93 个{" "}
-        <span className="font-mono text-foreground">zstaticcdn.com</span>{" "}
-        节点，直接勾选即可。
-      </p>
+      {/* 顶部操作与说明工具条 */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-divider bg-surface-subtle/40 px-3.5 py-2.5">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              已配置延迟测试点
+            </span>
+            <span className="rounded-md bg-primary/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-primary">
+              {targets.length} / {MAX_TARGETS}
+            </span>
+            {targets.length > 9 && (
+              <span className="text-[11px] text-warning-700 dark:text-warning">
+                建议常用 3~9 个，过多会增加测速开销
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 text-[11px] text-default-500">
+            内置全国 31 省电信 / 联通 / 移动共 93 个{" "}
+            <span className="font-mono text-foreground">zstaticcdn.com</span>{" "}
+            节点；开启「默认」的测试点将自动应用到全部服务器和公开探针页。
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            color="primary"
+            size="sm"
+            startContent={<Globe2 className="h-3.5 w-3.5" />}
+            variant="flat"
+            onPress={() => setPickerOpen(true)}
+          >
+            勾选全国 31 省三网
+          </Button>
+          <Button
+            isDisabled={full}
+            size="sm"
+            startContent={<Plus className="h-3.5 w-3.5" />}
+            variant="bordered"
+            onPress={() =>
+              save([
+                ...targets,
+                { name: "", host: "", port: 80, enabled: true },
+              ])
+            }
+          >
+            自定义
+          </Button>
+        </div>
+      </div>
 
       {targets.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-divider px-4 py-5 text-center">
-          <p className="text-sm text-default-500">还没有设置延迟测试点</p>
-          <div className="mt-3 flex flex-wrap justify-center gap-2">
+        <div className="rounded-xl border border-dashed border-divider bg-surface-subtle/25 px-4 py-8 text-center">
+          <Globe2 className="mx-auto mb-2 h-7 w-7 text-default-300" />
+          <p className="text-sm font-medium text-foreground">
+            暂未添加国内延迟测试点
+          </p>
+          <p className="mt-1 text-xs text-default-500">
+            默认不预置任何地区，你可以按需从全国 31 省电信 / 联通 /
+            移动节点中自由勾选，添加后记得点击右上角「保存修改」。
+          </p>
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
             <Button
               color="primary"
               size="sm"
-              startContent={<Sparkles className="h-3.5 w-3.5" />}
-              variant="flat"
-              onPress={() => applyQuickSet(CLASSIC_THREE_NAMES)}
-            >
-              一键添加经典三网（粤电信 / 沪联通 / 京移动）
-            </Button>
-            <Button
-              size="sm"
               startContent={<Globe2 className="h-3.5 w-3.5" />}
-              variant="bordered"
+              variant="flat"
               onPress={() => setPickerOpen(true)}
             >
               从全国 31 省三网勾选
             </Button>
+            <Button
+              size="sm"
+              startContent={<Sparkles className="h-3.5 w-3.5" />}
+              variant="bordered"
+              onPress={() => applyQuickSet(CLASSIC_THREE_NAMES)}
+            >
+              快速添加经典三网（粤电信 / 沪联通 / 京移动）
+            </Button>
           </div>
         </div>
       ) : (
-        <div className="space-y-2">
+        <div className="grid grid-cols-1 gap-2.5 xl:grid-cols-2">
           {targets.map((t, i) => (
             <div
               key={`${i}-${t.host || "new"}`}
-              className="rounded-lg border border-divider p-2.5 space-y-2"
+              className="flex flex-col gap-2 rounded-xl border border-divider bg-content1 p-2.5 transition hover:border-primary/35"
             >
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[9rem_1fr_5.5rem]">
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[7.5rem_minmax(0,1fr)_4.5rem]">
                 <Input
                   aria-label="名称"
                   placeholder="广东电信"
@@ -309,7 +356,8 @@ export function LatencySettings({
                 />
                 <Input
                   aria-label="地址"
-                  placeholder="IP 或域名，如 gd-ct-v4.ip.zstaticcdn.com"
+                  classNames={{ input: "font-mono text-xs" }}
+                  placeholder="gd-ct-v4.ip.zstaticcdn.com"
                   size="sm"
                   value={t.host}
                   variant="bordered"
@@ -317,6 +365,7 @@ export function LatencySettings({
                 />
                 <Input
                   aria-label="端口"
+                  classNames={{ input: "font-mono text-xs" }}
                   placeholder="80"
                   size="sm"
                   type="number"
@@ -331,13 +380,15 @@ export function LatencySettings({
                   }}
                 />
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 border-t border-divider/60 pt-1.5">
                 <Switch
                   isSelected={t.enabled}
                   size="sm"
                   onValueChange={(enabled) => update(i, { enabled })}
                 >
-                  <span className="text-xs">默认</span>
+                  <span className="text-[11px] text-default-600">
+                    全服默认测试
+                  </span>
                 </Switch>
                 <div className="flex items-center gap-0.5">
                   <Button
@@ -376,33 +427,6 @@ export function LatencySettings({
           ))}
         </div>
       )}
-
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          color="primary"
-          size="sm"
-          startContent={<Globe2 className="h-3.5 w-3.5" />}
-          variant="flat"
-          onPress={() => setPickerOpen(true)}
-        >
-          选择全国三网地区（zstaticcdn · 31 省）
-        </Button>
-        <Button
-          isDisabled={full}
-          size="sm"
-          startContent={<Plus className="h-3.5 w-3.5" />}
-          variant="bordered"
-          onPress={() =>
-            save([...targets, { name: "", host: "", port: 80, enabled: true }])
-          }
-        >
-          自定义测试点
-        </Button>
-        <span className="text-xs text-default-400">
-          {targets.length} / {MAX_TARGETS}
-          {targets.length > 9 && "（建议常用 3~9 个，过多会增加测速开销）"}
-        </span>
-      </div>
 
       {/* 全国 31 省三网节点勾选弹窗 */}
       <Modal

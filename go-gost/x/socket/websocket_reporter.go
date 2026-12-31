@@ -174,7 +174,7 @@ const (
 	wsPingInterval              = 20 * time.Second // 独立 WebSocket ping 间隔
 	initialBackoff              = 2 * time.Second  // 重连初始退避
 	maxBackoff                  = 2 * time.Minute  // 重连最大退避
-	defaultMetricReportInterval = 5 * time.Second
+	defaultMetricReportInterval = 2 * time.Second
 	maxConcurrentTCPPings       = 8
 	maxQueuedTCPPings           = 256
 	maxConcurrentReadCommands   = 16
@@ -554,6 +554,21 @@ func (w *WebSocketReporter) handleConnection() {
 
 	// 新连接的第一次上报重新带上主机信息
 	w.hostFacts.reset()
+
+	// 连接建立后立即推送首帧指标，消除面板刚连接时的 2~5 秒空白等待
+	{
+		w.connMutex.Lock()
+		isConnected := w.connected
+		w.connMutex.Unlock()
+		if isConnected {
+			sysInfo := w.collectSystemInfo()
+			sysInfo.Host = w.hostFacts.next(time.Now())
+			if err := w.sendSystemInfo(sysInfo); err != nil {
+				fmt.Printf("❌ 发送初始系统信息失败: %v，准备重连\n", err)
+				return
+			}
+		}
+	}
 
 	// 指标上报 ticker
 	metricTicker := time.NewTicker(w.pingInterval)
@@ -1815,6 +1830,36 @@ func virtualInterface(name string) bool {
 	return false
 }
 
+// defaultRouteInterface returns the primary outbound network interface from
+// /proc/net/route (destination 00000000) when available and non-virtual.
+// Locking onto the default-route interface matches Komari/Nezha behavior and
+// prevents double-counting secondary/aliased/internal NICs.
+func defaultRouteInterface() string {
+	data, err := os.ReadFile("/proc/net/route")
+	if err != nil {
+		return ""
+	}
+	return parseDefaultRouteInterface(string(data))
+}
+
+func parseDefaultRouteInterface(content string) string {
+	lines := strings.Split(content, "\n")
+	for i := 1; i < len(lines); i++ {
+		fields := strings.Fields(lines[i])
+		if len(fields) < 4 {
+			continue
+		}
+		iface := fields[0]
+		dest := fields[1]
+		flags, err := strconv.ParseUint(fields[3], 16, 64)
+		// RTF_UP (0x1) and default destination 00000000
+		if err == nil && dest == "00000000" && (flags&0x1) != 0 && !virtualInterface(iface) {
+			return iface
+		}
+	}
+	return ""
+}
+
 // getNetworkStats 获取网络统计信息
 func getNetworkStats() NetworkStats {
 	var stats NetworkStats
@@ -1825,12 +1870,26 @@ func getNetworkStats() NetworkStats {
 		return stats
 	}
 
-	for _, io := range ioCounters {
-		if virtualInterface(io.Name) {
-			continue
+	primaryIface := defaultRouteInterface()
+	matchedPrimary := false
+	if primaryIface != "" {
+		for _, io := range ioCounters {
+			if io.Name == primaryIface {
+				stats.BytesReceived = io.BytesRecv
+				stats.BytesTransmitted = io.BytesSent
+				matchedPrimary = true
+				break
+			}
 		}
-		stats.BytesReceived += io.BytesRecv
-		stats.BytesTransmitted += io.BytesSent
+	}
+	if !matchedPrimary {
+		for _, io := range ioCounters {
+			if virtualInterface(io.Name) {
+				continue
+			}
+			stats.BytesReceived += io.BytesRecv
+			stats.BytesTransmitted += io.BytesSent
+		}
 	}
 
 	if lastNetBytesReceived > 0 && stats.BytesReceived >= lastNetBytesReceived {

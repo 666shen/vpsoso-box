@@ -109,3 +109,44 @@ func TestNodeTrafficCounterDropsAndReboots(t *testing.T) {
 		t.Fatalf("traffic %v, want %v (a dropped interface must not add its total again)", got, want)
 	}
 }
+
+// Guards against the 1003 GB monthly-traffic spike bug: when a long-running
+// server (uptime = 23 days) switches primary NIC or had a zero-uptime baseline,
+// trafficDelta MUST NOT add the entire 23-day lifetime counter into the bucket.
+func TestNodeTrafficSpikeGuardOnZeroUptimeOrNICSwitch(t *testing.T) {
+	r, err := Open(filepath.Join(t.TempDir(), "spike.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	const gb = int64(1) << 30
+	t0 := int64(1_800_000_000_000)
+
+	// Step 1: baseline with missing uptime (0) and 500 GB counter
+	if err := r.SaveNodeMetricBatch("spike", 1, []*model.NodeMetric{
+		{NodeID: 9, Timestamp: t0, Uptime: 0, NetInBytes: 500 * gb, NetOutBytes: 500 * gb},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Step 2: 30 seconds later, agent switches to primary NIC (counter slightly drops to 495 GB)
+	// with real uptime = 23 days. Must add 0, NOT 495 GB!
+	if err := r.SaveNodeMetricBatch("spike", 2, []*model.NodeMetric{
+		{NodeID: 9, Timestamp: t0 + 30_000, Uptime: 23 * 86400, NetInBytes: 495 * gb, NetOutBytes: 490 * gb},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Step 3: 30 seconds later, +1000 / +2000 normal bytes
+	if err := r.SaveNodeMetricBatch("spike", 3, []*model.NodeMetric{
+		{NodeID: 9, Timestamp: t0 + 60_000, Uptime: 23*86400 + 30, NetInBytes: 495*gb + 1000, NetOutBytes: 490*gb + 2000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	totals, err := r.NodeTrafficSince(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := totals[9], [2]int64{1000, 2000}; got != want {
+		t.Fatalf("spike guard failed: got %v, want %v", got, want)
+	}
+}

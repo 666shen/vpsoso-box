@@ -7,12 +7,16 @@ import type {
 } from "@/api/types";
 import type { InstallRequest } from "@/pages/inbound/kernel-panel";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import {
   ArrowRight,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Cpu,
   ExternalLink,
   FileCode2,
@@ -21,6 +25,7 @@ import {
   Plus,
   RefreshCw,
   RotateCw,
+  Search,
   Server,
   Settings2,
   ShieldCheck,
@@ -179,12 +184,31 @@ export default function GatewayPage() {
 
   const [nodes, setNodes] = useState<NodeApiItem[]>([]);
   const [nodeId, setNodeId] = useState<number>(navState.nodeId || 0);
+  const [serverDropdownOpen, setServerDropdownOpen] = useState(false);
+  const [serverSearch, setServerSearch] = useState("");
+  const serverPickerRef = useRef<HTMLDivElement | null>(null);
   const [subTab, setSubTab] = useState<ConfigTab>(
     navState.install ? "kernels" : (navState.tab ?? "kernels"),
   );
   const [installReq, setInstallReq] = useState<InstallRequest | null>(
     navState.install ?? null,
   );
+
+  useEffect(() => {
+    if (!serverDropdownOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (
+        serverPickerRef.current &&
+        !serverPickerRef.current.contains(e.target as Node)
+      ) {
+        setServerDropdownOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", onDocClick);
+
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [serverDropdownOpen]);
 
   // Consume one-shot route state
   useEffect(() => {
@@ -709,9 +733,9 @@ export default function GatewayPage() {
         title="服务器配置"
       />
 
-      {/* 第一行 Tab：选择目标服务器 */}
+      {/* 第一行：优雅的搜索式服务器选择器（支持大量服务器、隐藏外露 IP） */}
       <div
-        className={`rounded-xl border border-border bg-content1 px-3.5 py-2.5 shadow-[0_1px_2px_rgba(60,42,20,0.04)] transition ${
+        className={`rounded-xl border border-border bg-content1 px-3.5 py-2 shadow-[0_1px_2px_rgba(60,42,20,0.04)] transition ${
           subTab === "decoy" ? "opacity-80" : ""
         }`}
       >
@@ -719,54 +743,183 @@ export default function GatewayPage() {
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-default-600">
               <Server className="h-3.5 w-3.5 text-primary" />
-              选择服务器：
+              当前服务器
             </span>
             {nodes.length === 0 ? (
               <span className="text-xs text-default-400">
                 暂无服务器，请先在「服务器列表」添加并上线 Agent
               </span>
             ) : (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {nodes.map((n) => {
-                  const selected = n.id === nodeId;
-                  const online = n.status === 1;
-                  const ip = nodePrimaryIp(n);
-
-                  return (
-                    <button
-                      key={n.id}
-                      className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition ${
-                        selected
-                          ? "border-primary bg-primary/10 font-semibold text-primary shadow-xs"
-                          : "border-divider bg-surface-subtle/50 text-default-700 hover:border-default-400 hover:bg-content1"
-                      }`}
-                      type="button"
-                      onClick={() => setNodeId(n.id)}
-                    >
+              <div className="flex items-center gap-1.5">
+                <div ref={serverPickerRef} className="relative">
+                  <button
+                    aria-expanded={serverDropdownOpen}
+                    className="inline-flex h-8 min-w-[12.5rem] max-w-[18rem] items-center justify-between gap-2 rounded-lg border border-primary/45 bg-primary/8 px-3 text-xs font-semibold text-foreground transition hover:border-primary hover:bg-primary/12"
+                    title={
+                      currentNode
+                        ? `${currentNode.name} (${nodePrimaryIp(currentNode) || "无 IP"})`
+                        : "选择服务器"
+                    }
+                    type="button"
+                    onClick={() => {
+                      setServerDropdownOpen((v) => !v);
+                      setServerSearch("");
+                    }}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
                       <span
-                        className={`h-2 w-2 rounded-full ${
-                          online ? "bg-success" : "bg-danger/70"
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          currentNode?.status === 1
+                            ? "bg-success"
+                            : "bg-danger/70"
                         }`}
                       />
-                      <span>{n.name}</span>
-                      {ip && (
-                        <span className="font-mono text-[11px] opacity-75">
-                          {ip}
+                      <span className="truncate">
+                        {currentNode?.name || "请选择服务器"}
+                      </span>
+                      {currentNode && currentNode.status !== 1 && (
+                        <span className="shrink-0 rounded bg-danger/15 px-1 text-[10px] font-medium text-danger">
+                          离线
                         </span>
                       )}
-                      {!online && (
-                        <span className="text-[10px] text-danger">离线</span>
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 shrink-0 text-default-500 transition-transform ${
+                        serverDropdownOpen ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+
+                  {serverDropdownOpen && (
+                    <div className="absolute left-0 top-full z-40 mt-1.5 w-72 overflow-hidden rounded-xl border border-border bg-content1 shadow-lg">
+                      {nodes.length > 4 && (
+                        <div className="border-b border-divider p-2">
+                          <div className="relative">
+                            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-default-400" />
+                            <input
+                              className="h-7 w-full rounded-md border border-divider bg-surface-subtle/60 pl-8 pr-2 text-xs text-foreground outline-none focus:border-primary"
+                              placeholder="搜索服务器名称或 IP..."
+                              type="text"
+                              value={serverSearch}
+                              onChange={(e) => setServerSearch(e.target.value)}
+                            />
+                          </div>
+                        </div>
                       )}
+                      <div className="max-h-64 overflow-y-auto p-1">
+                        {nodes
+                          .filter((n) => {
+                            const q = serverSearch.trim().toLowerCase();
+
+                            if (!q) return true;
+
+                            return (
+                              n.name.toLowerCase().includes(q) ||
+                              nodePrimaryIp(n).toLowerCase().includes(q)
+                            );
+                          })
+                          .map((n) => {
+                            const selected = n.id === nodeId;
+                            const online = n.status === 1;
+                            const ip = nodePrimaryIp(n);
+
+                            return (
+                              <button
+                                key={n.id}
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                                  selected
+                                    ? "bg-primary/10 font-semibold text-primary"
+                                    : "text-foreground hover:bg-surface-subtle"
+                                }`}
+                                type="button"
+                                onClick={() => {
+                                  setNodeId(n.id);
+                                  setServerDropdownOpen(false);
+                                }}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className={`h-2 w-2 shrink-0 rounded-full ${
+                                        online ? "bg-success" : "bg-danger/70"
+                                      }`}
+                                    />
+                                    <span className="truncate">{n.name}</span>
+                                    {!online && (
+                                      <span className="rounded bg-danger/10 px-1 text-[10px] text-danger">
+                                        离线
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="mt-0.5 flex items-center gap-2 pl-3.5 font-mono text-[10px] text-default-400">
+                                    {ip && <span>{ip}</span>}
+                                    {Boolean(n.version) && (
+                                      <span>v{String(n.version)}</span>
+                                    )}
+                                  </div>
+                                </div>
+                                {selected && (
+                                  <Check className="h-3.5 w-3.5 shrink-0 text-primary" />
+                                )}
+                              </button>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {nodes.length > 1 && (
+                  <div className="inline-flex h-8 items-center rounded-lg border border-divider bg-surface-subtle/50 p-0.5">
+                    <button
+                      aria-label="上一台服务器"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-default-600 transition hover:bg-content1 hover:text-foreground"
+                      title="切换上一台服务器"
+                      type="button"
+                      onClick={() => {
+                        const idx = nodes.findIndex((n) => n.id === nodeId);
+                        const prev =
+                          nodes[(idx - 1 + nodes.length) % nodes.length];
+
+                        if (prev) setNodeId(prev.id);
+                      }}
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
                     </button>
-                  );
-                })}
+                    <span className="px-1.5 font-mono text-[11px] tabular-nums text-default-500">
+                      {Math.max(1, nodes.findIndex((n) => n.id === nodeId) + 1)}
+                      /{nodes.length}
+                    </span>
+                    <button
+                      aria-label="下一台服务器"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-default-600 transition hover:bg-content1 hover:text-foreground"
+                      title="切换下一台服务器"
+                      type="button"
+                      onClick={() => {
+                        const idx = nodes.findIndex((n) => n.id === nodeId);
+                        const next = nodes[(idx + 1) % nodes.length];
+
+                        if (next) setNodeId(next.id);
+                      }}
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
-          {subTab === "decoy" && (
+          {subTab === "decoy" ? (
             <span className="rounded-md bg-default-100 px-2 py-0.5 text-[11px] text-default-500">
               当前为全局模板库，所有服务器共享，无需按服务器重复上传
             </span>
+          ) : (
+            currentNode && (
+              <span className="hidden text-[11px] text-default-400 sm:inline">
+                在线 {nodes.filter((n) => n.status === 1).length}/{nodes.length}{" "}
+                台
+              </span>
+            )
           )}
         </div>
       </div>
@@ -1171,6 +1324,16 @@ export default function GatewayPage() {
                                     variant="flat"
                                   >
                                     + Reality 复用
+                                  </Chip>
+                                )}
+                                {r.useCfHeaders && (
+                                  <Chip
+                                    color="danger"
+                                    size="sm"
+                                    title="已开启 Cloudflare 透传头（小黄云模式），不可作为 Reality 伪装站"
+                                    variant="flat"
+                                  >
+                                    CF小黄云·禁作伪装
                                   </Chip>
                                 )}
                                 {kind === "neighbor" ? (

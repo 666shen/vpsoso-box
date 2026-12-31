@@ -1,7 +1,21 @@
 import type { PublicStatus, PublicStatusNode, PublicStatusPing } from "@/api";
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { LayoutGrid, List, TriangleAlert } from "lucide-react";
+import {
+  Activity,
+  ArrowDown,
+  ArrowUp,
+  Clock,
+  Cpu,
+  HardDrive,
+  LayoutGrid,
+  List,
+  MemoryStick,
+  Search,
+  Server,
+  TriangleAlert,
+  Wallet,
+} from "lucide-react";
 
 import {
   availabilityText,
@@ -19,146 +33,237 @@ import {
   hostLine,
   latencyText,
   lossText,
+  nodeFlag,
   nodeHref,
   Notice,
   pct,
+  priceText,
+  quotaOf,
   RouteTag,
   Segmented,
   Shell,
-  splitBytes,
-  nodeFlag,
   speedText,
+  splitBytes,
   uptimeShort,
   usageText,
   usePolling,
   groupOf,
-  priceText,
-  quotaOf,
 } from "./ui";
 
 import { Spinner } from "@/shadcn-bridge/heroui/spinner";
 import { siteConfig } from "@/config/site";
 
-const REFRESH_MS = 10_000;
+const REFRESH_MS = 2_000;
 const VIEW_KEY = "flyx-status:view";
 
 type View = "cards" | "list";
+type QuickFilter = "all" | "offline" | "highload" | "expiring";
+
+// Approximate FX rates to CNY for aggregate remaining value estimation
+const FX_TO_CNY: Record<string, number> = {
+  CNY: 1,
+  USD: 7.2,
+  EUR: 7.8,
+  GBP: 9.1,
+  HKD: 0.92,
+  JPY: 0.048,
+  TWD: 0.22,
+  SGD: 5.35,
+  KRW: 0.0052,
+};
+
+function cycleDays(cycle?: string): number {
+  switch (cycle) {
+    case "month":
+      return 30;
+    case "quarter":
+      return 90;
+    case "year":
+      return 365;
+  }
+  const m = (cycle ?? "").match(/^(\d+)([my])$/);
+
+  if (!m) return 30;
+  const n = Number(m[1]) || 1;
+
+  return m[2] === "y" ? n * 365 : n * 30;
+}
+
+function remainingValue(
+  node: PublicStatusNode,
+): { raw: number; currency: string; cny: number; days: number } | null {
+  if (!node.price || !node.expiry) return null;
+  const days = daysUntil(node.expiry);
+
+  if (days <= 0)
+    return { raw: 0, currency: node.currency || "CNY", cny: 0, days };
+  const totalDays = cycleDays(node.cycle);
+  const ratio = Math.min(days / totalDays, 1);
+  const raw = node.price * ratio;
+  const cur = (node.currency || "CNY").toUpperCase();
+  const cny = raw * (FX_TO_CNY[cur] ?? 1);
+
+  return { raw, currency: cur, cny, days };
+}
+
+function currencySymbol(cur?: string): string {
+  switch ((cur || "CNY").toUpperCase()) {
+    case "USD":
+      return "$";
+    case "EUR":
+      return "€";
+    case "GBP":
+      return "£";
+    case "HKD":
+      return "HK$";
+    case "JPY":
+      return "JP¥";
+    case "TWD":
+      return "NT$";
+    case "SGD":
+      return "S$";
+    default:
+      return "¥";
+  }
+}
+
+function isHighLoad(node: PublicStatusNode): boolean {
+  if (!node.online) return false;
+
+  return (
+    (node.cpu ?? 0) >= 80 || (node.mem ?? 0) >= 85 || (node.disk ?? 0) >= 90
+  );
+}
+
+function isExpiringSoon(node: PublicStatusNode): boolean {
+  if (!node.expiry) return false;
+  const d = daysUntil(node.expiry);
+
+  return d >= 0 && d <= 14;
+}
+
+function sampleBarColor(ms: number): string {
+  if (ms < 0) return "bg-red-500/85";
+  if (ms < 90) return "bg-emerald-500";
+  if (ms < 160) return "bg-lime-500";
+  if (ms < 240) return "bg-amber-400";
+
+  return "bg-rose-500";
+}
 
 // ---------------------------------------------------------------- pieces
 
-interface StatItem {
+interface KpiCardProps {
   label: string;
   value: string;
   unit?: string;
   sub?: string;
+  icon: React.ReactNode;
   valueClass?: string;
+  barPct?: number;
 }
 
-/** The page's headline figures in one card, split by hairlines. */
-function StatStrip({ items }: { items: StatItem[] }) {
-  // 1px gaps over the border colour draw the hairlines: 2 × 2 on a phone,
-  // one row on a desktop.
-  return (
-    <div
-      className={`${cardClass} grid grid-cols-2 gap-px overflow-hidden bg-border dark:bg-border ${
-        items.length > 2 ? "lg:grid-cols-4" : ""
-      }`}
-    >
-      {items.map((it) => (
-        <div
-          key={it.label}
-          className="flex min-w-0 flex-col gap-0.5 bg-background px-4 py-3 sm:px-5 dark:bg-content1"
-        >
-          <span className="truncate text-xs text-default-500">{it.label}</span>
-          <span className="flex items-baseline gap-1 truncate">
-            <span
-              className={`text-xl font-semibold tracking-tight tabular-nums ${it.valueClass ?? ""}`}
-            >
-              {it.value}
-            </span>
-            {it.unit && (
-              <span className="text-xs text-default-500">{it.unit}</span>
-            )}
-          </span>
-          {it.sub && (
-            <span className="truncate text-xs tabular-nums text-default-500">
-              {it.sub}
-            </span>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function Meter({
+function KpiCard({
   label,
   value,
-  title,
-}: {
-  label: string;
-  value: number | undefined;
-  title?: string;
-}) {
+  unit,
+  sub,
+  icon,
+  valueClass,
+  barPct,
+}: KpiCardProps) {
   return (
     <div
-      className="grid grid-cols-[2.5rem_minmax(0,1fr)_3.25rem] items-center gap-2.5 text-[13px]"
-      title={title}
+      className={`${cardClass} flex min-w-0 flex-col justify-between gap-2 px-4 py-3.5 transition hover:border-primary/35`}
     >
-      <span className="text-default-500">{label}</span>
-      <Bar value={value ?? 0} />
-      <span
-        className={`text-right font-medium tabular-nums ${
-          value === undefined ? "text-default-400" : usageText(value)
-        }`}
-      >
-        {value === undefined ? "—" : `${value.toFixed(1)}%`}
-      </span>
-    </div>
-  );
-}
-
-function Row({
-  label,
-  children,
-  title,
-}: {
-  label: string;
-  children: React.ReactNode;
-  title?: string;
-}) {
-  return (
-    <div
-      className="flex min-w-0 items-baseline justify-between gap-3 text-[13px]"
-      title={title}
-    >
-      <span className="shrink-0 text-default-500">{label}</span>
-      <span className="truncate font-medium tabular-nums">{children}</span>
-    </div>
-  );
-}
-
-const Up = () => <span className="text-default-500">↑</span>;
-const Down = () => <span className="text-default-500">↓</span>;
-
-function PingLine({ ping }: { ping: PublicStatusPing }) {
-  return (
-    <div className="flex min-w-0 items-center gap-2 text-[13px]">
-      <span className="shrink-0 text-default-500">{ping.name}</span>
-      <RouteTag route={ping.route} v6={ping.routeV6} />
-      <span className="ml-auto shrink-0 tabular-nums">
-        <b className={`font-medium ${latencyText(ping.ms)}`}>
-          {ping.ms === null ? "超时" : ping.ms}
-        </b>
-        {ping.ms !== null && (
-          <span className="text-[11px] text-default-500"> ms</span>
-        )}
-        {ping.loss >= 1 && (
-          <span className={`ml-1.5 text-[11px] ${lossText(ping.loss)}`}>
-            丢包 {ping.loss.toFixed(1)}%
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate text-xs font-medium text-default-500">
+          {label}
+        </span>
+        <span className="shrink-0 text-default-400">{icon}</span>
+      </div>
+      <div className="flex items-baseline gap-1 truncate">
+        <span
+          className={`text-xl font-bold tracking-tight tabular-nums ${valueClass ?? "text-foreground"}`}
+        >
+          {value}
+        </span>
+        {unit && (
+          <span className="truncate text-xs font-medium text-default-500">
+            {unit}
           </span>
         )}
-      </span>
+      </div>
+      {barPct !== undefined ? (
+        <div className="space-y-1">
+          <Bar value={barPct} />
+          {sub && (
+            <div className="truncate text-[11px] tabular-nums text-default-500">
+              {sub}
+            </div>
+          )}
+        </div>
+      ) : (
+        sub && (
+          <div className="truncate text-[11px] tabular-nums text-default-500">
+            {sub}
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
+const Up = () => (
+  <span className="text-emerald-600 dark:text-emerald-400">↑</span>
+);
+const Down = () => <span className="text-sky-600 dark:text-sky-400">↓</span>;
+
+function PingStrip({ ping }: { ping: PublicStatusPing }) {
+  const samples = (ping.samples ?? []).slice(-20);
+  const padded =
+    samples.length < 20
+      ? [...Array(20 - samples.length).fill(null), ...samples]
+      : samples;
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-2 text-[11px]">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate font-medium text-default-600">
+            {ping.name}
+          </span>
+          <RouteTag route={ping.route} v6={ping.routeV6} />
+        </div>
+        <div className="flex shrink-0 items-center gap-2 tabular-nums">
+          <span className={`font-semibold ${latencyText(ping.ms)}`}>
+            {ping.ms === null ? "超时" : `${ping.ms} ms`}
+          </span>
+          <span className={`text-[10px] ${lossText(ping.loss)}`}>
+            丢包 {ping.loss.toFixed(1)}%
+          </span>
+        </div>
+      </div>
+      <div
+        aria-label={`${ping.name} 最近延迟趋势`}
+        className="flex h-2.5 items-stretch gap-[2px]"
+      >
+        {padded.map((s, idx) => (
+          <span
+            key={idx}
+            className={`flex-1 rounded-[2px] ${
+              s === null ? "bg-default-200/70" : sampleBarColor(s)
+            }`}
+            title={
+              s === null
+                ? "无数据"
+                : s < 0
+                  ? `${ping.name}: 超时`
+                  : `${ping.name}: ${s} ms`
+            }
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -173,7 +278,7 @@ function Days({ node, days }: { node: PublicStatusNode; days: string[] }) {
         return (
           <span
             key={day}
-            className={`h-3.5 flex-1 rounded-[2px] ${dayClass(down)}`}
+            className={`h-2.5 flex-1 rounded-[2px] ${dayClass(down)}`}
             title={
               value === null || down === null
                 ? `${day}：无数据`
@@ -186,13 +291,51 @@ function Days({ node, days }: { node: PublicStatusNode; days: string[] }) {
   );
 }
 
-const Sep = () => <div className="h-px bg-border" />;
-
 function statusBadge(node: PublicStatusNode) {
   if (!node.online) return <Badge tone="bad">离线</Badge>;
   const up = uptimeShort(node.uptime);
 
-  return <Badge title={up ? `已运行 ${up}` : undefined}>{up || "在线"}</Badge>;
+  return (
+    <Badge title={up ? `已运行 ${up}` : undefined}>
+      {up ? `在线 ${up}` : "在线"}
+    </Badge>
+  );
+}
+
+function MetricBox({
+  icon,
+  label,
+  pctValue,
+  subText,
+  barValue,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  pctValue: string;
+  subText: string;
+  barValue?: number;
+}) {
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-1 text-[11px]">
+        <span className="inline-flex items-center gap-1 text-default-500">
+          {icon}
+          <span>{label}</span>
+        </span>
+        <span
+          className={`font-semibold tabular-nums ${
+            barValue !== undefined ? usageText(barValue) : "text-foreground"
+          }`}
+        >
+          {pctValue}
+        </span>
+      </div>
+      <Bar value={barValue ?? 0} />
+      <div className="truncate font-mono text-[10px] tabular-nums text-default-400">
+        {subText}
+      </div>
+    </div>
+  );
 }
 
 function NodeCard({
@@ -207,132 +350,202 @@ function NodeCard({
   const [flag, , name] = nodeFlag(node);
   const live = node.online && node.cpu !== undefined;
   const remaining = node.expiry ? daysUntil(node.expiry) : null;
+  const remVal = remainingValue(node);
   const host = hostLine(node);
   const quota = showTraffic ? quotaOf(node) : null;
   const price = priceText(node);
+  const totalMonth = (node.monthUp ?? 0) + (node.monthDown ?? 0);
 
   return (
     <a
-      className={`${cardClass} group flex min-w-0 flex-col gap-3 p-4 transition-colors hover:border-default-400 ${
+      className={`${cardClass} group flex min-w-0 flex-col gap-3 p-4 transition-all hover:-translate-y-0.5 hover:border-primary/45 hover:shadow-md ${
         node.online ? "" : "opacity-75"
       }`}
       href={nodeHref(node.id)}
     >
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <div className="flex min-w-0 items-center gap-2">
-          {flag && <span className="text-lg leading-none">{flag}</span>}
-          <h3 className="truncate text-[15px] font-semibold">{name}</h3>
-          <span className="flex-1" />
-          {statusBadge(node)}
+      {/* 头部：在线指示灯 + 名称 + 国旗 */}
+      <div className="space-y-1.5">
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="relative flex h-2.5 w-2.5 shrink-0">
+              {node.online && (
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
+              )}
+              <span
+                className={`relative inline-flex h-2.5 w-2.5 rounded-full ${
+                  node.online ? "bg-emerald-500" : "bg-red-500"
+                }`}
+              />
+            </span>
+            <h3 className="truncate text-[15px] font-bold tracking-tight text-foreground">
+              {name}
+            </h3>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {flag && <span className="text-base leading-none">{flag}</span>}
+          </div>
         </div>
-        <span
-          className="truncate text-xs text-default-500"
-          title={node.cpuName || undefined}
-        >
-          {host || (node.online ? " " : "离线中，暂无实时数据")}
-        </span>
-        {node.note && (
-          <span className="truncate text-xs text-default-600" title={node.note}>
-            {node.note}
+
+        {/* 标签行：在线时长 + 价格 + 系统摘要 */}
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span
+            className={`rounded-md px-1.5 py-0.5 font-medium ${
+              node.online
+                ? "bg-default-100 text-default-700"
+                : "bg-red-500/12 text-red-600 dark:text-red-400"
+            }`}
+          >
+            {node.online
+              ? `在线 ${uptimeShort(node.uptime) || "正常"}`
+              : "已离线"}
           </span>
+          {price && (
+            <span className="rounded-md bg-default-100 px-1.5 py-0.5 font-mono text-default-700">
+              {price}
+            </span>
+          )}
+          {host && (
+            <span
+              className="truncate text-default-400"
+              title={node.cpuName || host}
+            >
+              {host}
+            </span>
+          )}
+        </div>
+        {node.note && (
+          <p
+            className="truncate text-[11px] text-default-500"
+            title={node.note}
+          >
+            {node.note}
+          </p>
         )}
       </div>
 
-      <div className="flex flex-col gap-1.5">
-        <Meter
+      {/* 核心 2×2 指标网格：CPU / 内存 / 硬盘 / 流量 */}
+      <div className="grid grid-cols-2 gap-x-3.5 gap-y-2.5 border-y border-divider/70 py-2.5">
+        <MetricBox
+          barValue={live ? node.cpu : 0}
+          icon={<Cpu className="h-3 w-3 text-sky-500" />}
           label="CPU"
-          title={live && node.cores ? `${node.cores} 核` : undefined}
-          value={live ? node.cpu : undefined}
+          pctValue={
+            live && node.cpu !== undefined ? `${node.cpu.toFixed(1)}%` : "—"
+          }
+          subText={
+            live && node.load
+              ? node.load.map((l) => l.toFixed(2)).join(", ")
+              : node.cores
+                ? `${node.cores} 核`
+                : "—"
+          }
         />
-        <Meter
+        <MetricBox
+          barValue={live ? node.mem : 0}
+          icon={<MemoryStick className="h-3 w-3 text-emerald-500" />}
           label="内存"
-          title={live ? capacity(node.memUsed, node.memTotal) : undefined}
-          value={live ? node.mem : undefined}
+          pctValue={
+            live && node.mem !== undefined ? `${node.mem.toFixed(1)}%` : "—"
+          }
+          subText={
+            live && node.memTotal
+              ? capacity(node.memUsed, node.memTotal) || "—"
+              : "—"
+          }
         />
-        {live && node.swapTotal ? (
-          <Meter
-            label="Swap"
-            title={capacity(node.swapUsed, node.swapTotal)}
-            value={node.swap}
+        <MetricBox
+          barValue={live ? node.disk : 0}
+          icon={<HardDrive className="h-3 w-3 text-amber-500" />}
+          label="硬盘"
+          pctValue={
+            live && node.disk !== undefined ? `${node.disk.toFixed(1)}%` : "—"
+          }
+          subText={
+            live && node.diskTotal
+              ? capacity(node.diskUsed, node.diskTotal) || "—"
+              : "—"
+          }
+        />
+        {showTraffic ? (
+          <MetricBox
+            barValue={quota ? quota.pct : undefined}
+            icon={<Activity className="h-3 w-3 text-indigo-500" />}
+            label="流量"
+            pctValue={
+              quota ? `${quota.pct.toFixed(1)}%` : bytesText(totalMonth)
+            }
+            subText={quota ? quota.text : `本月累计`}
           />
-        ) : null}
-        <Meter
-          label="磁盘"
-          title={live ? capacity(node.diskUsed, node.diskTotal) : undefined}
-          value={live ? node.disk : undefined}
-        />
+        ) : (
+          <MetricBox
+            barValue={live && node.swapTotal ? node.swap : undefined}
+            icon={<Activity className="h-3 w-3 text-indigo-500" />}
+            label="连接"
+            pctValue={live ? `${(node.tcp ?? 0) + (node.udp ?? 0)}` : "—"}
+            subText={live ? `TCP ${node.tcp ?? 0} · UDP ${node.udp ?? 0}` : "—"}
+          />
+        )}
       </div>
 
-      {live && (
-        <>
-          <Sep />
-          <div className="flex flex-col gap-1">
-            {showTraffic && (
-              <>
-                <Row label="网速">
-                  <Up /> {speedText(node.speedUp)} <Down />{" "}
-                  {speedText(node.speedDown)}
-                </Row>
-                <Row label="本月">
-                  <Up /> {bytesText(node.monthUp)} <Down />{" "}
-                  {bytesText(node.monthDown)}
-                </Row>
-                {quota && (
-                  <div
-                    className="grid grid-cols-[2.5rem_minmax(0,1fr)_auto] items-center gap-2.5 text-[13px]"
-                    title="本期已用 / 每月额度"
-                  >
-                    <span className="text-default-500">额度</span>
-                    <Bar value={quota.pct} />
-                    <span className="font-medium tabular-nums">
-                      {quota.text}
-                    </span>
-                  </div>
-                )}
-              </>
-            )}
-            <Row label="连接">
-              <span className="text-default-500">TCP</span> {node.tcp ?? 0}{" "}
-              <span className="text-default-500">UDP</span> {node.udp ?? 0}
-              {node.procs ? (
-                <>
-                  {" "}
-                  <span className="text-default-500">进程</span> {node.procs}
-                </>
-              ) : null}
-            </Row>
-            <Row label="负载">
-              {node.load ? node.load.map((l) => l.toFixed(2)).join(" ") : "—"}
-            </Row>
+      {/* 实时速率 / 本月上下行 / 剩余天数与价值 */}
+      <div className="grid grid-cols-3 gap-2 rounded-lg bg-default-50/70 px-2.5 py-2 text-[11px] dark:bg-default-100/20">
+        <div className="min-w-0 space-y-0.5 tabular-nums">
+          <div className="truncate font-medium text-emerald-600 dark:text-emerald-400">
+            ↑ {live && showTraffic ? speedText(node.speedUp) : "—"}
           </div>
-        </>
-      )}
+          <div className="truncate font-medium text-sky-600 dark:text-sky-400">
+            ↓ {live && showTraffic ? speedText(node.speedDown) : "—"}
+          </div>
+        </div>
+        <div className="min-w-0 space-y-0.5 tabular-nums text-default-600">
+          <div className="truncate">
+            ↑ {showTraffic ? bytesText(node.monthUp) : "—"}
+          </div>
+          <div className="truncate">
+            ↓ {showTraffic ? bytesText(node.monthDown) : "—"}
+          </div>
+        </div>
+        <div className="min-w-0 space-y-0.5 text-right tabular-nums">
+          {remaining !== null ? (
+            <>
+              <div className={`truncate font-medium ${expiryText(remaining)}`}>
+                {remaining < 0 ? "已过期" : `剩 ${remaining} 天`}
+              </div>
+              <div className="truncate text-[10px] text-default-500">
+                {remVal
+                  ? `${currencySymbol(remVal.currency)}${remVal.raw.toFixed(remVal.raw >= 100 ? 0 : 2)}`
+                  : node.expiry}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="truncate text-default-600">
+                TCP {live ? (node.tcp ?? 0) : "—"}
+              </div>
+              <div className="truncate text-[10px] text-default-400">
+                UDP {live ? (node.udp ?? 0) : "—"}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
 
+      {/* 三网 / 区域延迟彩色历史条（Komari 同款） */}
       {node.ping && node.ping.length > 0 && (
-        <>
-          <Sep />
-          <div className="flex flex-col gap-1.5">
-            {node.ping.map((p) => (
-              <PingLine key={p.name} ping={p} />
-            ))}
-          </div>
-        </>
+        <div className="space-y-2">
+          {node.ping.map((p) => (
+            <PingStrip key={p.name} ping={p} />
+          ))}
+        </div>
       )}
 
-      <div className="mt-auto flex flex-col gap-1.5 pt-1">
+      {/* 底部 30 天可用率条 */}
+      <div className="mt-auto space-y-1 pt-1">
         <Days days={days} node={node} />
-        <div className="flex items-center justify-between text-xs text-default-500">
-          <span className="min-w-0 truncate">
-            {days.length} 天
-            {price && <span className="ml-2 text-foreground">{price}</span>}
-            {remaining !== null && (
-              <span className={`ml-2 ${expiryText(remaining)}`}>
-                {remaining < 0 ? "已过期" : `${remaining} 天后到期`}
-              </span>
-            )}
-          </span>
+        <div className="flex items-center justify-between text-[11px] text-default-500">
+          <span>{days.length} 天可用率</span>
           <span
-            className={`tabular-nums ${availabilityText(node.availability.d30)}`}
+            className={`font-semibold tabular-nums ${availabilityText(node.availability.d30)}`}
           >
             {pct(node.availability.d30)}
           </span>
@@ -375,7 +588,6 @@ function Resources({ node, live }: { node: PublicStatusNode; live: boolean }) {
   );
 }
 
-/** Servers listed under one heading (a group or a region). */
 interface Section {
   key: string;
   label: string;
@@ -388,7 +600,6 @@ function NodeTable({
   days,
   showTraffic,
 }: {
-  /** One section without a heading lists the servers plainly. */
   sections: Section[];
   days: string[];
   showTraffic: boolean;
@@ -397,18 +608,18 @@ function NodeTable({
   const showPrice = all.some((n) => priceText(n));
   const columns = 6 + (showTraffic ? 2 : 0) + (showPrice ? 1 : 0);
   const th =
-    "h-10 whitespace-nowrap px-3 text-left text-[13px] font-medium text-default-500";
-  const td = "whitespace-nowrap px-3 py-3 align-middle";
+    "h-10 whitespace-nowrap px-3 text-left text-[12px] font-semibold text-default-500";
+  const td = "whitespace-nowrap px-3 py-2.5 align-middle";
 
   return (
     <Card className="overflow-x-auto">
       <table className="w-full border-collapse text-[13px]">
         <thead>
-          <tr className="border-b border-border">
+          <tr className="border-b border-border bg-default-50/60">
             <th className={`${th} pl-4`}>服务器</th>
             <th className={th}>状态</th>
-            <th className={th}>资源</th>
-            {showTraffic && <th className={th}>网速</th>}
+            <th className={th}>资源负载</th>
+            {showTraffic && <th className={th}>实时速率</th>}
             {showTraffic && <th className={th}>本月流量</th>}
             <th className={th}>TCP / UDP</th>
             <th className={th}>延迟</th>
@@ -419,9 +630,9 @@ function NodeTable({
         {sections.map((section) => (
           <tbody key={section.key}>
             {sections.length > 1 && (
-              <tr className="border-b border-border bg-default-50/60">
+              <tr className="border-b border-border bg-default-50/40">
                 <th
-                  className="px-4 py-2 text-left text-xs font-medium text-default-500"
+                  className="px-4 py-1.5 text-left text-xs font-medium text-default-500"
                   colSpan={columns}
                 >
                   {section.flag && (
@@ -439,25 +650,23 @@ function NodeTable({
               const live = node.online && node.cpu !== undefined;
 
               return (
-                // The name's link stretches over the whole row (::after), so a
-                // row opens like a link: keyboard, middle click, new tab.
                 <tr
                   key={node.id}
                   className="relative border-b border-border last:border-0 hover:bg-default-50"
                 >
                   <td className={`${td} pl-4`}>
                     <a
-                      className="flex items-center gap-2.5 rounded-sm outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-primary"
+                      className="flex items-center gap-2 rounded-sm outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-primary"
                       href={nodeHref(node.id)}
                     >
                       {flag && <span className="text-lg">{flag}</span>}
                       <span className="flex min-w-0 max-w-[13rem] flex-col">
-                        <span className="truncate font-medium" title={name}>
+                        <span className="truncate font-semibold" title={name}>
                           {name}
                         </span>
                         {(hostLine(node) || node.note) && (
                           <span
-                            className="truncate text-xs text-default-500"
+                            className="truncate text-[11px] text-default-500"
                             title={[hostLine(node), node.note]
                               .filter(Boolean)
                               .join(" · ")}
@@ -475,7 +684,7 @@ function NodeTable({
                     <Resources live={live} node={node} />
                   </td>
                   {showTraffic && (
-                    <td className={`${td} tabular-nums`}>
+                    <td className={`${td} tabular-nums text-xs`}>
                       {live ? (
                         <>
                           <div>
@@ -491,7 +700,7 @@ function NodeTable({
                     </td>
                   )}
                   {showTraffic && (
-                    <td className={`${td} tabular-nums`}>
+                    <td className={`${td} tabular-nums text-xs`}>
                       <div>
                         <Up /> {bytesText(node.monthUp)}
                       </div>
@@ -508,7 +717,7 @@ function NodeTable({
                       )}
                     </td>
                   )}
-                  <td className={`${td} tabular-nums`}>
+                  <td className={`${td} tabular-nums text-xs`}>
                     {live ? (
                       <span>
                         {node.tcp ?? 0}
@@ -520,7 +729,7 @@ function NodeTable({
                     )}
                   </td>
                   <td className={td}>
-                    <div className="flex flex-col gap-1">
+                    <div className="flex flex-col gap-1 text-xs">
                       {(node.ping ?? []).map((p) => (
                         <div key={p.name} className="flex items-center gap-1.5">
                           <span
@@ -532,7 +741,7 @@ function NodeTable({
                           <b
                             className={`font-medium tabular-nums ${latencyText(p.ms)}`}
                           >
-                            {p.ms === null ? "超时" : p.ms}
+                            {p.ms === null ? "超时" : `${p.ms}ms`}
                           </b>
                           <RouteTag route={p.route} v6={p.routeV6} />
                         </div>
@@ -543,7 +752,7 @@ function NodeTable({
                     </div>
                   </td>
                   {showPrice && (
-                    <td className={`${td} tabular-nums`}>
+                    <td className={`${td} tabular-nums text-xs`}>
                       {priceText(node) || (
                         <span className="text-default-400">—</span>
                       )}
@@ -555,7 +764,7 @@ function NodeTable({
                         <Days days={days} node={node} />
                       </div>
                       <span
-                        className={`text-xs tabular-nums ${availabilityText(node.availability.d30)}`}
+                        className={`text-xs font-medium tabular-nums ${availabilityText(node.availability.d30)}`}
                       >
                         {pct(node.availability.d30)}
                       </span>
@@ -585,10 +794,10 @@ function storedView(): View {
 export default function StatusPage() {
   const [data, setData] = useState<PublicStatus | null>(null);
   const [error, setError] = useState("");
-  // The panel answered that the page is off, as opposed to failing to answer.
   const [disabled, setDisabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [region, setRegion] = useState("");
+  const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
   const [query, setQuery] = useState("");
   const [view, setView] = useState<View>(storedView);
 
@@ -605,7 +814,6 @@ export default function StatusPage() {
         setError(res.msg || "状态页未开启");
         setDisabled(true);
       } else {
-        // A passing failure: keep what is on screen.
         setError(res.msg || "状态数据暂时不可用");
         setDisabled(false);
       }
@@ -627,7 +835,7 @@ export default function StatusPage() {
   const title = data?.title || siteConfig.name;
 
   useEffect(() => {
-    document.title = `${title} · 服务器状态`;
+    document.title = `${title} · 服务器探针`;
   }, [title]);
 
   const changeView = (v: View) => {
@@ -635,14 +843,12 @@ export default function StatusPage() {
     try {
       localStorage.setItem(VIEW_KEY, v);
     } catch {
-      // Private mode: the choice lasts this visit only.
+      // Private mode
     }
   };
 
   const groupBy = data?.groupBy ?? "region";
 
-  // The groups (the admin's, or regions) in the order the servers are
-  // listed, "其他" last.
   const groups = useMemo(() => {
     const m = new Map<string, { label: string; flag: string; count: number }>();
 
@@ -659,22 +865,79 @@ export default function StatusPage() {
     );
   }, [data, groupBy]);
 
+  const allNodes = data?.nodes ?? [];
+  const offlineCount = useMemo(
+    () => allNodes.filter((n) => !n.online).length,
+    [allNodes],
+  );
+  const highLoadCount = useMemo(
+    () => allNodes.filter(isHighLoad).length,
+    [allNodes],
+  );
+  const expiringCount = useMemo(
+    () => allNodes.filter(isExpiringSoon).length,
+    [allNodes],
+  );
+
+  // Aggregate Komari-style 6-KPI telemetry
+  const agg = useMemo(() => {
+    let memUsed = 0;
+    let memTotal = 0;
+    let diskUsed = 0;
+    let diskTotal = 0;
+    let remValueCNY = 0;
+    let hasRemValue = false;
+
+    for (const n of allNodes) {
+      if (n.online) {
+        memUsed += n.memUsed ?? 0;
+        memTotal += n.memTotal ?? 0;
+        diskUsed += n.diskUsed ?? 0;
+        diskTotal += n.diskTotal ?? 0;
+      }
+      const rv = remainingValue(n);
+
+      if (rv) {
+        hasRemValue = true;
+        remValueCNY += rv.cny;
+      }
+    }
+
+    return {
+      memUsed,
+      memTotal,
+      memPct: memTotal > 0 ? (memUsed / memTotal) * 100 : undefined,
+      diskUsed,
+      diskTotal,
+      diskPct: diskTotal > 0 ? (diskUsed / diskTotal) * 100 : undefined,
+      remValueCNY,
+      hasRemValue,
+    };
+  }, [allNodes]);
+
   const nodes = useMemo(() => {
     const q = query.trim().toLowerCase();
 
-    return (data?.nodes ?? []).filter(
-      (n) =>
-        (!region || groupOf(n, groupBy).key === region) &&
-        (!q ||
-          n.name.toLowerCase().includes(q) ||
-          (n.group ?? "").toLowerCase().includes(q) ||
-          (n.note ?? "").toLowerCase().includes(q)),
-    );
-  }, [data, region, query, groupBy]);
+    return allNodes.filter((n) => {
+      if (region && groupOf(n, groupBy).key !== region) return false;
+      if (quickFilter === "offline" && n.online) return false;
+      if (quickFilter === "highload" && !isHighLoad(n)) return false;
+      if (quickFilter === "expiring" && !isExpiringSoon(n)) return false;
+      if (
+        q &&
+        !n.name.toLowerCase().includes(q) &&
+        !(n.group ?? "").toLowerCase().includes(q) &&
+        !(n.note ?? "").toLowerCase().includes(q)
+      ) {
+        return false;
+      }
 
-  // "全部" with several groups lists them under headings.
+      return true;
+    });
+  }, [allNodes, region, quickFilter, query, groupBy]);
+
   const sections: Section[] = useMemo(() => {
-    if (region || groups.length < 2) {
+    if (region || quickFilter !== "all" || groups.length < 2) {
       return [{ key: "all", label: "", flag: "", nodes }];
     }
 
@@ -686,12 +949,15 @@ export default function StatusPage() {
         nodes: nodes.filter((n) => groupOf(n, groupBy).key === key),
       }))
       .filter((x) => x.nodes.length > 0);
-  }, [groups, nodes, region, groupBy]);
+  }, [groups, nodes, region, quickFilter, groupBy]);
 
   const t = data?.totals;
-  const offline = (data?.nodes ?? []).filter((n) => !n.online);
+  const offline = allNodes.filter((n) => !n.online);
   const [monthV, monthU] = splitBytes(t ? t.monthUp + t.monthDown : 0);
-  const [bwV, bwU] = splitBytes(t ? t.speedUp + t.speedDown : 0);
+  const [upV, upU] = splitBytes(t ? t.speedUp : 0);
+  const [downV, downU] = splitBytes(t ? t.speedDown : 0);
+  const [memUsedV, memUsedU] = splitBytes(agg.memUsed);
+  const [diskUsedV, diskUsedU] = splitBytes(agg.diskUsed);
 
   return (
     <Shell title={title}>
@@ -709,21 +975,27 @@ export default function StatusPage() {
         )
       ) : (
         <>
+          {/* 标题与实时刷新指示 */}
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <h1 className="text-xl font-semibold tracking-tight">服务器状态</h1>
+            <div className="flex items-center gap-2.5">
+              <h1 className="text-xl font-bold tracking-tight">实时监控概览</h1>
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                在线 {t.online} / {t.nodes}
+              </span>
+            </div>
             <div
-              className="flex items-center gap-2 text-[13px] text-default-500"
-              title={`每 ${REFRESH_MS / 1000} 秒自动刷新`}
+              className="flex items-center gap-2 text-xs text-default-500"
+              title={`每 ${REFRESH_MS / 1000} 秒自动实时刷新`}
             >
               {error ? (
                 <Badge title={error} tone="warn">
-                  未刷新
+                  重试中
                 </Badge>
               ) : (
-                <Badge>实时</Badge>
+                <Badge>2s 实时</Badge>
               )}
               <span className="tabular-nums">
-                更新于{" "}
                 {new Date(data.generatedAt).toLocaleTimeString("zh-CN", {
                   hour12: false,
                 })}
@@ -732,140 +1004,208 @@ export default function StatusPage() {
           </div>
 
           {offline.length > 0 && (
-            <div className={`${cardClass} flex gap-3 px-4 py-3.5`} role="alert">
-              <TriangleAlert
-                className="mt-0.5 shrink-0 text-amber-500"
-                size={16}
-              />
-              <div className="min-w-0 text-sm">
-                <div className="font-medium">
+            <div
+              className={`${cardClass} flex items-center gap-3 border-amber-500/40 bg-amber-500/5 px-4 py-2.5`}
+              role="alert"
+            >
+              <TriangleAlert className="shrink-0 text-amber-500" size={16} />
+              <div className="min-w-0 text-xs">
+                <span className="font-semibold text-foreground">
                   {offline.length === 1
-                    ? `${nodeFlag(offline[0])[2]} 已离线`
+                    ? `${nodeFlag(offline[0])[2]} 当前离线`
                     : `${offline.length} 台服务器离线`}
-                </div>
-                <div className="mt-0.5 text-[13px] text-default-500">
+                </span>
+                <span className="ml-2 text-default-500">
                   {offline.length > 1 &&
-                    `${offline.map((n) => nodeFlag(n)[2]).join("、")}。`}
-                  其余 {t.online} 台服务器运行正常。
-                </div>
+                    `${offline.map((n) => nodeFlag(n)[2]).join("、")} · `}
+                  其余 {t.online} 台运行正常
+                </span>
               </div>
             </div>
           )}
 
-          <StatStrip
-            items={[
-              {
-                label: "在线服务器",
-                value: String(t.online),
-                unit: `/ ${t.nodes}`,
-                sub:
-                  t.online === t.nodes
-                    ? "全部在线"
-                    : `${t.nodes - t.online} 台离线`,
-                valueClass:
-                  t.online < t.nodes ? "text-red-600 dark:text-red-400" : "",
-              },
-              ...(data.showTraffic
-                ? [
-                    {
-                      label: "实时带宽",
-                      value: bwV,
-                      unit: `${bwU}/s`,
-                      sub: `↑ ${speedText(t.speedUp)} · ↓ ${speedText(t.speedDown)}`,
-                    },
-                    {
-                      label: "本月流量",
-                      value: monthV,
-                      unit: monthU,
-                      sub: `↑ ${bytesText(t.monthUp)} · ↓ ${bytesText(t.monthDown)}`,
-                    },
-                  ]
-                : []),
-              {
-                label: `${data.days.length} 天可用率`,
-                value:
-                  t.d30 === null ? "—" : t.d30.toFixed(t.d30 >= 100 ? 0 : 2),
-                unit: t.d30 === null ? "" : "%",
-                sub: "所有服务器平均",
-                valueClass: availabilityText(t.d30),
-              },
-            ]}
-          />
-
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold">服务器</h2>
-            <Badge tone="muted">{nodes.length}</Badge>
-            <span className="flex-1" />
-            <input
-              aria-label="筛选服务器"
-              className="order-last h-8 w-full rounded-lg border border-border bg-transparent px-3 text-[13px] outline-none placeholder:text-default-400 focus:border-default-400 sm:order-none sm:w-56"
-              placeholder="筛选服务器…"
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
+          {/* Komari 同款 6-KPI 全局概览条 */}
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+            <KpiCard
+              barPct={agg.memPct}
+              icon={<MemoryStick className="h-4 w-4" />}
+              label="内存用量"
+              sub={
+                agg.memTotal > 0
+                  ? `总量 ${bytesText(agg.memTotal)} (${agg.memPct?.toFixed(1)}%)`
+                  : "等待上报"
+              }
+              unit={memUsedU}
+              value={memUsedV}
             />
-            <Segmented
-              label="视图"
-              options={[
-                {
-                  key: "cards",
-                  label: (
-                    <>
-                      <LayoutGrid size={14} />
-                      卡片
-                    </>
-                  ),
-                },
-                {
-                  key: "list",
-                  label: (
-                    <>
-                      <List size={14} />
-                      列表
-                    </>
-                  ),
-                },
-              ]}
-              value={view}
-              onChange={changeView}
+            <KpiCard
+              barPct={agg.diskPct}
+              icon={<HardDrive className="h-4 w-4" />}
+              label="硬盘用量"
+              sub={
+                agg.diskTotal > 0
+                  ? `总量 ${bytesText(agg.diskTotal)} (${agg.diskPct?.toFixed(1)}%)`
+                  : "等待上报"
+              }
+              unit={diskUsedU}
+              value={diskUsedV}
+            />
+            {agg.hasRemValue ? (
+              <KpiCard
+                icon={<Wallet className="h-4 w-4" />}
+                label="剩余价值"
+                sub={`${data.days.length} 天可用率 ${pct(t.d30)}`}
+                value={`¥${agg.remValueCNY.toLocaleString("zh-CN", {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}`}
+              />
+            ) : (
+              <KpiCard
+                icon={<Server className="h-4 w-4" />}
+                label={`${data.days.length} 天可用率`}
+                sub={`在线 ${t.online} / ${t.nodes} 台`}
+                unit={t.d30 === null ? "" : "%"}
+                value={
+                  t.d30 === null ? "—" : t.d30.toFixed(t.d30 >= 100 ? 0 : 2)
+                }
+                valueClass={availabilityText(t.d30)}
+              />
+            )}
+            <KpiCard
+              icon={<Activity className="h-4 w-4" />}
+              label="本月累计流量"
+              sub={
+                data.showTraffic
+                  ? `↑ ${bytesText(t.monthUp)} · ↓ ${bytesText(t.monthDown)}`
+                  : "流量统计已隐藏"
+              }
+              unit={data.showTraffic ? monthU : ""}
+              value={data.showTraffic ? monthV : "—"}
+            />
+            <KpiCard
+              icon={<ArrowUp className="h-4 w-4 text-emerald-500" />}
+              label="实时上行"
+              sub="所有在线服务器汇总"
+              unit={data.showTraffic ? `${upU}/s` : ""}
+              value={data.showTraffic ? upV : "—"}
+            />
+            <KpiCard
+              icon={<ArrowDown className="h-4 w-4 text-sky-500" />}
+              label="实时下行"
+              sub="所有在线服务器汇总"
+              unit={data.showTraffic ? `${downU}/s` : ""}
+              value={data.showTraffic ? downV : "—"}
             />
           </div>
 
-          {groups.length > 1 && (
-            <nav
-              aria-label={groupBy === "group" ? "按分组筛选" : "按地区筛选"}
-              className="-mt-1 flex flex-wrap gap-1.5"
-            >
-              {[
+          {/* 快捷筛选 + 分组 + 搜索 + 视图切换 */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
                 [
-                  "",
-                  { label: "全部", flag: "", count: data.nodes.length },
-                ] as const,
-                ...groups,
-              ].map(([key, r]) => (
+                  ["all", "全部节点", allNodes.length],
+                  ["offline", "离线", offlineCount],
+                  ["highload", "高负载", highLoadCount],
+                  ["expiring", "即将到期", expiringCount],
+                ] as const
+              ).map(([key, label, count]) => (
                 <button
-                  key={key || "all"}
-                  aria-pressed={region === key}
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
-                    region === key
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-dashed border-border hover:bg-default-100"
+                  key={key}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+                    quickFilter === key && !region
+                      ? "border-primary bg-primary text-primary-foreground shadow-xs"
+                      : "border-border bg-background text-default-600 hover:bg-default-100"
                   }`}
                   type="button"
-                  onClick={() => setRegion(key)}
+                  onClick={() => {
+                    setQuickFilter(key);
+                    setRegion("");
+                  }}
                 >
-                  {r.flag && (
-                    <span className="text-sm leading-none">{r.flag}</span>
-                  )}
-                  {r.label}
-                  <span className="tabular-nums opacity-60">{r.count}</span>
+                  {key === "expiring" && <Clock className="h-3 w-3" />}
+                  <span>{label}</span>
+                  <span className="tabular-nums opacity-70">{count}</span>
                 </button>
               ))}
-            </nav>
-          )}
 
+              {groups.length > 1 && (
+                <>
+                  <span className="mx-1 h-4 w-px bg-border" />
+                  {groups.map(([key, r]) => (
+                    <button
+                      key={key}
+                      className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+                        region === key
+                          ? "border-primary bg-primary/12 text-primary"
+                          : "border-dashed border-border text-default-600 hover:bg-default-100"
+                      }`}
+                      type="button"
+                      onClick={() => {
+                        setRegion(region === key ? "" : key);
+                        setQuickFilter("all");
+                      }}
+                    >
+                      {r.flag && (
+                        <span className="text-sm leading-none">{r.flag}</span>
+                      )}
+                      <span>{r.label}</span>
+                      <span className="tabular-nums opacity-65">{r.count}</span>
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="relative w-44 sm:w-52">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-default-400" />
+                <input
+                  aria-label="搜索服务器"
+                  className="h-8 w-full rounded-lg border border-border bg-background pl-8 pr-3 text-xs outline-none placeholder:text-default-400 focus:border-primary"
+                  placeholder="搜索名称 / 分组 / 备注..."
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
+              <Segmented
+                label="视图"
+                options={[
+                  {
+                    key: "cards",
+                    label: (
+                      <>
+                        <LayoutGrid size={14} />
+                        卡片
+                      </>
+                    ),
+                  },
+                  {
+                    key: "list",
+                    label: (
+                      <>
+                        <List size={14} />
+                        列表
+                      </>
+                    ),
+                  },
+                ]}
+                value={view}
+                onChange={changeView}
+              />
+            </div>
+          </div>
+
+          {/* 服务器列表 / 4列高密度卡片网格 */}
           {nodes.length === 0 ? (
-            <Notice title={query ? "没有匹配的服务器" : "暂无服务器"} />
+            <Notice
+              title={
+                query || quickFilter !== "all" || region
+                  ? "没有符合筛选条件的服务器"
+                  : "暂无服务器"
+              }
+            />
           ) : view === "list" ? (
             <NodeTable
               days={data.days}
@@ -876,7 +1216,7 @@ export default function StatusPage() {
             sections.map((section) => (
               <section key={section.key} className="flex flex-col gap-2.5">
                 {sections.length > 1 && (
-                  <h3 className="flex items-center gap-1.5 pt-1 text-sm font-medium text-default-600">
+                  <h3 className="flex items-center gap-1.5 pt-1 text-sm font-semibold text-default-600">
                     {section.flag && <span>{section.flag}</span>}
                     {section.label}
                     <span className="tabular-nums text-default-400">
@@ -884,9 +1224,7 @@ export default function StatusPage() {
                     </span>
                   </h3>
                 )}
-                {/* As many columns as fit cards at least 18 rem wide: 4 on
-                    a desktop page, so names and latency lines fit. */}
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-3">
+                <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-4">
                   {section.nodes.map((node) => (
                     <NodeCard
                       key={node.id}
@@ -900,12 +1238,11 @@ export default function StatusPage() {
             ))
           )}
 
-          <footer className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-default-500">
+          <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-default-500">
             <span>
-              延迟为最近一次测试，回程每天检测一次 · 点击服务器查看历史 · 按{" "}
-              {data.timezone} 统计 ·{" "}
+              点击卡片查看历史趋势 · 每 2 秒自动同步 · 按 {data.timezone} 统计 ·{" "}
               <a
-                className="text-default-500 underline-offset-2 hover:text-foreground hover:underline"
+                className="text-default-600 underline-offset-2 hover:text-foreground hover:underline"
                 href="https://vpsoso.com/"
                 rel="noopener noreferrer"
                 target="_blank"

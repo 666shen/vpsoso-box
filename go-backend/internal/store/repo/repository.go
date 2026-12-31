@@ -339,9 +339,9 @@ func seedData(db *gorm.DB) {
 	now := time.Now().UnixMilli()
 	seedDefaults := map[string]string{
 		"hide_footer_brand": "false",
-		// Pre-seed the 3 major China carrier TCP-ping points so server,
-		// inbound, and relay latency work out of the box without manual setup.
-		"latency_targets": `[{"name":"广东电信","host":"gd-ct-v4.ip.zstaticcdn.com","port":80,"enabled":true},{"name":"上海联通","host":"sh-cu-v4.ip.zstaticcdn.com","port":80,"enabled":true},{"name":"北京移动","host":"bj-cm-v4.ip.zstaticcdn.com","port":80,"enabled":true}]`,
+		// Keep latency targets empty by default; admins pick provinces from the
+		// 31-province zstaticcdn.com matrix on the Probe page as needed.
+		"latency_targets": `[]`,
 	}
 	if defaultAddr := strings.TrimSpace(os.Getenv("VPSOSO_DEFAULT_PANEL_ADDR")); defaultAddr != "" {
 		seedDefaults["ip"] = defaultAddr

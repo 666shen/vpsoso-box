@@ -3,6 +3,7 @@ import { toast } from "react-hot-toast";
 import { useNavigate } from "react-router-dom";
 import {
   Activity,
+  CheckCircle2,
   ChevronRight,
   Fingerprint,
   GitBranch,
@@ -10,6 +11,7 @@ import {
   KeyRound,
   LogOut,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
   type LucideIcon,
 } from "lucide-react";
@@ -380,8 +382,226 @@ export default function ProfilePage() {
       : []),
   ];
 
-  const account = isH5 ? (
-    // The phone: the account as a card with an initial, as in iOS settings.
+  const desktopAccount = (
+    <div className="space-y-4">
+      {/* 顶部管理员身份 Hero 卡片 */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border bg-content1 p-5 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+        <div className="flex items-center gap-4">
+          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-primary/12 text-xl font-bold text-primary ring-1 ring-primary/25">
+            {(username || "A").slice(0, 1).toUpperCase()}
+          </div>
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="truncate text-lg font-semibold text-foreground">
+                {username}
+              </h2>
+              <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-semibold text-primary">
+                <ShieldCheck className="h-3 w-3" />
+                超级管理员
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-default-500">
+              <span className="inline-flex items-center gap-1 text-success-700 dark:text-success">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                密码认证已启用
+              </span>
+              {passkeyEnabled && (
+                <span>
+                  · 通行证密钥{" "}
+                  <strong className="text-foreground">{passkeyCount}</strong> 个
+                </span>
+              )}
+              {github && (github.enabled || github.bound) && (
+                <span>
+                  · GitHub{" "}
+                  <strong className="text-foreground">
+                    {github.bound ? github.login : "未绑定"}
+                  </strong>
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <Button
+          color="danger"
+          size="sm"
+          startContent={<LogOut className="h-3.5 w-3.5" />}
+          variant="flat"
+          onPress={handleLogout}
+        >
+          退出登录
+        </Button>
+      </div>
+
+      {/* 2×2 安全认证功能卡片 */}
+      <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+        {/* 用户名与密码 */}
+        <div className="flex flex-col justify-between rounded-2xl border border-border bg-content1 p-4 shadow-[0_1px_2px_rgba(60,42,20,0.04)] transition hover:border-primary/35">
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+              <KeyRound className="h-5 w-5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-foreground">
+                  用户名与密码
+                </h3>
+                <span className="rounded-md bg-default-100 px-2 py-0.5 font-mono text-[11px] text-default-600">
+                  {username}
+                </span>
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-default-500">
+                定期更换强密码可有效防止面板被暴力破解。修改完成后当前会话将自动失效，需使用新凭据重新登录。
+              </p>
+            </div>
+          </div>
+          <div className="mt-4 flex justify-end border-t border-divider/60 pt-3">
+            <Button color="primary" size="sm" variant="flat" onPress={onOpen}>
+              修改用户名 / 密码
+            </Button>
+          </div>
+        </div>
+
+        {/* 通行证密钥 Passkey */}
+        <div className="flex flex-col justify-between rounded-2xl border border-border bg-content1 p-4 shadow-[0_1px_2px_rgba(60,42,20,0.04)] transition hover:border-primary/35">
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-secondary/12 text-secondary-700 dark:text-secondary">
+              <Fingerprint className="h-5 w-5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-foreground">
+                  通行证密钥 (Passkey)
+                </h3>
+                <span
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                    passkeyCount > 0
+                      ? "bg-success/12 text-success-700 dark:text-success"
+                      : "bg-default-100 text-default-500"
+                  }`}
+                >
+                  {passkeyEnabled
+                    ? passkeyCount > 0
+                      ? `已绑定 ${passkeyCount} 个`
+                      : "未设置"
+                    : "需 HTTPS 访问"}
+                </span>
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-default-500">
+                通过指纹、面容 ID 或硬件安全密钥实现免密防钓鱼登录（需要通过
+                HTTPS 域名访问面板）。
+              </p>
+            </div>
+          </div>
+          <div className="mt-4 flex justify-end border-t border-divider/60 pt-3">
+            <Button
+              isDisabled={!passkeyEnabled || webView}
+              size="sm"
+              variant="bordered"
+              onPress={() => setOpenLogin("passkey")}
+            >
+              {passkeyEnabled ? "管理通行证密钥" : "当前环境不可用"}
+            </Button>
+          </div>
+        </div>
+
+        {/* GitHub OAuth 登录 */}
+        <div className="flex flex-col justify-between rounded-2xl border border-border bg-content1 p-4 shadow-[0_1px_2px_rgba(60,42,20,0.04)] transition hover:border-primary/35">
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-default-100 text-foreground">
+              <Github className="h-5 w-5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-foreground">
+                  GitHub 快捷登录
+                </h3>
+                <span
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                    github?.bound
+                      ? "bg-success/12 text-success-700 dark:text-success"
+                      : "bg-default-100 text-default-500"
+                  }`}
+                >
+                  {github?.bound
+                    ? `已绑定 ${github.login}`
+                    : github?.enabled
+                      ? "未绑定"
+                      : "未在设置中开启"}
+                </span>
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-default-500">
+                绑定管理员 GitHub 账号后，可在登录页使用 OAuth
+                一键认证；未开启时可前往「网站配置 → 安全与登录」填写 OAuth
+                凭据。
+              </p>
+            </div>
+          </div>
+          <div className="mt-4 flex justify-end gap-2 border-t border-divider/60 pt-3">
+            {github && !webView && (github.enabled || github.bound) ? (
+              <Button
+                size="sm"
+                variant="bordered"
+                onPress={() => setOpenLogin("github")}
+              >
+                {github.bound ? "管理绑定" : "立即绑定 GitHub"}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="light"
+                onPress={() => navigate("/config?section=security")}
+              >
+                前往开启 GitHub 登录 →
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* 安全与快捷入口 */}
+        <div className="flex flex-col justify-between rounded-2xl border border-border bg-content1 p-4 shadow-[0_1px_2px_rgba(60,42,20,0.04)]">
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-success/10 text-success">
+              <ShieldCheck className="h-5 w-5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-foreground">
+                  会话与面板安全建议
+                </h3>
+                <span className="rounded-md bg-success/12 px-2 py-0.5 text-[11px] font-medium text-success-700 dark:text-success">
+                  v{siteConfig.version}
+                </span>
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-default-500">
+                建议避免使用默认账号密码，并在公网部署时配合 HTTPS
+                反代与登录验证码，同时定期在「网站配置 → 备份与恢复」导出备份。
+              </p>
+            </div>
+          </div>
+          <div className="mt-4 flex flex-wrap justify-end gap-2 border-t border-divider/60 pt-3">
+            <Button
+              size="sm"
+              variant="light"
+              onPress={() => navigate("/config?section=security")}
+            >
+              安全与登录设置
+            </Button>
+            <Button
+              size="sm"
+              variant="bordered"
+              onPress={() => navigate("/config?section=backup")}
+            >
+              备份与恢复
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  const account = (
     <div className="list-row flex items-center gap-3 py-3.5">
       <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-foreground text-lg font-semibold text-background">
         {(username || "?").slice(0, 1).toUpperCase()}
@@ -393,36 +613,40 @@ export default function ProfilePage() {
         <span className="block text-[13px] text-default-500">管理员</span>
       </span>
     </div>
-  ) : (
-    <div className="flex items-baseline justify-between gap-3 border-b border-divider px-1 pb-3">
-      <span className="truncate text-sm">{username}</span>
-      <span className="shrink-0 text-xs text-default-400">管理员</span>
-    </div>
   );
   const logoutRow = (
     <button
-      className={`list-row flex w-full items-center gap-3 border-b border-divider px-1 py-3 text-left text-sm text-danger transition-colors hover:bg-default-50 ${isH5 ? "justify-center text-[15px]" : ""}`}
+      className="list-row flex w-full items-center justify-center gap-3 border-b border-divider px-1 py-3 text-left text-[15px] text-danger transition-colors hover:bg-default-50"
       type="button"
       onClick={handleLogout}
     >
-      {!isH5 && <LogOut className="h-4 w-4 shrink-0" strokeWidth={1.75} />}
       退出登录
     </button>
   );
 
   return (
-    <div className="flex min-h-full flex-col px-4 py-6 lg:px-10 lg:py-8">
-      <div className="mx-auto w-full max-w-2xl flex-1">
+    <div className="flex min-h-full flex-col px-3.5 py-3 lg:px-5 lg:py-3.5">
+      <div
+        className={`mx-auto w-full flex-1 ${isH5 ? "max-w-2xl" : "max-w-5xl"}`}
+      >
         <PageHeader
-          description={isH5 ? undefined : "你的账户和登录方式"}
+          description={
+            isH5
+              ? undefined
+              : "管理当前管理员账号、密码安全、通行证密钥与快捷登录"
+          }
           title={isH5 ? "更多" : "账户与登录"}
         />
-        <div className={isH5 ? "space-y-6" : "space-y-8"}>
-          {account}
-          {isH5 && <RowGroup tiles items={shortcuts} title="管理" />}
-          <RowGroup items={securityItems} tiles={isH5} title="登录与安全" />
-          {logoutRow}
-        </div>
+        {isH5 ? (
+          <div className="space-y-6">
+            {account}
+            <RowGroup tiles items={shortcuts} title="管理" />
+            <RowGroup tiles items={securityItems} title="登录与安全" />
+            {logoutRow}
+          </div>
+        ) : (
+          desktopAccount
+        )}
       </div>
 
       {/* The desktop sidebar already shows the version. */}

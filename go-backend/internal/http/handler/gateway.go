@@ -246,6 +246,9 @@ func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reus
 	if conflict, _ := h.repo.GetGatewayRouteByNodeDomain(nodeID, domain); conflict != nil && conflict.InboundID != inboundID {
 		if conflict.InboundID == 0 && gwMode == model.GatewayModeRealitySelf &&
 			(conflict.Mode == model.GatewayModeRealitySelf || conflict.Mode == model.GatewayModeCaddyProxy) {
+			if conflict.Mode == model.GatewayModeCaddyProxy && conflict.UseCFHeaders == 1 {
+				return fmt.Sprintf("域名 %s 已开启 Cloudflare 小黄云（CDN 代理），不可用作 Reality 伪装站，请关闭小黄云或改用其他域名", domain)
+			}
 			adopted = conflict
 		} else if conflict.InboundID == 0 {
 			return fmt.Sprintf("域名 %s 已被该服务器的手动 443 路由（%s）占用，请勿重复使用", domain, conflict.Mode)

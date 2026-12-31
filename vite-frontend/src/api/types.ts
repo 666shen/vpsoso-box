@@ -899,6 +899,44 @@ export interface NeighborScanResponse {
   neighbors: NeighborScanResult[];
 }
 
+export interface SNICheckResult {
+  ok: boolean;
+  domain: string;
+  resolvedIps: string[];
+  behindCloudflare: boolean;
+  pointsToNode: boolean;
+  tls13: boolean;
+  h2: boolean;
+  tlsVersion?: string;
+  alpn?: string;
+  latencyMs?: number;
+  warnings: string[];
+  errors: string[];
+}
+
+export interface InboundDiagnoseStep {
+  key: string;
+  title: string;
+  status: "ok" | "warn" | "fail" | "skip";
+  summary: string;
+  detail?: string;
+}
+
+export interface InboundDiagnoseReport {
+  inboundId: number;
+  inboundName: string;
+  nodeName: string;
+  protocol: string;
+  endpoint: string;
+  kernelType: string;
+  kernelVersion: string;
+  verdict: "ok" | "warn" | "fail";
+  verdictText: string;
+  steps: InboundDiagnoseStep[];
+  suggestions: string[];
+  checkedAt: number;
+}
+
 export interface UnlockProbeItem {
   service: string;
   status: "unlocked" | "partial" | "blocked" | "error";

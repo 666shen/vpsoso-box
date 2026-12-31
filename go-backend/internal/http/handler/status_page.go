@@ -42,7 +42,7 @@ const (
 	statusPageDays      = 30
 	// A node's live figures older than this are not shown.
 	statusLiveMaxAge  = 3 * time.Minute
-	statusCacheMaxAge = 5 * time.Second
+	statusCacheMaxAge = 2 * time.Second
 	// Latency shown per node: this many reference points, this many rounds.
 	statusPingPoints  = 3
 	statusPingSamples = 20

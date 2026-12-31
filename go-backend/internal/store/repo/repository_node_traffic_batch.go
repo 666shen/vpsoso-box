@@ -110,11 +110,21 @@ func trafficDelta(prev model.NodeTrafficBaseline, sample *model.NodeMetric) (int
 // nodeRebooted reports whether the node booted again between the samples:
 // its uptime went back, or its boot time (sample time minus uptime) moved
 // later, which also catches a reboot while the node was offline for longer
-// than it had been up. Without uptimes, a counter going back is taken as a
-// reboot, as before.
+// than it had been up.
+//
+// Safety guards against counter-spike inflation (e.g. adding terabytes of
+// since-boot lifetime traffic on agent upgrade, missing uptime, or NIC switch):
+//  1. Without valid uptimes on BOTH samples, never guess a reboot (a dropped
+//     NIC or agent upgrade resets the baseline cleanly with 0 delta).
+//  2. A reboot between prev and sample is physically impossible if sample.Uptime
+//     exceeds the elapsed wall-clock time since prev (+ slack).
 func nodeRebooted(prev model.NodeTrafficBaseline, sample *model.NodeMetric) bool {
 	if sample.Uptime <= 0 || prev.Uptime <= 0 {
-		return sample.NetInBytes < prev.InBytes || sample.NetOutBytes < prev.OutBytes
+		return false
+	}
+	elapsed := (sample.Timestamp - prev.Timestamp) / 1000
+	if elapsed < 0 || sample.Uptime > elapsed+rebootSlackSeconds {
+		return false
 	}
 	if sample.Uptime < prev.Uptime {
 		return true

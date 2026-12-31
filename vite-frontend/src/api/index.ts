@@ -29,6 +29,8 @@ import type {
   GatewayRouteApiItem,
   GatewayStatusResponse,
   NeighborScanResponse,
+  SNICheckResult,
+  InboundDiagnoseReport,
   UnlockProbeResponse,
   MonitorTunnelApiItem,
   TunnelQualityApiItem,
@@ -1193,6 +1195,18 @@ export const probeInbounds = (ids: number[] = []) =>
     { ids },
     { timeout: 60000 },
   );
+export const diagnoseInbound = (id: number) =>
+  Network.post<InboundDiagnoseReport>(
+    "/inbound/diagnose",
+    { id },
+    { timeout: 35000 },
+  );
+export const checkRealitySNI = (data: {
+  domain: string;
+  nodeId?: number;
+  mode?: string;
+}) =>
+  Network.post<SNICheckResult>("/gateway/sni/check", data, { timeout: 12000 });
 /** Probes the nodes' latency to the reference points now. */
 export const probeNodeLatency = (ids: number[] = []) =>
   Network.post<Record<string, InboundProbe>>(

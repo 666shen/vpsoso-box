@@ -336,9 +336,10 @@ func TestNodeTrafficFromCounters(t *testing.T) {
 	}
 	defer r.Close()
 	s := NewIngestionService(r)
-	s.RecordNodeMetric(7, SystemInfo{BytesReceived: 1000, BytesTransmitted: 500})
-	s.RecordNodeMetric(7, SystemInfo{BytesReceived: 1600, BytesTransmitted: 900})
-	s.RecordNodeMetric(7, SystemInfo{BytesReceived: 100, BytesTransmitted: 50})
+	s.RecordNodeMetric(7, SystemInfo{Uptime: 1000, BytesReceived: 1000, BytesTransmitted: 500})
+	s.RecordNodeMetric(7, SystemInfo{Uptime: 1010, BytesReceived: 1600, BytesTransmitted: 900})
+	// Rebooted: uptime restarted to 5s and counters restarted from 0
+	s.RecordNodeMetric(7, SystemInfo{Uptime: 5, BytesReceived: 100, BytesTransmitted: 50})
 	s.flushNodeMetrics()
 	totals, err := r.NodeTrafficSince(0)
 	if err != nil {

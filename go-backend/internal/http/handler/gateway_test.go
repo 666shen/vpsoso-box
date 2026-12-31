@@ -490,7 +490,7 @@ func TestRealityAdoptsCaddyProxyAndRestoresLosslessly(t *testing.T) {
 		Domain:       "blog.vpsoso.com",
 		Mode:         model.GatewayModeCaddyProxy,
 		BackendPort:  3000,
-		UseCFHeaders: 1,
+		UseCFHeaders: 0,
 		Remark:       "我的博客",
 		Enabled:      1,
 		CreatedTime:  now,
@@ -500,14 +500,35 @@ func TestRealityAdoptsCaddyProxyAndRestoresLosslessly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. A self-hosted Reality inbound adopts the existing real business website:
+	// 0. A real business site with Cloudflare orange-cloud (UseCFHeaders=1) MUST be rejected!
+	cfProxy := model.GatewayRoute{
+		NodeID:       node.ID,
+		InboundID:    0,
+		Domain:       "cf.vpsoso.com",
+		Mode:         model.GatewayModeCaddyProxy,
+		BackendPort:  3001,
+		UseCFHeaders: 1,
+		Remark:       "套了CF的站点",
+		Enabled:      1,
+		CreatedTime:  now,
+		UpdatedTime:  now,
+	}
+	if err := r.SaveGatewayRoute(&cfProxy); err != nil {
+		t.Fatal(err)
+	}
+	cfWarn := h.syncInboundGatewayRoute(node.ID, 100, true, true, "self", "cf.vpsoso.com", 18444, "reality-cf")
+	if !strings.Contains(cfWarn, "Cloudflare") {
+		t.Fatalf("expected Cloudflare orange-cloud rejection, got %q", cfWarn)
+	}
+
+	// 1. A non-CF self-hosted Reality inbound adopts the existing real business website:
 	// Mode upgrades to reality_self, BackendPort becomes Xray :18443, ProxyPort preserves :3000!
 	_ = h.syncInboundGatewayRoute(node.ID, 99, true, true, "self", "blog.vpsoso.com", 18443, "reality-blog")
 	adopted, err := r.GetGatewayRouteByNodeDomain(node.ID, "blog.vpsoso.com")
 	if err != nil || adopted == nil {
 		t.Fatalf("expected adopted route, got %+v err=%v", adopted, err)
 	}
-	if adopted.Mode != model.GatewayModeRealitySelf || adopted.InboundID != 99 || adopted.BackendPort != 18443 || adopted.ProxyPort != 3000 || adopted.UseCFHeaders != 1 || adopted.Remark != "我的博客" {
+	if adopted.Mode != model.GatewayModeRealitySelf || adopted.InboundID != 99 || adopted.BackendPort != 18443 || adopted.ProxyPort != 3000 || adopted.Remark != "我的博客" {
 		t.Fatalf("unexpected adopted real-site Reality route: %+v", adopted)
 	}
 
@@ -517,7 +538,7 @@ func TestRealityAdoptsCaddyProxyAndRestoresLosslessly(t *testing.T) {
 	if err != nil || restored == nil {
 		t.Fatalf("expected real business site preserved after inbound removal, got %+v err=%v", restored, err)
 	}
-	if restored.Mode != model.GatewayModeCaddyProxy || restored.InboundID != 0 || restored.BackendPort != 3000 || restored.ProxyPort != 0 || restored.UseCFHeaders != 1 {
+	if restored.Mode != model.GatewayModeCaddyProxy || restored.InboundID != 0 || restored.BackendPort != 3000 || restored.ProxyPort != 0 {
 		t.Fatalf("expected lossless restore back to caddy_proxy :3000, got %+v", restored)
 	}
 }

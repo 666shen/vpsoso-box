@@ -55,6 +55,7 @@ import { LatencyCell } from "@/components/latency-cell";
 import { RouteModal } from "@/components/route-modal";
 import { LatencyTrendModal } from "@/components/lazy-charts";
 import { ActionSheet } from "@/components/action-sheet";
+import { InboundDiagnoseModal } from "@/pages/inbound/diagnose-modal";
 import { InboundFormModal } from "@/pages/inbound/inbound-form-modal";
 import { ShareModal, copyText } from "@/pages/inbound/share";
 import { TagChips, TagsModal, collectTags } from "@/pages/inbound/tags";
@@ -228,6 +229,7 @@ export default function InboundPage() {
   );
   const [details, setDetails] = useState<InboundApiItem | null>(null);
   const [sharing, setSharing] = useState<InboundApiItem | null>(null);
+  const [diagnosing, setDiagnosing] = useState<InboundApiItem | null>(null);
   const [confirm, setConfirm] = useState<{
     action: ConfirmAction;
     item: InboundApiItem;
@@ -882,6 +884,12 @@ export default function InboundPage() {
             </span>
             {!selectMode && (
               <div className="flex items-center gap-1">
+                <RowActionButton
+                  danger={isAlert}
+                  onPress={() => setDiagnosing(item)}
+                >
+                  诊断
+                </RowActionButton>
                 <RowActionButton onPress={() => setSharing(item)}>
                   分享
                 </RowActionButton>
@@ -1012,6 +1020,12 @@ export default function InboundPage() {
           onClick={(e) => e.stopPropagation()}
         >
           <div className="hidden items-center gap-1 sm:flex">
+            <RowActionButton
+              danger={isAlert}
+              onPress={() => setDiagnosing(item)}
+            >
+              诊断
+            </RowActionButton>
             <RowActionButton onPress={() => setSharing(item)}>
               分享
             </RowActionButton>
@@ -1586,6 +1600,10 @@ export default function InboundPage() {
         nodeId={trendNode?.id ?? null}
         nodeName={trendNode?.name}
         onClose={() => setTrendNode(null)}
+      />
+      <InboundDiagnoseModal
+        inbound={diagnosing}
+        onClose={() => setDiagnosing(null)}
       />
     </AnimatedPage>
   );

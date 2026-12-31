@@ -7,6 +7,7 @@ import type {
   KernelCapabilitiesApiData,
   NeighborScanResult,
   NodeApiItem,
+  SNICheckResult,
 } from "@/api/types";
 
 import {
@@ -47,6 +48,7 @@ import { DROP_NOTICE, savedDespiteDrop } from "./save-recovery";
 import { OutboundIPSelect } from "./outbound-ip-select";
 
 import {
+  checkRealitySNI,
   createInbound,
   getGatewayStatus,
   installGateway,
@@ -134,8 +136,17 @@ export function InboundFormModal({
     Array<{ domain: string; daysLeft?: number }>
   >([]);
   const [realSiteDomains, setRealSiteDomains] = useState<
-    Array<{ domain: string; proxyPort: number; daysLeft?: number }>
+    Array<{
+      domain: string;
+      proxyPort: number;
+      daysLeft?: number;
+      useCfHeaders?: boolean;
+    }>
   >([]);
+  const [sniChecking, setSniChecking] = useState(false);
+  const [sniCheckResult, setSniCheckResult] = useState<SNICheckResult | null>(
+    null,
+  );
   const [selfUiKind, setSelfUiKind] = useState<"real_site" | "static_decoy">(
     "static_decoy",
   );
@@ -219,11 +230,56 @@ export function InboundFormModal({
       lastAutoNameRef.current = "";
       setForm(initial);
       setQuickDecoyDomain("");
+      setSniCheckResult(null);
       setShowAdvanced(advancedOpen(initial));
       setShowAllPresets(false);
     }
     prevOpenRef.current = isOpen;
   }, [isOpen, initial]);
+
+  const runSniCheck = async (
+    rawDomain?: string,
+    modeOverride?: string,
+  ): Promise<SNICheckResult | null> => {
+    const dom = (rawDomain ?? form.sni).trim();
+
+    if (!dom) {
+      toast.error("请先输入伪装域名 (SNI)");
+
+      return null;
+    }
+    const mode =
+      modeOverride ??
+      (form.realityMode === "self"
+        ? selfUiKind === "real_site"
+          ? "real"
+          : "self"
+        : form.realityMode || "manual");
+
+    setSniChecking(true);
+    try {
+      const res = await checkRealitySNI({
+        domain: dom,
+        nodeId: Number(form.nodeId) || undefined,
+        mode,
+      });
+
+      if (res.code === 0 && res.data) {
+        setSniCheckResult(res.data);
+
+        return res.data;
+      }
+      toast.error(res.msg || "SNI 体检失败");
+
+      return null;
+    } catch {
+      toast.error("SNI 体检请求超时");
+
+      return null;
+    } finally {
+      setSniChecking(false);
+    }
+  };
 
   const reloadSelfDomains = async (nid: number) => {
     if (!nid) {
@@ -247,7 +303,7 @@ export function InboundFormModal({
       const staticMap = new Map<string, number | undefined>();
       const realMap = new Map<
         string,
-        { proxyPort: number; daysLeft?: number }
+        { proxyPort: number; daysLeft?: number; useCfHeaders?: boolean }
       >();
 
       if (routesRes.code === 0 && Array.isArray(routesRes.data)) {
@@ -261,6 +317,7 @@ export function InboundFormModal({
             realMap.set(dom, {
               proxyPort: (r.proxyPort ?? 0) > 0 ? r.proxyPort! : r.backendPort,
               daysLeft: days,
+              useCfHeaders: Boolean(r.useCfHeaders),
             });
           } else if (r.mode === "reality_self") {
             staticMap.set(dom, days);
@@ -278,6 +335,7 @@ export function InboundFormModal({
           domain,
           proxyPort: info.proxyPort,
           daysLeft: info.daysLeft,
+          useCfHeaders: info.useCfHeaders,
         })),
       );
     } catch {
@@ -427,7 +485,7 @@ export function InboundFormModal({
         const staticMap = new Map<string, number | undefined>();
         const realMap = new Map<
           string,
-          { proxyPort: number; daysLeft?: number }
+          { proxyPort: number; daysLeft?: number; useCfHeaders?: boolean }
         >();
 
         if (routesRes.code === 0 && Array.isArray(routesRes.data)) {
@@ -442,6 +500,7 @@ export function InboundFormModal({
                 proxyPort:
                   (r.proxyPort ?? 0) > 0 ? r.proxyPort! : r.backendPort,
                 daysLeft: days,
+                useCfHeaders: Boolean(r.useCfHeaders),
               });
             } else if (r.mode === "reality_self") {
               staticMap.set(dom, days);
@@ -459,6 +518,7 @@ export function InboundFormModal({
             domain,
             proxyPort: info.proxyPort,
             daysLeft: info.daysLeft,
+            useCfHeaders: info.useCfHeaders,
           })),
         );
         if (
@@ -513,6 +573,21 @@ export function InboundFormModal({
     }
     setQuickDecoySaving(true);
     try {
+      const checkRes = await checkRealitySNI({
+        domain: dom,
+        nodeId: nid,
+        mode: "real",
+      });
+
+      if (checkRes.code === 0 && checkRes.data?.behindCloudflare) {
+        setSniCheckResult(checkRes.data);
+        toast.error(
+          `域名 ${dom} 已开启 Cloudflare 小黄云（CDN 代理），不可用作 Reality 伪装站，请先关闭小黄云或换用其他域名！`,
+          { duration: 6000 },
+        );
+
+        return;
+      }
       let httpsPort = gwHttpsPort || 444;
       const stRes = await getGatewayStatus(nid, false);
       const agentSt = stRes.code === 0 ? stRes.data?.agent : undefined;
@@ -583,6 +658,21 @@ export function InboundFormModal({
     }
     setQuickDecoySaving(true);
     try {
+      const checkRes = await checkRealitySNI({
+        domain: dom,
+        nodeId: nid,
+        mode: "self",
+      });
+
+      if (checkRes.code === 0 && checkRes.data?.behindCloudflare) {
+        setSniCheckResult(checkRes.data);
+        toast.error(
+          `域名 ${dom} 已开启 Cloudflare 小黄云（CDN 代理），不可用作 Reality 自有伪装站，请切为仅 DNS（灰云）！`,
+          { duration: 6000 },
+        );
+
+        return;
+      }
       // Check if 443 Gateway (Nginx + Caddy) is installed; if not, install automatically first.
       let httpsPort = 444;
       const stRes = await getGatewayStatus(nid, false);
@@ -1037,6 +1127,37 @@ export function InboundFormModal({
     }
     setSaving(true);
     try {
+      if (form.securityType === "reality" && form.sni.trim()) {
+        const sniDom = form.sni.trim().toLowerCase();
+        const cfBlockedReal = realSiteDomains.find(
+          (d) => d.domain === sniDom && d.useCfHeaders,
+        );
+
+        if (form.realityMode === "self" && cfBlockedReal) {
+          toast.error(
+            `真实业务站 ${sniDom} 已开启 Cloudflare 小黄云，不可用作 Reality 伪装站！`,
+            { duration: 5000 },
+          );
+
+          return;
+        }
+        if (form.realityMode === "manual") {
+          const cached =
+            sniCheckResult && sniCheckResult.domain === sniDom
+              ? sniCheckResult
+              : await runSniCheck(sniDom, "manual");
+
+          if (cached && !cached.ok) {
+            toast.error(
+              cached.errors[0] ||
+                `伪装域名 ${sniDom} 体检未通过，请更换支持 TLS 1.3 且未套 CF 的域名`,
+              { duration: 6000 },
+            );
+
+            return;
+          }
+        }
+      }
       const payload = toPayload({
         ...form,
         certMode,
@@ -1918,39 +2039,70 @@ export function InboundFormModal({
                                 {realSiteDomains.map((d) => {
                                   const picked =
                                     form.sni.trim().toLowerCase() === d.domain;
+                                  const isCF = Boolean(d.useCfHeaders);
 
                                   return (
                                     <button
                                       key={d.domain}
                                       className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-xs transition ${
-                                        picked
-                                          ? "border-success bg-success text-white"
-                                          : "border-success/40 bg-content1 text-foreground hover:bg-success/10"
+                                        isCF
+                                          ? "cursor-not-allowed border-danger/35 bg-danger/5 text-danger/80 opacity-75"
+                                          : picked
+                                            ? "border-success bg-success text-white"
+                                            : "border-success/40 bg-content1 text-foreground hover:bg-success/10"
                                       }`}
+                                      disabled={isCF}
+                                      title={
+                                        isCF
+                                          ? "该真实业务站已开启 Cloudflare 小黄云（CDN 代理），不可用作 Reality 伪装站，否则会导致流量异常或节点不通"
+                                          : `点击关联真实业务站 ${d.domain} (:${d.proxyPort})`
+                                      }
                                       type="button"
-                                      onClick={() =>
+                                      onClick={() => {
+                                        if (isCF) {
+                                          toast.error(
+                                            `${d.domain} 已套 CF 小黄云，不可用作 Reality 伪装站`,
+                                          );
+
+                                          return;
+                                        }
+                                        setSniCheckResult(null);
                                         setForm((prev) => ({
                                           ...prev,
                                           sni: d.domain,
                                           reuse443: true,
                                           listen: "127.0.0.1",
                                           realityDest: `127.0.0.1:${gwHttpsPort}`,
-                                        }))
-                                      }
+                                        }));
+                                      }}
                                     >
                                       <span>{d.domain}</span>
                                       <span className="rounded bg-black/10 px-1 text-[10px]">
                                         :{d.proxyPort}
                                       </span>
-                                      {d.daysLeft !== undefined && (
-                                        <span className="text-[10px] opacity-80">
-                                          剩{d.daysLeft}天
+                                      {isCF ? (
+                                        <span className="rounded bg-danger/15 px-1 font-sans text-[10px] font-semibold text-danger">
+                                          CF小黄云·不可用
                                         </span>
+                                      ) : (
+                                        d.daysLeft !== undefined && (
+                                          <span className="text-[10px] opacity-80">
+                                            剩{d.daysLeft}天
+                                          </span>
+                                        )
                                       )}
                                     </button>
                                   );
                                 })}
                               </div>
+                              {realSiteDomains.some((d) => d.useCfHeaders) && (
+                                <p className="text-[11px] text-danger">
+                                  ⚠️ 标记「CF小黄云」的站点流量经过 Cloudflare
+                                  边缘代理，强行用作 Reality
+                                  伪装站会导致握手失败或被偷跑流量，已被禁止选用；请先在
+                                  CF 关闭小黄云（灰云）或新建独立灰云域名。
+                                </p>
+                              )}
                             </div>
                           ) : (
                             <p className="text-[11px] text-default-600">
@@ -2139,7 +2291,20 @@ export function InboundFormModal({
                             ? "已解析到本机的自有域名（对外自动走 443）"
                             : form.realityMode === "neighbor"
                               ? "点上方按钮探测并一键填入邻居域名"
-                              : "支持 TLS 1.3 + H2 的公网域名（默认 yahoo.com）"
+                              : "支持 TLS 1.3 + H2 且未套 CF 的公网域名（默认 yahoo.com）"
+                        }
+                        endContent={
+                          form.sni.trim() ? (
+                            <button
+                              className="shrink-0 rounded-md border border-primary/35 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary transition hover:bg-primary/20 disabled:opacity-50"
+                              disabled={sniChecking}
+                              title="实时检测该域名是否套了 CF 小黄云、是否支持 TLS 1.3 + HTTP/2"
+                              type="button"
+                              onClick={() => void runSniCheck()}
+                            >
+                              {sniChecking ? "体检中..." : "快速体检"}
+                            </button>
+                          ) : undefined
                         }
                         label="伪装域名 (SNI)"
                         placeholder={
@@ -2154,6 +2319,7 @@ export function InboundFormModal({
                         onChange={(e) => {
                           const nextVal = e.target.value;
 
+                          setSniCheckResult(null);
                           setForm((prev) => ({
                             ...prev,
                             sni: nextVal,
@@ -2180,6 +2346,50 @@ export function InboundFormModal({
                         onChange={(e) => set("realityDest", e.target.value)}
                       />
                     </div>
+                    {sniCheckResult &&
+                      sniCheckResult.domain ===
+                        form.sni.trim().toLowerCase() && (
+                        <div
+                          className={`rounded-lg border px-3 py-2 text-xs ${
+                            !sniCheckResult.ok
+                              ? "border-danger/35 bg-danger/8 text-danger"
+                              : sniCheckResult.warnings.length > 0
+                                ? "border-warning/35 bg-warning/8 text-warning-800 dark:text-warning"
+                                : "border-success/35 bg-success/8 text-success-800 dark:text-success"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
+                            <span>
+                              {!sniCheckResult.ok
+                                ? `✗ 域名 ${sniCheckResult.domain} 存在风险，不可用`
+                                : sniCheckResult.warnings.length > 0
+                                  ? `⚠ 域名 ${sniCheckResult.domain} 可用但有提醒`
+                                  : `✓ 域名 ${sniCheckResult.domain} 体检通过（${sniCheckResult.tlsVersion || "TLS 1.3"}${sniCheckResult.h2 ? " + H2" : ""}${sniCheckResult.latencyMs ? ` · ${sniCheckResult.latencyMs}ms` : ""}）`}
+                            </span>
+                            {sniCheckResult.resolvedIps.length > 0 && (
+                              <span className="font-mono text-[10px] opacity-80">
+                                IP: {sniCheckResult.resolvedIps[0]}
+                              </span>
+                            )}
+                          </div>
+                          {sniCheckResult.errors.map((errMsg, idx) => (
+                            <p
+                              key={`e-${idx}`}
+                              className="mt-1 text-[11px] leading-relaxed"
+                            >
+                              • {errMsg}
+                            </p>
+                          ))}
+                          {sniCheckResult.warnings.map((warnMsg, idx) => (
+                            <p
+                              key={`w-${idx}`}
+                              className="mt-1 text-[11px] leading-relaxed"
+                            >
+                              • {warnMsg}
+                            </p>
+                          ))}
+                        </div>
+                      )}
                   </div>
                 )}
 

@@ -9,7 +9,6 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Archive,
   Bell,
-  Gauge,
   Palette,
   RefreshCw,
   Server,
@@ -52,11 +51,6 @@ import {
   markInAppBack,
 } from "@/hooks/useRouteTransition";
 import { NotifySettings, notifySummary } from "@/pages/config/notify-card";
-import {
-  LATENCY_TARGETS_KEY,
-  LatencySettings,
-  latencySummary,
-} from "@/pages/config/latency-card";
 import {
   type ConfigSearchHit,
   ConfigIndex,
@@ -325,7 +319,6 @@ type SectionKey =
   | "appearance"
   | "security"
   | "network"
-  | "latency"
   | "notify"
   | "backup"
   | "system";
@@ -336,7 +329,6 @@ const SECTIONS: Array<[SectionKey, string]> = [
   ["appearance", "外观"],
   ["security", "安全与登录"],
   ["network", "服务器与监控"],
-  ["latency", "延迟测试点"],
   ["notify", "通知"],
   ["backup", "备份与恢复"],
   ["system", "系统与升级"],
@@ -347,7 +339,6 @@ const SECTION_ICONS: Record<SectionKey, React.ReactNode> = {
   appearance: <Palette />,
   security: <Shield />,
   network: <Server />,
-  latency: <Gauge />,
   notify: <Bell />,
   backup: <Archive />,
   system: <RefreshCw />,
@@ -360,9 +351,6 @@ const isSectionKey = (v: string | null): v is SectionKey =>
 // drawn by their own components, by the label they show.
 const SEARCH_EXTRA: Array<[SectionKey, string, string?]> = [
   ["appearance", "主题", "配色、浅色 / 深色"],
-  ["latency", "预设测试点", "名称、地址、端口"],
-  ["latency", "延迟阈值"],
-  ["latency", "丢包阈值"],
   ["notify", "启用通知"],
   ["notify", "Telegram", "机器人令牌、会话 ID"],
   ["notify", "机器人令牌（Bot Token）"],
@@ -380,7 +368,6 @@ const SEARCH_EXTRA: Array<[SectionKey, string, string?]> = [
 
 // 每个分组包含的配置项，用于判断分组是否有未保存的修改
 const SECTION_CONFIG_KEYS: Partial<Record<SectionKey, string[]>> = {
-  latency: [LATENCY_TARGETS_KEY],
   basic: [
     "app_name",
     "ip",
@@ -1629,7 +1616,6 @@ export default function ConfigPage() {
     network: `${tunnelQualitySummary} · 监控保留 ${
       configs.monitor_retention_days || 7
     } 天 · GitHub 加速${onOff("github_proxy_enabled")}`,
-    latency: latencySummary(configs),
     notify: notifySummary(configs),
     backup: importing
       ? "正在导入..."
@@ -1784,14 +1770,6 @@ export default function ConfigPage() {
             {renderItem("monitor_retention_days")}
             {renderItem("github_proxy_enabled")}
             {renderItem("github_proxy_url")}
-          </ConfigSection>
-
-          <ConfigSection
-            {...sectionProps("latency")}
-            summary={summaries.latency}
-            title="延迟测试点"
-          >
-            <LatencySettings configs={configs} onChange={handleConfigChange} />
           </ConfigSection>
 
           <ConfigSection

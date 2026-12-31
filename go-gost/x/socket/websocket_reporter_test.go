@@ -149,6 +149,18 @@ func TestNewWebSocketReporterUsesReducedMetricInterval(t *testing.T) {
 	}
 }
 
+func TestParseDefaultRouteInterface(t *testing.T) {
+	routeTable := strings.Join([]string{
+		"Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT",
+		"docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0",
+		"ens3\t00000000\t010010AC\t0003\t0\t0\t100\t00000000\t0\t0\t0",
+		"eth1\t0000A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0",
+	}, "\n")
+	if got := parseDefaultRouteInterface(routeTable); got != "ens3" {
+		t.Fatalf("expected default route interface ens3, got %q", got)
+	}
+}
+
 func TestFormatWebSocketDialErrorIncludesHTTPStatus(t *testing.T) {
 	err := errors.New("websocket: bad handshake")
 	resp := &http.Response{
