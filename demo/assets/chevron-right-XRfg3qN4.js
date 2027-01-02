@@ -1,0 +1,1 @@
+import{bi as e}from"./index-BtbBV2V5.js";var t=e(`chevron-right`,[[`path`,{d:`m9 18 6-6-6-6`,key:`mthhwq`}]]);export{t};

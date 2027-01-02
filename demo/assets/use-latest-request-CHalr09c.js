@@ -1,0 +1,1 @@
+import{Gi as e,Hi as t}from"./index-BtbBV2V5.js";var n=e(t(),1);function r(e){let t=n.useRef(0);return n.useLayoutEffect(()=>()=>{t.current+=1},[e]),n.useCallback(()=>{let e=++t.current;return()=>e===t.current},[])}export{r as t};
