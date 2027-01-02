@@ -174,8 +174,8 @@ var (
 	// tuneBBRModule loads tcp_bbr at boot, before sysctl sets it.
 	tuneBBRModule   = "/etc/modules-load.d/vpsoso-bbr.conf"
 	legacyBBRModule = "/etc/modules-load.d/flyx-bbr.conf"
-	tuneModprobe  = func(module string) error { return exec.Command("modprobe", module).Run() }
-	tuneWrite     = writeSysctl
+	tuneModprobe    = func(module string) error { return exec.Command("modprobe", module).Run() }
+	tuneWrite       = writeSysctl
 )
 
 func readRAMMB() int64 {

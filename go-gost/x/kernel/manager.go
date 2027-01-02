@@ -81,6 +81,7 @@ func (m *Manager) Restore() {
 	m.restoreOnce.Do(func() {
 		m.restore()
 		m.startGeoUpdater()
+		m.startCertWatcher()
 	})
 }
 

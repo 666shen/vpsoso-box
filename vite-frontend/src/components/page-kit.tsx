@@ -366,6 +366,14 @@ export function SelectionBar({
       </div>
 
       <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+        <button
+          className="h-7 rounded-lg border border-border bg-content1 px-2.5 text-xs font-medium text-default-600 transition hover:border-default-400 hover:bg-surface-subtle hover:text-foreground"
+          type="button"
+          onClick={onExit}
+        >
+          取消
+        </button>
+
         {normalActions.map((a) => (
           <button
             key={a.key}

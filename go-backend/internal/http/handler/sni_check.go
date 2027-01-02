@@ -95,8 +95,23 @@ func tlsVersionLabel(v uint16) string {
 	}
 }
 
-// sniResolveIPs is replaceable in unit tests.
+// sniResolveIPs queries authoritative public DNS (1.1.1.1 -> 8.8.8.8) directly
+// before falling back to the OS resolver so Cloudflare orange/gray cloud toggles
+// take effect within seconds instead of being stuck behind stale 5-min OS cache.
+// Replaceable in unit tests.
 var sniResolveIPs = func(ctx context.Context, host string) ([]net.IP, error) {
+	for _, dnsServer := range []string{"1.1.1.1:53", "8.8.8.8:53"} {
+		r := &net.Resolver{
+			PreferGo: true,
+			Dial: func(dCtx context.Context, network, _ string) (net.Conn, error) {
+				d := net.Dialer{Timeout: 1500 * time.Millisecond}
+				return d.DialContext(dCtx, "udp", dnsServer)
+			},
+		}
+		if ips, err := r.LookupIP(ctx, "ip", host); err == nil && len(ips) > 0 {
+			return ips, nil
+		}
+	}
 	return net.DefaultResolver.LookupIP(ctx, "ip", host)
 }
 

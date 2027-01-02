@@ -35,8 +35,10 @@ type ApplyRequest struct {
 
 // ControlRequest controls native nginx / caddy services on the node.
 type ControlRequest struct {
-	Service string `json:"service"` // "nginx" | "caddy" | "all"
-	Action  string `json:"action"`  // "start" | "stop" | "restart" | "reload"
+	Service string `json:"service"`           // "nginx" | "caddy" | "all"
+	Action  string `json:"action"`            // "start" | "stop" | "restart" | "reload" | "upgrade_caddy" | "upgrade_nginx"
+	Version string `json:"version,omitempty"` // optional target Caddy version (e.g. "v2.10.2")
+	Channel string `json:"channel,omitempty"` // optional Nginx upgrade channel ("distro" | "official")
 }
 
 // StatusReport reports native 443 Gateway health and configuration state.

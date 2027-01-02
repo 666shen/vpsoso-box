@@ -47,7 +47,7 @@ func handleGatewayCommand(cmdType string, data interface{}) (interface{}, error)
 		return m.Control(req)
 
 	case "GatewayListCerts":
-		return gateway.ListCaddyCerts(), nil
+		return map[string]interface{}{"certs": gateway.ListCaddyCerts()}, nil
 
 	case "RealityScanNeighbors":
 		var req scanner.ScanRequest

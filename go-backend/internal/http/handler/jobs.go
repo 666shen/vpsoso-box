@@ -28,6 +28,8 @@ func (h *Handler) StartBackgroundJobs() {
 	h.jobsWG.Add(16)
 	h.jobsMu.Unlock()
 
+	h.loadPersistedNodeRoutes()
+
 	go h.runDailyMaintenanceLoop(ctx)
 	go h.runNodeRenewalCycleLoop(ctx)
 	go h.runMetricsIngestion(ctx)

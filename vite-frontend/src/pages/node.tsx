@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import toast from "react-hot-toast";
-import { LayoutGrid, Sparkles, Table2 } from "lucide-react";
+import { LayoutGrid, Table2 } from "lucide-react";
 import {
   DndContext,
   KeyboardSensor,
@@ -41,7 +41,6 @@ import {
   probeNodeUnlock,
   type ReleaseChannel,
 } from "@/api";
-import { QuickInitModal } from "@/pages/node/quick-init-modal";
 import { RouteModal } from "@/components/route-modal";
 import { LatencyTrendModal } from "@/components/lazy-charts";
 import { LatencyTargetsModal } from "@/pages/node/latency-targets-modal";
@@ -254,7 +253,6 @@ export default function NodePage({
   const [trendNode, setTrendNode] = useState<Node | null>(null);
   const [targetNodes, setTargetNodes] = useState<Node[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
-  const [quickInitOpen, setQuickInitOpen] = useState(false);
   const [batchOpLoading, setBatchOpLoading] = useState<string>("");
   const [batchDeleteModalOpen, setBatchDeleteModalOpen] = useState(false);
   const [batchLoading, setBatchLoading] = useState(false);
@@ -1806,12 +1804,6 @@ export default function NodePage({
           search={currentSearchKeyword}
           onSearch={setCurrentSearchKeyword}
         >
-          {activeTab === "local" && (
-            <ToolbarButton onPress={() => setQuickInitOpen(true)}>
-              <Sparkles className="mr-1 h-3.5 w-3.5 text-primary" />
-              一键向导
-            </ToolbarButton>
-          )}
           {canUseExpiryFilter && (
             <ToolbarButton
               active={nodeFilterMode !== "all"}
@@ -2321,12 +2313,6 @@ export default function NodePage({
         nodes={targetNodes}
         onClose={() => setTargetNodes([])}
         onSaved={() => loadNodes({ silent: true })}
-      />
-      <QuickInitModal
-        isOpen={quickInitOpen}
-        nodes={localNodes}
-        onClose={() => setQuickInitOpen(false)}
-        onDone={() => void loadNodes({ silent: true })}
       />
     </PageShell>
   );

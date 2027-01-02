@@ -12,7 +12,6 @@ import type {
 
 import {
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
   Info,
   Radar,
@@ -23,7 +22,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
 
 import {
-  ACME_DNS_LABELS,
   CERT_MODE_LABELS,
   PROTOCOL_LABELS,
   SECURITY_LABELS,
@@ -80,7 +78,7 @@ interface Props {
   /** All inbounds, to confirm a save whose answer was lost. */
   inbounds: InboundApiItem[];
   initial: InboundForm;
-  onSaved: () => void;
+  onSaved: (createdId?: number) => void;
   onInstallKernel: (nodeId: number, kernelType: string) => void;
 }
 
@@ -111,9 +109,6 @@ function nodeFamilyIP(node: NodeApiItem | undefined, v6: boolean): string {
 
   return "";
 }
-
-/** Templates shown before "更多模板". */
-const PRESETS_SHOWN = 4;
 
 type GatewayInstallState = "loading" | "installed" | "uninstalled" | "unknown";
 
@@ -161,6 +156,7 @@ export function InboundFormModal({
   const [gwHttpPort, setGwHttpPort] = useState(81);
   const [gwHttpsPort, setGwHttpsPort] = useState(444);
   const [gwBlackholePort, setGwBlackholePort] = useState(59999);
+  const [gwCerts, setGwCerts] = useState<GatewayCertItem[]>([]);
   const [gwInstalling, setGwInstalling] = useState(false);
   // Only genuinely advanced/rare fields live inside the folded section.
   const advancedOpen = (f: InboundForm) =>
@@ -171,7 +167,6 @@ export function InboundFormModal({
       f.relayWhitelist ||
       Boolean(f.rateUpMbps || f.rateDownMbps || f.extra.trim()));
   const [showAdvanced, setShowAdvanced] = useState(() => advancedOpen(initial));
-  const [showAllPresets, setShowAllPresets] = useState(false);
   const isEdit = Boolean(initial.id);
   const selectedNode = nodes.find((node) => String(node.id) === form.nodeId);
   const shareV4 = nodeFamilyIP(selectedNode, false);
@@ -179,6 +174,8 @@ export function InboundFormModal({
   const prevOpenRef = useRef(false);
   const nameManuallyEditedRef = useRef(false);
   const lastAutoNameRef = useRef("");
+  const userTouchedCertModeRef = useRef(false);
+  const userTouchedRealityModeRef = useRef(false);
 
   // Auto-generate clean inbound name from server name + protocol/security when creating
   useEffect(() => {
@@ -217,10 +214,11 @@ export function InboundFormModal({
     setInitialKey(initial);
     nameManuallyEditedRef.current = false;
     lastAutoNameRef.current = "";
+    userTouchedCertModeRef.current = false;
+    userTouchedRealityModeRef.current = false;
     setForm(initial);
     setQuickDecoyDomain("");
     setShowAdvanced(advancedOpen(initial));
-    setShowAllPresets(false);
   }
 
   // Always start fresh when reopening the modal (no stale draft carry-over).
@@ -228,11 +226,12 @@ export function InboundFormModal({
     if (isOpen && !prevOpenRef.current) {
       nameManuallyEditedRef.current = false;
       lastAutoNameRef.current = "";
+      userTouchedCertModeRef.current = false;
+      userTouchedRealityModeRef.current = false;
       setForm(initial);
       setQuickDecoyDomain("");
       setSniCheckResult(null);
       setShowAdvanced(advancedOpen(initial));
-      setShowAllPresets(false);
     }
     prevOpenRef.current = isOpen;
   }, [isOpen, initial]);
@@ -266,10 +265,28 @@ export function InboundFormModal({
 
       if (res.code === 0 && res.data) {
         setSniCheckResult(res.data);
+        if (!rawDomain) {
+          if (!res.data.ok) {
+            toast.error(
+              res.data.errors[0] || `域名 ${res.data.domain} 存在风险`,
+              { id: "sni-check", duration: 3500 },
+            );
+          } else if (res.data.warnings.length > 0) {
+            toast(res.data.warnings[0], { id: "sni-check", duration: 3500 });
+          } else {
+            toast.success(
+              `域名 ${res.data.domain} 体检通过（${res.data.tlsVersion || "TLS 1.3"}${res.data.h2 ? " + H2" : ""}）`,
+              { id: "sni-check", duration: 3000 },
+            );
+          }
+        }
 
         return res.data;
       }
-      toast.error(res.msg || "SNI 体检失败");
+      toast.error(res.msg || "SNI 体检失败", {
+        id: "sni-check",
+        duration: 3500,
+      });
 
       return null;
     } catch {
@@ -324,20 +341,50 @@ export function InboundFormModal({
           }
         });
       }
-      setSelfDomains(
-        Array.from(staticMap.entries()).map(([domain, daysLeft]) => ({
+      const staticList = Array.from(staticMap.entries()).map(
+        ([domain, daysLeft]) => ({
           domain,
           daysLeft,
-        })),
+        }),
       );
-      setRealSiteDomains(
-        Array.from(realMap.entries()).map(([domain, info]) => ({
-          domain,
-          proxyPort: info.proxyPort,
-          daysLeft: info.daysLeft,
-          useCfHeaders: info.useCfHeaders,
-        })),
-      );
+      const realList = Array.from(realMap.entries()).map(([domain, info]) => ({
+        domain,
+        proxyPort: info.proxyPort,
+        daysLeft: info.daysLeft,
+        useCfHeaders: info.useCfHeaders,
+      }));
+
+      setSelfDomains(staticList);
+      setRealSiteDomains(realList);
+
+      // 新建 Reality 节点时，若本机已有非 CF 真实业务站或自有静态伪装站，自动优先匹配（与黄金指南保持一致）
+      if (!isEdit && !userTouchedRealityModeRef.current) {
+        const usableReal = realList.find((d) => !d.useCfHeaders);
+        const preferred = usableReal?.domain || staticList[0]?.domain || "";
+
+        if (preferred) {
+          setSelfUiKind(usableReal ? "real_site" : "static_decoy");
+          setForm((prev) => {
+            if (String(prev.nodeId) !== String(nid)) return prev;
+            if (prev.securityType !== "reality") return prev;
+            const defaultSni = caps?.defaults.realitySni || "yahoo.com";
+            const isDefaultManual =
+              prev.realityMode === "manual" &&
+              (!prev.sni.trim() || prev.sni.trim() === defaultSni);
+
+            if (!isDefaultManual) return prev;
+
+            return {
+              ...prev,
+              realityMode: "self",
+              reuse443: true,
+              listen: "127.0.0.1",
+              sni: preferred,
+              realityDest: `127.0.0.1:${gwHttpsPort || 444}`,
+            };
+          });
+        }
+      }
     } catch {
       setSelfDomains([]);
       setRealSiteDomains([]);
@@ -365,12 +412,14 @@ export function InboundFormModal({
   // Detect whether the selected server has native 443 Gateway (Nginx + Caddy) installed
   useEffect(() => {
     const nid = Number(form.nodeId) || 0;
+    const nodeOnline = !selectedNode || selectedNode.status === 1;
 
-    if (!isOpen || !nid) {
+    if (!isOpen || !nid || !nodeOnline) {
       setGwState("unknown");
       setGwHttpPort(81);
       setGwHttpsPort(444);
       setGwBlackholePort(59999);
+      setGwCerts([]);
 
       return;
     }
@@ -389,25 +438,72 @@ export function InboundFormModal({
           const hp = res.data.settings?.httpsPort || 444;
           const bh = res.data.settings?.blackholePort || 59999;
 
+          const certsList = Array.isArray(agent?.certs) ? agent.certs : [];
+
           setGwHttpPort(httpP);
           setGwHttpsPort(hp);
           setGwBlackholePort(bh);
+          setGwCerts(certsList);
           setGwState(installed ? "installed" : "uninstalled");
-          // For brand-new Reality inbounds, align reuse443 cleanly with actual 443 Gateway availability
+          // For brand-new Reality / TLS inbounds, smartly align reuse443, certMode, SNI & Hysteria2 masquerade
           if (!isEdit) {
             setForm((prev) => {
               if (String(prev.nodeId) !== String(nid)) return prev;
-              if (prev.securityType !== "reality") return prev;
-              if (prev.realityMode === "self") return prev;
-              if (installed && !prev.reuse443) {
-                return { ...prev, reuse443: true, listen: "127.0.0.1" };
+              if (prev.securityType === "reality") {
+                if (prev.realityMode === "self") return prev;
+                if (installed && !prev.reuse443) {
+                  return { ...prev, reuse443: true, listen: "127.0.0.1" };
+                }
+                if (!installed && prev.reuse443) {
+                  return {
+                    ...prev,
+                    reuse443: false,
+                    listen: prev.listen === "127.0.0.1" ? "::" : prev.listen,
+                  };
+                }
+
+                return prev;
               }
-              if (!installed && prev.reuse443) {
-                return {
-                  ...prev,
-                  reuse443: false,
-                  listen: prev.listen === "127.0.0.1" ? "::" : prev.listen,
-                };
+              if (prev.securityType === "tls") {
+                const isUdp =
+                  prev.protocol === "hysteria2" || prev.protocol === "tuic";
+
+                if (installed) {
+                  const nextCertMode = userTouchedCertModeRef.current
+                    ? prev.certMode
+                    : "gateway";
+                  const firstCertDomain = certsList[0]?.domain || "";
+                  const nextSni =
+                    isUdp && !prev.sni.trim() && firstCertDomain
+                      ? firstCertDomain
+                      : prev.sni;
+                  const nextMasq =
+                    prev.protocol === "hysteria2" &&
+                    !prev.masquerade.trim() &&
+                    nextSni
+                      ? `https://${nextSni}`
+                      : prev.masquerade;
+
+                  return {
+                    ...prev,
+                    certMode: nextCertMode,
+                    reuse443: true,
+                    port: isUdp ? "443" : prev.port === "443" ? "" : prev.port,
+                    listen: isUdp ? "::" : "127.0.0.1",
+                    sni: nextSni,
+                    masquerade: nextMasq,
+                  };
+                }
+                if (!installed && prev.protocol !== "naive") {
+                  return {
+                    ...prev,
+                    certMode: userTouchedCertModeRef.current
+                      ? prev.certMode
+                      : "gateway",
+                    reuse443: false,
+                    listen: prev.listen === "127.0.0.1" ? "::" : prev.listen,
+                  };
+                }
               }
 
               return prev;
@@ -415,16 +511,20 @@ export function InboundFormModal({
           }
         } else {
           setGwState("unknown");
+          setGwCerts([]);
         }
       })
       .catch(() => {
-        if (alive) setGwState("unknown");
+        if (alive) {
+          setGwState("unknown");
+          setGwCerts([]);
+        }
       });
 
     return () => {
       alive = false;
     };
-  }, [isOpen, isEdit, form.nodeId]);
+  }, [isOpen, isEdit, form.nodeId, selectedNode?.status]);
 
   const handleQuickInstallGateway = async () => {
     const nid = Number(form.nodeId) || 0;
@@ -443,15 +543,31 @@ export function InboundFormModal({
       const res = await installGateway(nid);
 
       if (res.code === 0) {
-        toast.success("443 网关安装完成！现在可以开启「复用 443 端口」了");
+        toast.success("443 网关安装完成！已为你自动启用 443 复用与正规证书");
         setGwState("installed");
-        if (form.securityType === "reality") {
-          setForm((prev) => ({
-            ...prev,
-            reuse443: true,
-            listen: "127.0.0.1",
-          }));
-        }
+        setForm((prev) => {
+          if (prev.securityType === "reality") {
+            return {
+              ...prev,
+              reuse443: true,
+              listen: "127.0.0.1",
+            };
+          }
+          if (prev.securityType === "tls") {
+            const isUdp =
+              prev.protocol === "hysteria2" || prev.protocol === "tuic";
+
+            return {
+              ...prev,
+              certMode: "gateway",
+              reuse443: true,
+              port: isUdp ? "443" : prev.port === "443" ? "" : prev.port,
+              listen: isUdp ? "::" : "127.0.0.1",
+            };
+          }
+
+          return prev;
+        });
       } else {
         toast.error(res.msg || "安装 443 网关失败");
       }
@@ -460,7 +576,7 @@ export function InboundFormModal({
     }
   };
 
-  // Load existing 443 Gateway own decoy domains & Caddy certs for selected node
+  // Load existing 443 Gateway own decoy domains & real business sites using cached gwCerts (avoids duplicate WS RPC!)
   useEffect(() => {
     const nid = Number(form.nodeId) || 0;
 
@@ -472,16 +588,14 @@ export function InboundFormModal({
     }
     let alive = true;
 
-    void Promise.all([listGatewayRoutes(nid), listGatewayCerts(nid)])
-      .then(([routesRes, certsRes]) => {
+    void listGatewayRoutes(nid)
+      .then((routesRes) => {
         if (!alive) return;
         const certMap = new Map<string, number>();
 
-        if (certsRes.code === 0 && Array.isArray(certsRes.data)) {
-          certsRes.data.forEach((c: GatewayCertItem) => {
-            if (c.domain) certMap.set(c.domain.toLowerCase(), c.daysLeft);
-          });
-        }
+        gwCerts.forEach((c) => {
+          if (c.domain) certMap.set(c.domain.toLowerCase(), c.daysLeft);
+        });
         const staticMap = new Map<string, number | undefined>();
         const realMap = new Map<
           string,
@@ -502,31 +616,67 @@ export function InboundFormModal({
                 daysLeft: days,
                 useCfHeaders: Boolean(r.useCfHeaders),
               });
-            } else if (r.mode === "reality_self") {
+            } else if (
+              r.mode === "reality_self" &&
+              !(r.remark || "").startsWith("TLS 证书托管")
+            ) {
               staticMap.set(dom, days);
             }
           });
         }
-        setSelfDomains(
-          Array.from(staticMap.entries()).map(([domain, daysLeft]) => ({
+        const staticList = Array.from(staticMap.entries()).map(
+          ([domain, daysLeft]) => ({
             domain,
             daysLeft,
-          })),
+          }),
         );
-        setRealSiteDomains(
-          Array.from(realMap.entries()).map(([domain, info]) => ({
+        const realList = Array.from(realMap.entries()).map(
+          ([domain, info]) => ({
             domain,
             proxyPort: info.proxyPort,
             daysLeft: info.daysLeft,
             useCfHeaders: info.useCfHeaders,
-          })),
+          }),
         );
+
+        setSelfDomains(staticList);
+        setRealSiteDomains(realList);
+
         if (
           form.realityMode === "self" &&
           form.sni.trim() &&
           realMap.has(form.sni.trim().toLowerCase())
         ) {
           setSelfUiKind("real_site");
+        }
+
+        // 新建 Reality 节点时，若本机已有非 CF 真实业务站或自有静态伪装站，自动优先匹配（与黄金指南保持一致）
+        if (!isEdit && !userTouchedRealityModeRef.current) {
+          const usableReal = realList.find((d) => !d.useCfHeaders);
+          const preferred = usableReal?.domain || staticList[0]?.domain || "";
+
+          if (preferred) {
+            setSelfUiKind(usableReal ? "real_site" : "static_decoy");
+            setForm((prev) => {
+              if (String(prev.nodeId) !== String(nid)) return prev;
+              if (prev.securityType !== "reality") return prev;
+              const defaultSni = caps?.defaults.realitySni || "yahoo.com";
+              const isDefaultManual =
+                prev.realityMode === "manual" &&
+                (!prev.sni.trim() || prev.sni.trim() === defaultSni);
+
+              if (!isDefaultManual) return prev;
+
+              return {
+                ...prev,
+                realityMode: "self",
+                reuse443: true,
+                listen: "127.0.0.1",
+                sni: preferred,
+                realityDest: `127.0.0.1:${gwHttpsPort || 444}`,
+              };
+            });
+          }
         }
       })
       .catch(() => {
@@ -539,7 +689,15 @@ export function InboundFormModal({
     return () => {
       alive = false;
     };
-  }, [isOpen, form.nodeId, form.securityType]);
+  }, [
+    isOpen,
+    isEdit,
+    form.nodeId,
+    form.securityType,
+    gwCerts,
+    gwHttpsPort,
+    caps?.defaults.realitySni,
+  ]);
 
   const handleQuickConfigureRealSite = async () => {
     const nid = Number(form.nodeId) || 0;
@@ -583,7 +741,7 @@ export function InboundFormModal({
         setSniCheckResult(checkRes.data);
         toast.error(
           `域名 ${dom} 已开启 Cloudflare 小黄云（CDN 代理），不可用作 Reality 伪装站，请先关闭小黄云或换用其他域名！`,
-          { duration: 6000 },
+          { id: "sni-cf-err", duration: 3500 },
         );
 
         return;
@@ -668,7 +826,7 @@ export function InboundFormModal({
         setSniCheckResult(checkRes.data);
         toast.error(
           `域名 ${dom} 已开启 Cloudflare 小黄云（CDN 代理），不可用作 Reality 自有伪装站，请切为仅 DNS（灰云）！`,
-          { duration: 6000 },
+          { id: "sni-cf-err", duration: 3500 },
         );
 
         return;
@@ -746,13 +904,30 @@ export function InboundFormModal({
     form.kernelType === "snell" && installedKernel?.version?.startsWith("6.")
       ? "6"
       : "5";
-  // NaïveProxy needs a certificate clients trust, so no self-signed option.
-  const certModes = (kernelInfo?.certModes ?? ["self", "file"]).filter(
-    (m) => !(form.protocol === "naive" && m === "self"),
-  );
+  // 统一精简为 2 种证书模式：443 网关自动签发正规证书（推荐） & 自签证书（NaïveProxy 仅允许正规证书）。
+  // 编辑历史旧配置时保留自定义 file / acme 兼容项，防止存量节点数据丢失。
+  const certModes = useMemo(() => {
+    const base = form.protocol === "naive" ? ["gateway"] : ["gateway", "self"];
+
+    if (
+      isEdit &&
+      (form.certMode === "file" || form.certMode === "acme") &&
+      !base.includes(form.certMode)
+    ) {
+      return [...base, form.certMode];
+    }
+
+    return base;
+  }, [form.protocol, form.certMode, isEdit]);
   const certMode = certModes.includes(form.certMode)
     ? form.certMode
-    : (certModes[0] ?? "self");
+    : (certModes[0] ?? "gateway");
+  const isUdp443Proto =
+    form.protocol === "hysteria2" || form.protocol === "tuic";
+  const isTcp443Reuse =
+    form.reuse443 &&
+    (form.securityType === "reality" ||
+      (form.securityType === "tls" && !isUdp443Proto));
   const pCap = protocolCap(caps, form.kernelType, form.protocol);
   const transports = pCap?.transports ?? [];
   const securities =
@@ -930,11 +1105,7 @@ export function InboundFormModal({
     }
 
     const nid = Number(form.nodeId) || 0;
-    const isUDP443Proto =
-      form.protocol === "hysteria2" || form.protocol === "tuic";
-    const gwActive =
-      gwState === "installed" ||
-      (form.securityType === "reality" && form.reuse443);
+    const gwActive = gwState === "installed" || isTcp443Reuse;
 
     if (gwActive) {
       if (port === 80) {
@@ -946,13 +1117,13 @@ export function InboundFormModal({
         };
       }
       if (port === 443) {
-        if (isUDP443Proto) {
+        if (isUdp443Proto) {
           return {
             level: "ok",
             message: "UDP:443 可与 443 网关 TCP:443 共存，无需担心冲突",
           };
         }
-        if (form.securityType === "reality" && form.reuse443) {
+        if (isTcp443Reuse) {
           return {
             level: "error",
             message:
@@ -960,11 +1131,11 @@ export function InboundFormModal({
             canAutoClear: true,
           };
         }
-        if (form.securityType === "reality") {
+        if (form.securityType === "reality" || form.securityType === "tls") {
           return {
             level: "error",
             message:
-              "端口 443 已被「443 网关 Nginx HTTPS」占用；如需走 443，请开启下方「复用 443 端口」并将此处留空",
+              "端口 443 已被「443 网关 Nginx HTTPS」占用；如需走 443，请开启下方「复用 443」并将此处留空",
             canAutoClear: true,
           };
         }
@@ -1054,12 +1225,18 @@ export function InboundFormModal({
     if (portCheck.level === "error") {
       return portCheck.message;
     }
-    if (
-      form.securityType === "reality" &&
-      form.reuse443 &&
-      gwState === "uninstalled"
-    ) {
-      return "该服务器尚未安装 443 网关：若仅搭建单节点，请关闭「复用 443 端口」并把端口填 443；如需复用 443，请先点击「一键安装 443 网关」";
+    if (isTcp443Reuse && gwState === "uninstalled") {
+      return "该服务器尚未安装 443 网关：若仅搭建单节点，请关闭「复用 443」并把端口填 443；如需复用 443，请先点击上方「一键安装 443 网关」";
+    }
+    if (form.securityType === "tls" && certMode === "gateway") {
+      if (gwState === "uninstalled") {
+        return form.protocol === "naive"
+          ? "NaïveProxy 必须使用正规证书，请先点击上方「一键安装 443 网关」"
+          : "该服务器尚未安装 443 网关：请先点击上方「一键安装 443 网关」，或把证书模式切换为「自动生成自签证书」";
+      }
+      if (!form.sni.trim()) {
+        return "使用 443 网关自动签发正规证书时，请填写已解析到本机的域名 (SNI)";
+      }
     }
     if (
       form.securityType === "tls" &&
@@ -1067,21 +1244,6 @@ export function InboundFormModal({
       !sniOptionalProtocols.includes(form.protocol)
     ) {
       return "TLS 需要填写域名";
-    }
-    if (form.securityType === "tls" && certMode === "acme") {
-      if (!form.sni.trim()) return "自动申请证书需要填写解析到该服务器的域名";
-      const needKey = !(isEdit && form.acmeDnsSet);
-
-      if (form.acmeDns === "cloudflare" && needKey && !form.acmeDnsKey.trim()) {
-        return "请填写 Cloudflare API Token";
-      }
-      if (
-        form.acmeDns === "alidns" &&
-        needKey &&
-        (!form.acmeDnsKey.trim() || !form.acmeDnsSecret.trim())
-      ) {
-        return "请填写阿里云 AccessKey ID 和 Secret";
-      }
     }
     if (form.protocol === "hysteria2" && form.portHopping.trim()) {
       const m = form.portHopping.trim().match(/^(\d+)\s*[-:]\s*(\d+)$/);
@@ -1136,7 +1298,7 @@ export function InboundFormModal({
         if (form.realityMode === "self" && cfBlockedReal) {
           toast.error(
             `真实业务站 ${sniDom} 已开启 Cloudflare 小黄云，不可用作 Reality 伪装站！`,
-            { duration: 5000 },
+            { id: "sni-cf-err", duration: 3500 },
           );
 
           return;
@@ -1191,7 +1353,7 @@ export function InboundFormModal({
         toast.success(isEdit ? "已保存并下发" : "已创建并下发");
       }
       onOpenChange(false);
-      onSaved();
+      onSaved(!isEdit ? res.data?.id : undefined);
     } finally {
       setSaving(false);
     }
@@ -1257,6 +1419,17 @@ export function InboundFormModal({
                   </Select>
                 </div>
 
+                {selectedNode && selectedNode.status !== 1 && (
+                  <div className="flex items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-800 dark:text-warning-300">
+                    <ShieldAlert className="h-4 w-4 shrink-0" />
+                    <span>
+                      当前服务器处于<strong>离线</strong>
+                      状态：无法即时签发 443
+                      网关证书或下发配置，建议先恢复服务器在线后再创建。
+                    </span>
+                  </div>
+                )}
+
                 {form.nodeId && gwState !== "unknown" && (
                   <div
                     className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
@@ -1275,8 +1448,8 @@ export function InboundFormModal({
                         {gwState === "loading"
                           ? "正在检测该服务器 443 网关状态..."
                           : gwState === "installed"
-                            ? "该服务器已安装 443 网关（Nginx + Caddy）：Reality 节点将自动复用 443 端口"
-                            : "该服务器未安装 443 网关：单节点可直接监听 443（无需 Nginx）；如需自建伪装站或多域名共用 443 可一键安装"}
+                            ? "该服务器已安装 443 网关（Nginx + Caddy）：支持 Reality 与 TLS / QUIC 节点自动复用 443 及免费签发正规证书"
+                            : "该服务器未安装 443 网关：单节点可直接监听 443（无需 Nginx）；如需自建伪装站或多协议共用 443 并自动签正规证书可一键安装"}
                       </span>
                     </div>
                     {gwState === "uninstalled" && (
@@ -1314,62 +1487,125 @@ export function InboundFormModal({
 
                 {!isEdit && (
                   <div>
-                    <p className="mb-1.5 text-sm text-default-600">模板</p>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <p className="text-xs font-semibold text-default-600">
+                        协议模板（常用置顶 · 全部展开）
+                      </p>
+                      <span className="text-[11px] text-default-400">
+                        {form.kernelType === "singbox"
+                          ? "sing-box 推荐：Hysteria2 / AnyTLS / Naïve"
+                          : "Xray 推荐：VLESS + Reality + Vision"}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                       {(() => {
                         const all = presetsFor(caps, form.kernelType);
                         const isActive = (p: (typeof all)[number]) =>
                           form.protocol === p.protocol &&
                           form.transportType === p.transport &&
-                          form.securityType === p.security;
-                        // Keep a chosen template in view even when folded.
-                        const folded =
-                          !showAllPresets &&
-                          all.length > PRESETS_SHOWN + 1 &&
-                          !all.slice(PRESETS_SHOWN).some(isActive);
-                        const shown = folded
-                          ? all.slice(0, PRESETS_SHOWN)
-                          : all;
+                          form.securityType === p.security &&
+                          Boolean(p.vlessEnc) === form.vlessEnc &&
+                          (p.protocol !== "vless" ||
+                            p.transport !== "tcp" ||
+                            Boolean(p.vision) === form.flowVision);
 
-                        return (
-                          <>
-                            {shown.map((p) => (
-                              <button
-                                key={p.key}
-                                className={`rounded-lg border px-3 py-2 text-left transition-colors ${
-                                  isActive(p)
-                                    ? "border-foreground"
-                                    : "border-divider hover:bg-default-50"
-                                }`}
-                                type="button"
-                                onClick={() => {
-                                  nameManuallyEditedRef.current = false;
-                                  lastAutoNameRef.current = "";
-                                  setForm((prev) =>
-                                    applyPreset(prev, p, caps, {
-                                      gatewayInstalled: gwState === "installed",
-                                    }),
-                                  );
-                                }}
-                              >
-                                <div className="text-sm">{p.label}</div>
-                                <div className="truncate text-xs text-default-400">
-                                  {p.description}
-                                </div>
-                              </button>
-                            ))}
-                            {folded && (
-                              <button
-                                className="flex items-center gap-1 rounded-lg border border-dashed border-divider px-3 py-2 text-left text-sm text-default-500 transition-colors hover:bg-default-50 hover:text-foreground"
-                                type="button"
-                                onClick={() => setShowAllPresets(true)}
-                              >
-                                更多模板（{all.length - PRESETS_SHOWN}）
-                                <ChevronDown className="h-4 w-4" />
-                              </button>
-                            )}
-                          </>
-                        );
+                        return all.map((p) => {
+                          const active = isActive(p);
+
+                          return (
+                            <button
+                              key={p.key}
+                              className={`rounded-lg border px-2.5 py-1.5 text-left transition-all ${
+                                active
+                                  ? "border-primary bg-primary/10 shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
+                                  : "border-divider bg-content1 hover:border-primary/40 hover:bg-surface-subtle/70"
+                              }`}
+                              title={`${p.label}${p.badge ? ` [${p.badge}]` : ""}\n${p.description}`}
+                              type="button"
+                              onClick={() => {
+                                nameManuallyEditedRef.current = false;
+                                lastAutoNameRef.current = "";
+                                userTouchedCertModeRef.current = false;
+                                userTouchedRealityModeRef.current = false;
+                                setSniCheckResult(null);
+                                setForm((prev) => {
+                                  const next = applyPreset(prev, p, caps, {
+                                    gatewayInstalled: gwState === "installed",
+                                  });
+
+                                  if (gwState === "installed") {
+                                    if (
+                                      (p.protocol === "hysteria2" ||
+                                        p.protocol === "tuic") &&
+                                      gwCerts[0]?.domain
+                                    ) {
+                                      return {
+                                        ...next,
+                                        sni: gwCerts[0].domain,
+                                        masquerade:
+                                          p.protocol === "hysteria2"
+                                            ? `https://${gwCerts[0].domain}`
+                                            : next.masquerade,
+                                      };
+                                    }
+                                    if (p.security === "reality") {
+                                      const usableReal = realSiteDomains.find(
+                                        (d) => !d.useCfHeaders,
+                                      );
+                                      const preferred =
+                                        usableReal?.domain ||
+                                        selfDomains[0]?.domain ||
+                                        "";
+
+                                      if (preferred) {
+                                        setSelfUiKind(
+                                          usableReal
+                                            ? "real_site"
+                                            : "static_decoy",
+                                        );
+
+                                        return {
+                                          ...next,
+                                          realityMode: "self",
+                                          reuse443: true,
+                                          listen: "127.0.0.1",
+                                          sni: preferred,
+                                          realityDest: `127.0.0.1:${gwHttpsPort || 444}`,
+                                        };
+                                      }
+                                    }
+                                  }
+
+                                  return next;
+                                });
+                              }}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span
+                                  className={`truncate text-xs font-semibold ${
+                                    active ? "text-primary" : "text-foreground"
+                                  }`}
+                                >
+                                  {p.label}
+                                </span>
+                                {p.badge && (
+                                  <span
+                                    className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold leading-none ${
+                                      active
+                                        ? "bg-primary/20 text-primary"
+                                        : "bg-default-100 text-default-600"
+                                    }`}
+                                  >
+                                    {p.badge}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 truncate text-[10px] text-default-400">
+                                {p.description}
+                              </div>
+                            </button>
+                          );
+                        });
                       })()}
                     </div>
                   </div>
@@ -1429,12 +1665,10 @@ export function InboundFormModal({
                       }
                       isInvalid={portCheck.level === "error"}
                       label={
-                        form.reuse443 && form.securityType === "reality"
-                          ? "内部转发端口（对外固定 443）"
-                          : "端口"
+                        isTcp443Reuse ? "内部转发端口（对外固定 443）" : "端口"
                       }
                       placeholder={
-                        form.reuse443 && form.securityType === "reality"
+                        isTcp443Reuse
                           ? "留空自动分配（客户端连 443）"
                           : "留空随机"
                       }
@@ -1464,29 +1698,58 @@ export function InboundFormModal({
                 )}
                 {form.securityType === "tls" && (
                   <div className="space-y-3 rounded-lg border border-divider p-3">
-                    <p className="text-sm font-medium">TLS</p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-sm font-medium">TLS 与正规证书</p>
+                      {certMode === "gateway" && gwState === "installed" && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success-700 dark:text-success">
+                          <CheckCircle2 className="h-3 w-3" />
+                          443 网关免 Token 自动签发
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <Input
+                        endContent={
+                          certMode === "gateway" && form.sni.trim() ? (
+                            <button
+                              className="shrink-0 whitespace-nowrap rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20 disabled:opacity-50"
+                              disabled={sniChecking}
+                              type="button"
+                              onClick={() =>
+                                void runSniCheck(undefined, "self")
+                              }
+                            >
+                              {sniChecking ? "检测中..." : "检测解析"}
+                            </button>
+                          ) : undefined
+                        }
                         label="域名 (SNI)"
                         placeholder={
-                          sniOptionalProtocols.includes(form.protocol) &&
-                          certMode === "self"
-                            ? "留空使用 www.bing.com（自签）"
-                            : "node.example.com"
+                          certMode === "gateway"
+                            ? isUdp443Proto
+                              ? "可复用本机已有证书域名，或填新域名"
+                              : "如 anytls.yourdomain.com（独立子域名）"
+                            : sniOptionalProtocols.includes(form.protocol)
+                              ? "留空使用 www.bing.com（自签）"
+                              : "node.example.com"
                         }
                         value={form.sni}
                         variant="bordered"
-                        onChange={(e) => set("sni", e.target.value)}
+                        onChange={(e) => {
+                          set("sni", e.target.value);
+                          setSniCheckResult(null);
+                        }}
                       />
                       <Select
-                        label="证书"
+                        label="证书方式"
                         selectedKeys={[certMode]}
-                        onSelectionChange={(keys) =>
+                        onSelectionChange={(keys) => {
+                          userTouchedCertModeRef.current = true;
                           set(
                             "certMode",
                             String(Array.from(keys)[0] ?? certMode),
-                          )
-                        }
+                          );
+                        }}
                       >
                         {certModes.map((m) => (
                           <SelectItem
@@ -1498,103 +1761,142 @@ export function InboundFormModal({
                         ))}
                       </Select>
                     </div>
-                    {certMode === "acme" && (
-                      <div className="space-y-3">
-                        <p className="text-xs text-default-500">
-                          由 sing-box 向 Let&apos;s Encrypt
-                          申请并自动续期，域名需要解析到该服务器。 HTTP
-                          验证要求服务器 80 端口可从公网访问；用 DNS
-                          验证则不需要。
-                        </p>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <Input
-                            label="邮箱（可选）"
-                            placeholder="用于证书到期提醒"
-                            value={form.acmeEmail}
-                            variant="bordered"
-                            onChange={(e) => set("acmeEmail", e.target.value)}
-                          />
-                          <Select
-                            label="验证方式"
-                            selectedKeys={[form.acmeDns || "http"]}
-                            onSelectionChange={(keys) => {
-                              const v = String(Array.from(keys)[0] ?? "http");
-
-                              setForm((prev) => ({
-                                ...prev,
-                                acmeDns: v === "http" ? "" : v,
-                                acmeDnsKey: "",
-                                acmeDnsSecret: "",
-                                acmeDnsSet: false,
-                              }));
-                            }}
-                          >
-                            {Object.entries(ACME_DNS_LABELS).map(
-                              ([k, label]) => (
-                                <SelectItem key={k || "http"} textValue={label}>
-                                  {label}
-                                </SelectItem>
-                              ),
-                            )}
-                          </Select>
+                    {certMode === "gateway" &&
+                      sniCheckResult &&
+                      sniCheckResult.domain ===
+                        form.sni.trim().toLowerCase() && (
+                        <div
+                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                            sniCheckResult.behindCloudflare
+                              ? "border-danger/40 bg-danger/10 text-danger"
+                              : sniCheckResult.pointsToNode
+                                ? "border-success/35 bg-success/10 text-success-800 dark:text-success"
+                                : "border-warning/35 bg-warning/10 text-warning-800 dark:text-warning-300"
+                          }`}
+                        >
+                          {sniCheckResult.behindCloudflare ? (
+                            <span>
+                              ❌ 检测到 Cloudflare 小黄云（
+                              {sniCheckResult.resolvedIps
+                                .slice(0, 2)
+                                .join(", ")}
+                              ），请先切为仅 DNS（灰云）！
+                            </span>
+                          ) : sniCheckResult.pointsToNode ? (
+                            <span>
+                              ✓ 域名已直连解析到本机（
+                              {sniCheckResult.resolvedIps[0]}），可直接由 443
+                              网关免费签发正规证书！
+                            </span>
+                          ) : (
+                            <span>
+                              ⚠️ 解析 IP：
+                              {sniCheckResult.resolvedIps.length > 0
+                                ? sniCheckResult.resolvedIps
+                                    .slice(0, 2)
+                                    .join(", ")
+                                : "未解析到 IP"}
+                              ，尚未指向本机公网 IP，请先在 DNS 添加 A 记录。
+                            </span>
+                          )}
                         </div>
-                        {form.acmeDns && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <Input
-                              label={
-                                form.acmeDns === "cloudflare"
-                                  ? "API Token"
-                                  : "AccessKey ID"
-                              }
-                              placeholder={
-                                form.acmeDnsSet
-                                  ? "已保存，留空不修改"
-                                  : undefined
-                              }
-                              type="password"
-                              value={form.acmeDnsKey}
-                              variant="bordered"
-                              onChange={(e) =>
-                                set("acmeDnsKey", e.target.value)
-                              }
-                            />
-                            {form.acmeDns === "alidns" && (
-                              <Input
-                                label="AccessKey Secret"
-                                placeholder={
-                                  form.acmeDnsSet
-                                    ? "已保存，留空不修改"
-                                    : undefined
-                                }
-                                type="password"
-                                value={form.acmeDnsSecret}
-                                variant="bordered"
-                                onChange={(e) =>
-                                  set("acmeDnsSecret", e.target.value)
-                                }
-                              />
-                            )}
-                          </div>
+                      )}
+                    {certMode === "gateway" ? (
+                      <div className="space-y-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs">
+                        {gwState === "uninstalled" ? (
+                          <p className="text-warning-700 dark:text-warning">
+                            该服务器尚未安装 443 网关：请先点击上方「一键安装
+                            443 网关」
+                            {form.protocol !== "naive"
+                              ? "，或切换为「自动生成自签证书（无需域名）」。"
+                              : "（NaïveProxy 必须使用正规证书）。"}
+                          </p>
+                        ) : (
+                          <p className="text-default-600">
+                            域名解析到本机（<strong>仅 DNS 灰云</strong>
+                            ）即可：保存时由 443 网关通过{" "}
+                            <span className="font-mono text-foreground">
+                              80→81
+                            </span>{" "}
+                            自动免费签发正规 Let&apos;s Encrypt
+                            证书并永久自动续签，无需 CF API Token，客户端零{" "}
+                            <span className="font-mono">allowInsecure</span>。
+                          </p>
+                        )}
+                        {gwCerts.length > 0 &&
+                          (isUdp443Proto || !form.reuse443) && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              <span className="text-[11px] text-default-500">
+                                点击直接复用本机已有正规证书：
+                              </span>
+                              {gwCerts.map((c) => {
+                                const active =
+                                  form.sni.trim().toLowerCase() ===
+                                  c.domain.toLowerCase();
+
+                                return (
+                                  <button
+                                    key={c.domain}
+                                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] transition ${
+                                      active
+                                        ? "border-primary bg-primary/15 font-semibold text-primary"
+                                        : "border-success/40 bg-success/10 text-foreground hover:bg-success/20"
+                                    }`}
+                                    type="button"
+                                    onClick={() => {
+                                      setForm((prev) => ({
+                                        ...prev,
+                                        sni: c.domain,
+                                        masquerade:
+                                          prev.protocol === "hysteria2" &&
+                                          !prev.masquerade.trim()
+                                            ? `https://${c.domain}`
+                                            : prev.masquerade,
+                                      }));
+                                      toast.success(
+                                        `已复用本机正规证书：${c.domain}`,
+                                      );
+                                    }}
+                                  >
+                                    <span>{c.domain}</span>
+                                    <span className="text-[10px] text-success">
+                                      剩{c.daysLeft}天
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        {!isUdp443Proto && form.reuse443 && (
+                          <p className="text-[11px] text-default-500">
+                            💡 TCP:443 复用按 SNI 分流：请填写
+                            <strong className="text-foreground">
+                              未绑定其他节点或网站的独立子域名
+                            </strong>
+                            （例如{" "}
+                            <span className="font-mono text-foreground">
+                              {form.protocol === "naive"
+                                ? "naive"
+                                : form.protocol === "anytls"
+                                  ? "anytls"
+                                  : "tls"}
+                              .你的域名
+                            </span>
+                            ），保存后自动签发正规证书并打通 443 复用。
+                          </p>
                         )}
                       </div>
-                    )}
-                    {certMode === "file" && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <Input
-                          label="证书路径"
-                          placeholder="/etc/ssl/fullchain.pem"
-                          value={form.certFile}
-                          variant="bordered"
-                          onChange={(e) => set("certFile", e.target.value)}
-                        />
-                        <Input
-                          label="私钥路径"
-                          placeholder="/etc/ssl/privkey.pem"
-                          value={form.keyFile}
-                          variant="bordered"
-                          onChange={(e) => set("keyFile", e.target.value)}
-                        />
-                      </div>
+                    ) : certMode === "self" ? (
+                      <p className="text-[11px] text-default-500">
+                        无需域名即可 1
+                        秒生成，适合临时自用；客户端导入时会自动附加跳过证书校验参数。若有域名强烈建议切换「443
+                        网关自动签发正规证书」。
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-warning-700 dark:text-warning">
+                        当前为旧版自定义证书配置（保留兼容）；推荐直接切换为「443
+                        网关自动签发正规证书」由网关统一托管续签。
+                      </p>
                     )}
                     {form.protocol !== "hysteria2" &&
                       form.protocol !== "tuic" && (
@@ -1704,30 +2006,36 @@ export function InboundFormModal({
                 {(form.protocol === "hysteria2" ||
                   form.protocol === "tuic" ||
                   form.securityType === "tls") && (
-                  <Udp443AndCaddyCertBox
+                  <Port443AndCaddyCertBox
                     form={form}
-                    nodeId={Number(form.nodeId) || 0}
-                    onApplyCert={(cert) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        certMode: "file",
-                        sni: cert.domain,
-                        certFile: cert.certFile,
-                        keyFile: cert.keyFile,
-                      }))
-                    }
-                    onToggleUdp443={(enabled) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        reuse443: enabled,
-                        port: enabled
-                          ? "443"
-                          : prev.port === "443"
-                            ? ""
-                            : prev.port,
-                        listen: enabled ? "::" : prev.listen,
-                      }))
-                    }
+                    isUdpProto={isUdp443Proto}
+                    onToggle443={(enabled) => {
+                      if (isUdp443Proto) {
+                        setForm((prev) => ({
+                          ...prev,
+                          reuse443: enabled,
+                          port: enabled
+                            ? "443"
+                            : prev.port === "443"
+                              ? ""
+                              : prev.port,
+                          listen: enabled ? "::" : prev.listen,
+                        }));
+                      } else {
+                        // TCP + TLS (AnyTLS / NaiveProxy / Trojan / VLESS+TLS):
+                        // 内核监听 127.0.0.1:内部随机端口，Nginx 在 TCP:443 按 SNI 转发，绝不占 443！
+                        setForm((prev) => ({
+                          ...prev,
+                          reuse443: enabled,
+                          listen: enabled
+                            ? "127.0.0.1"
+                            : prev.listen === "127.0.0.1"
+                              ? "::"
+                              : prev.listen,
+                          port: enabled && prev.port === "443" ? "" : prev.port,
+                        }));
+                      }
+                    }}
                   />
                 )}
 
@@ -1757,23 +2065,57 @@ export function InboundFormModal({
                 )}
 
                 {form.protocol === "hysteria2" && (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <Input
-                      description="非客户端访问时返回此网站内容，留空不伪装"
-                      label="伪装网站（可选）"
-                      placeholder="https://www.bing.com"
-                      value={form.masquerade}
-                      variant="bordered"
-                      onChange={(e) => set("masquerade", e.target.value)}
-                    />
-                    <Input
-                      description="UDP 端口跳跃范围（需 nftables）"
-                      label="端口跳跃（可选）"
-                      placeholder="例如 20000-30000"
-                      value={form.portHopping}
-                      variant="bordered"
-                      onChange={(e) => set("portHopping", e.target.value)}
-                    />
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <Input
+                        description="QUIC/HTTP3 探测回落站：密码不对时反代该网页，留空返回 404"
+                        label="伪装网站（可选）"
+                        placeholder={
+                          form.sni.trim()
+                            ? `https://${form.sni.trim()}`
+                            : "https://www.bing.com"
+                        }
+                        value={form.masquerade}
+                        variant="bordered"
+                        onChange={(e) => set("masquerade", e.target.value)}
+                      />
+                      <Input
+                        description="防单端口 UDP 限速（需 nftables），如 20000-30000"
+                        label="端口跳跃（可选）"
+                        placeholder="例如 20000-30000"
+                        value={form.portHopping}
+                        variant="bordered"
+                        onChange={(e) => set("portHopping", e.target.value)}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-divider bg-surface-subtle/60 px-2.5 py-1.5 text-[11px] text-default-500">
+                      <span>
+                        💡 <strong>伪装说明：</strong>与 Reality 不同，Hysteria2
+                        伪装用于响应非法 HTTP/3 探测；可直接复用本机 443
+                        网关伪装站/业务站（表里如一）：
+                      </span>
+                      {gwCerts.map((c) => (
+                        <button
+                          key={`masq-${c.domain}`}
+                          className="rounded border border-primary/35 bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-primary transition hover:bg-primary/20"
+                          type="button"
+                          onClick={() =>
+                            set("masquerade", `https://${c.domain}`)
+                          }
+                        >
+                          https://{c.domain}
+                        </button>
+                      ))}
+                      <button
+                        className="rounded border border-divider bg-content1 px-1.5 py-0.5 font-mono text-[10px] text-default-600 transition hover:border-primary/40 hover:text-foreground"
+                        type="button"
+                        onClick={() =>
+                          set("masquerade", "https://www.bing.com")
+                        }
+                      >
+                        https://www.bing.com
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1925,6 +2267,7 @@ export function InboundFormModal({
                             }`}
                             type="button"
                             onClick={() => {
+                              userTouchedRealityModeRef.current = true;
                               const defaultSni =
                                 caps?.defaults.realitySni || "yahoo.com";
 
@@ -2348,6 +2691,50 @@ export function InboundFormModal({
                         onChange={(e) => set("realityDest", e.target.value)}
                       />
                     </div>
+                    {sniCheckResult &&
+                      sniCheckResult.domain ===
+                        form.sni.trim().toLowerCase() && (
+                        <div
+                          className={`rounded-lg border px-3 py-2 text-xs ${
+                            !sniCheckResult.ok
+                              ? "border-danger/35 bg-danger/8 text-danger"
+                              : sniCheckResult.warnings.length > 0
+                                ? "border-warning/35 bg-warning/8 text-warning-800 dark:text-warning"
+                                : "border-success/35 bg-success/8 text-success-800 dark:text-success"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
+                            <span>
+                              {!sniCheckResult.ok
+                                ? `✗ 域名 ${sniCheckResult.domain} 存在风险，不可用`
+                                : sniCheckResult.warnings.length > 0
+                                  ? `⚠ 域名 ${sniCheckResult.domain} 可用但有提醒`
+                                  : `✓ 域名 ${sniCheckResult.domain} 体检通过（${sniCheckResult.tlsVersion || "TLS 1.3"}${sniCheckResult.h2 ? " + H2" : ""}${sniCheckResult.latencyMs ? ` · ${sniCheckResult.latencyMs}ms` : ""}）`}
+                            </span>
+                            {sniCheckResult.resolvedIps.length > 0 && (
+                              <span className="font-mono text-[10px] opacity-80">
+                                IP: {sniCheckResult.resolvedIps[0]}
+                              </span>
+                            )}
+                          </div>
+                          {sniCheckResult.errors.map((errMsg, idx) => (
+                            <p
+                              key={`e-${idx}`}
+                              className="mt-1 text-[11px] leading-relaxed"
+                            >
+                              • {errMsg}
+                            </p>
+                          ))}
+                          {sniCheckResult.warnings.map((warnMsg, idx) => (
+                            <p
+                              key={`w-${idx}`}
+                              className="mt-1 text-[11px] leading-relaxed"
+                            >
+                              • {warnMsg}
+                            </p>
+                          ))}
+                        </div>
+                      )}
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <Select
                         description="写入通用分享链接的 fp 参数，默认 chrome 适配全平台客户端"
@@ -2407,50 +2794,6 @@ export function InboundFormModal({
                         </div>
                       </div>
                     </div>
-                    {sniCheckResult &&
-                      sniCheckResult.domain ===
-                        form.sni.trim().toLowerCase() && (
-                        <div
-                          className={`rounded-lg border px-3 py-2 text-xs ${
-                            !sniCheckResult.ok
-                              ? "border-danger/35 bg-danger/8 text-danger"
-                              : sniCheckResult.warnings.length > 0
-                                ? "border-warning/35 bg-warning/8 text-warning-800 dark:text-warning"
-                                : "border-success/35 bg-success/8 text-success-800 dark:text-success"
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
-                            <span>
-                              {!sniCheckResult.ok
-                                ? `✗ 域名 ${sniCheckResult.domain} 存在风险，不可用`
-                                : sniCheckResult.warnings.length > 0
-                                  ? `⚠ 域名 ${sniCheckResult.domain} 可用但有提醒`
-                                  : `✓ 域名 ${sniCheckResult.domain} 体检通过（${sniCheckResult.tlsVersion || "TLS 1.3"}${sniCheckResult.h2 ? " + H2" : ""}${sniCheckResult.latencyMs ? ` · ${sniCheckResult.latencyMs}ms` : ""}）`}
-                            </span>
-                            {sniCheckResult.resolvedIps.length > 0 && (
-                              <span className="font-mono text-[10px] opacity-80">
-                                IP: {sniCheckResult.resolvedIps[0]}
-                              </span>
-                            )}
-                          </div>
-                          {sniCheckResult.errors.map((errMsg, idx) => (
-                            <p
-                              key={`e-${idx}`}
-                              className="mt-1 text-[11px] leading-relaxed"
-                            >
-                              • {errMsg}
-                            </p>
-                          ))}
-                          {sniCheckResult.warnings.map((warnMsg, idx) => (
-                            <p
-                              key={`w-${idx}`}
-                              className="mt-1 text-[11px] leading-relaxed"
-                            >
-                              • {warnMsg}
-                            </p>
-                          ))}
-                        </div>
-                      )}
                   </div>
                 )}
 
@@ -2853,7 +3196,11 @@ export function InboundFormModal({
                 isLoading={saving}
                 onPress={submit}
               >
-                {isEdit ? "保存并下发" : "创建并下发"}
+                {saving && form.securityType === "tls" && certMode === "gateway"
+                  ? "签发正规证书并下发中..."
+                  : isEdit
+                    ? "保存并下发"
+                    : "创建并下发"}
               </Button>
             </ModalFooter>
           </>
@@ -3260,100 +3607,40 @@ function RealityNeighborModalTrigger({
   );
 }
 
-function Udp443AndCaddyCertBox({
-  nodeId,
+function Port443AndCaddyCertBox({
   form,
-  onToggleUdp443,
-  onApplyCert,
+  isUdpProto,
+  onToggle443,
 }: {
-  nodeId: number;
   form: InboundForm;
-  onToggleUdp443: (enabled: boolean) => void;
-  onApplyCert: (cert: GatewayCertItem) => void;
+  isUdpProto: boolean;
+  onToggle443: (enabled: boolean) => void;
 }) {
-  const [loading, setLoading] = useState(false);
-  const [certs, setCerts] = useState<GatewayCertItem[]>([]);
-
-  useEffect(() => {
-    setCerts([]);
-  }, [nodeId]);
-
-  const loadCerts = async () => {
-    if (!nodeId) {
-      toast.error("请先选择服务器");
-
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await listGatewayCerts(nodeId);
-
-      if (res.code === 0 && Array.isArray(res.data)) {
-        setCerts(res.data);
-        if (res.data.length === 0) {
-          toast(
-            "该服务器尚未检测到 Caddy 签发的 HTTPS 证书（可先在「443 网关」绑定域名）",
-          );
-        } else {
-          toast.success(
-            `读取到 ${res.data.length} 张本机 Caddy 证书，点击即可一键复用`,
-          );
-        }
-      } else {
-        toast.error(res.msg || "读取证书失败");
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
   return (
-    <div className="space-y-2.5 rounded-lg border border-primary/30 bg-primary/5 p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="text-xs font-semibold text-foreground">
-            sing-box UDP:443 复用 &amp; Caddy 证书直连
-          </p>
-          <p className="text-[11px] text-default-500">
-            Nginx 占 TCP:443，Hysteria2 / TUIC 直听 UDP:443 零冲突，且可直接复用
-            Caddy 签发的 Let&apos;s Encrypt 证书。
-          </p>
-        </div>
-        <Switch
-          isSelected={form.reuse443 && form.port === "443"}
-          size="sm"
-          onValueChange={onToggleUdp443}
-        >
-          <span className="text-xs font-medium">复用 UDP:443</span>
-        </Switch>
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5">
+      <div className="min-w-0 flex-1">
+        <p className="text-xs font-semibold text-foreground">
+          {isUdpProto
+            ? "UDP:443 零冲突复用"
+            : "TCP:443 网关复用（Nginx SNI 分流）"}
+        </p>
+        <p className="mt-0.5 text-[11px] text-default-500">
+          {isUdpProto
+            ? "Nginx 仅占 TCP:443，Hysteria2 / TUIC 直听公网 UDP:443，与 Reality 及网站共用同一域名和证书。"
+            : "开启后内核仅监听 127.0.0.1 内部随机端口，由 443 网关 Nginx 按 SNI 无损分流，外网只需放行 443 端口。"}
+        </p>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          color="primary"
-          isDisabled={!nodeId}
-          isLoading={loading}
-          size="sm"
-          variant="flat"
-          onPress={loadCerts}
-        >
-          一键读取并复用 Caddy 证书
-        </Button>
-        {certs.map((c) => (
-          <button
-            key={c.domain}
-            className="inline-flex items-center gap-1 rounded-md border border-success/40 bg-success/10 px-2 py-1 font-mono text-xs text-foreground transition hover:bg-success/20"
-            title={`证书: ${c.certFile}`}
-            type="button"
-            onClick={() => {
-              onApplyCert(c);
-              toast.success(`已复用 ${c.domain} 的 Caddy 证书`);
-            }}
-          >
-            <span>{c.domain}</span>
-            <span className="text-[10px] text-success">剩{c.daysLeft}天</span>
-          </button>
-        ))}
-      </div>
+      <Switch
+        isSelected={
+          isUdpProto ? form.reuse443 && form.port === "443" : form.reuse443
+        }
+        size="sm"
+        onValueChange={onToggle443}
+      >
+        <span className="text-xs font-medium">
+          {isUdpProto ? "复用 UDP:443" : "复用 TCP:443"}
+        </span>
+      </Switch>
     </div>
   );
 }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -177,6 +178,25 @@ func findCaddyBin() (string, error) {
 }
 
 func installNativeCaddy(ctx context.Context) error {
+	return installNativeCaddyVersion(ctx, caddyVersionTag, false)
+}
+
+var caddyTagPattern = regexp.MustCompile(`^v\d+\.\d+\.\d+([-.][A-Za-z0-9.]+)?$`)
+
+// installNativeCaddyVersion downloads a specific Caddy release to a staged
+// binary, optionally validates the live Caddyfile with the new binary first,
+// backs up the previous binary, and atomically swaps it into place.
+func installNativeCaddyVersion(ctx context.Context, tag string, validateLiveConfig bool) error {
+	tag = strings.TrimSpace(tag)
+	if tag == "" || strings.EqualFold(tag, "latest") {
+		tag = caddyVersionTag
+	}
+	if !strings.HasPrefix(tag, "v") {
+		tag = "v" + tag
+	}
+	if !caddyTagPattern.MatchString(tag) {
+		return fmt.Errorf("无效的 Caddy 版本号: %s", tag)
+	}
 	var arch string
 	switch runtime.GOARCH {
 	case "amd64":
@@ -186,8 +206,8 @@ func installNativeCaddy(ctx context.Context) error {
 	default:
 		return fmt.Errorf("Caddy 不支持当前架构: %s", runtime.GOARCH)
 	}
-	ver := strings.TrimPrefix(caddyVersionTag, "v")
-	url := fmt.Sprintf("https://github.com/caddyserver/caddy/releases/download/%s/caddy_%s_linux_%s.tar.gz", caddyVersionTag, ver, arch)
+	ver := strings.TrimPrefix(tag, "v")
+	url := fmt.Sprintf("https://github.com/caddyserver/caddy/releases/download/%s/caddy_%s_linux_%s.tar.gz", tag, ver, arch)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -200,7 +220,7 @@ func installNativeCaddy(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载 Caddy 失败: HTTP %d", resp.StatusCode)
+		return fmt.Errorf("下载 Caddy %s 失败: HTTP %d", tag, resp.StatusCode)
 	}
 
 	gz, err := gzip.NewReader(resp.Body)
@@ -234,16 +254,103 @@ func installNativeCaddy(ctx context.Context) error {
 				_ = os.Remove(tmpBin)
 				return copyErr
 			}
-			if err := os.Rename(tmpBin, defaultCaddyBinPath); err != nil {
-				_ = os.Remove(tmpBin)
-				return err
-			}
 			extracted = true
 			break
 		}
 	}
 	if !extracted {
 		return fmt.Errorf("Caddy 压缩包内未找到可执行文件")
+	}
+
+	// Preflight: verify the new binary runs and accepts the existing live Caddyfile BEFORE replacing!
+	if out, err := exec.CommandContext(ctx, tmpBin, "version").CombinedOutput(); err != nil {
+		_ = os.Remove(tmpBin)
+		return fmt.Errorf("新版本 Caddy 二进制无法运行: %s", strings.TrimSpace(string(out)))
+	}
+	if validateLiveConfig {
+		if _, err := os.Stat(defaultCaddyfilePath); err == nil {
+			if out, err := exec.CommandContext(ctx, tmpBin, "validate", "--config", defaultCaddyfilePath, "--adapter", "caddyfile").CombinedOutput(); err != nil {
+				_ = os.Remove(tmpBin)
+				return fmt.Errorf("新版本 Caddy %s 配置预检未通过（未影响线上业务）: %s", tag, strings.TrimSpace(string(out)))
+			}
+		}
+	}
+
+	// Backup current binary so we can roll back automatically if service reload/restart fails.
+	if oldBytes, err := os.ReadFile(defaultCaddyBinPath); err == nil && len(oldBytes) > 0 {
+		_ = os.WriteFile(defaultCaddyBinPath+".bak", oldBytes, 0o755)
+	}
+	if err := os.Rename(tmpBin, defaultCaddyBinPath); err != nil {
+		_ = os.Remove(tmpBin)
+		return err
+	}
+	return nil
+}
+
+// upgradeNativeNginx upgrades system Nginx safely without overwriting
+// /etc/nginx/nginx.conf, runs `nginx -t`, and performs a zero-downtime reload.
+func upgradeNativeNginx(ctx context.Context, channel string) error {
+	confBackup, hadConf := readFileBytes(defaultNginxConfPath)
+	restoreConf := func() {
+		if hadConf {
+			_ = os.WriteFile(defaultNginxConfPath, confBackup, 0o644)
+		}
+	}
+	var cmd *exec.Cmd
+	if _, err := exec.LookPath("apt-get"); err == nil {
+		if channel == "official" {
+			// Add official nginx.org stable repository for Debian/Ubuntu (non-interactive, keep local confs)
+			script := `set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq curl gnupg2 ca-certificates lsb-release
+OS_ID=$(. /etc/os-release && echo "$ID")
+CODENAME=$(. /etc/os-release && echo "$VERSION_CODENAME")
+if [ "$OS_ID" = "debian" ] || [ "$OS_ID" = "ubuntu" ]; then
+  curl -fsSL https://nginx.org/keys/nginx_signing.key | gpg --dearmor --yes -o /usr/share/keyrings/nginx-archive-keyring.gpg
+  echo "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] http://nginx.org/packages/${OS_ID} ${CODENAME} nginx" > /etc/apt/sources.list.d/nginx-official.list
+  printf "Package: *\nPin: origin nginx.org\nPin: release o=nginx\nPin-Priority: 900\n" > /etc/apt/preferences.d/99nginx
+  apt-get update -qq
+  apt-get install -y -o Dpkg::Options::="--force-confold" nginx
+else
+  apt-get install -y --only-upgrade -o Dpkg::Options::="--force-confold" nginx libnginx-mod-stream || apt-get install -y -o Dpkg::Options::="--force-confold" nginx
+fi`
+			cmd = exec.CommandContext(ctx, "bash", "-c", script)
+		} else {
+			script := `set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y --only-upgrade -o Dpkg::Options::="--force-confold" nginx libnginx-mod-stream 2>/dev/null || apt-get install -y --only-upgrade -o Dpkg::Options::="--force-confold" nginx`
+			cmd = exec.CommandContext(ctx, "bash", "-c", script)
+		}
+	} else if _, err := exec.LookPath("dnf"); err == nil {
+		cmd = exec.CommandContext(ctx, "dnf", "upgrade", "-y", "nginx")
+	} else if _, err := exec.LookPath("yum"); err == nil {
+		cmd = exec.CommandContext(ctx, "yum", "update", "-y", "nginx")
+	} else if _, err := exec.LookPath("apk"); err == nil {
+		cmd = exec.CommandContext(ctx, "apk", "upgrade", "nginx", "nginx-mod-stream")
+	} else {
+		return fmt.Errorf("未检测到支持的包管理器 (apt/dnf/yum/apk)")
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		restoreConf()
+		return fmt.Errorf("升级 Nginx 失败: %s", strings.TrimSpace(string(out)))
+	}
+	restoreConf()
+	nginxBin, err := findNginxBin()
+	if err != nil {
+		return err
+	}
+	if out, err := exec.CommandContext(ctx, nginxBin, "-t").CombinedOutput(); err != nil {
+		return fmt.Errorf("Nginx 升级后配置预检失败: %s", strings.TrimSpace(string(out)))
+	}
+	// Graceful reload (USR2/HUP via systemd reload or nginx -s reload) keeps active TCP connections alive!
+	if _, err := os.Stat("/run/systemd/system"); err == nil {
+		if err := reloadOrStartService("nginx"); err != nil {
+			return fmt.Errorf("平滑重载 Nginx 失败: %v", err)
+		}
+	} else if out, err := exec.CommandContext(ctx, nginxBin, "-s", "reload").CombinedOutput(); err != nil {
+		return fmt.Errorf("平滑重载 Nginx 失败: %s", strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -612,7 +719,7 @@ func (m *Manager) Control(req ControlRequest) (*StatusReport, error) {
 	if req.Action == "upgrade_caddy" {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 		defer cancel()
-		if err := installNativeCaddy(ctx); err != nil {
+		if err := installNativeCaddyVersion(ctx, req.Version, true); err != nil {
 			m.lastErr = "升级 Caddy 失败: " + err.Error()
 			return nil, fmt.Errorf("%s", m.lastErr)
 		}
@@ -622,9 +729,25 @@ func (m *Manager) Control(req ControlRequest) (*StatusReport, error) {
 		}
 		if _, err := os.Stat("/run/systemd/system"); err == nil {
 			if out, err := exec.Command("systemctl", "restart", "caddy").CombinedOutput(); err != nil {
-				m.lastErr = fmt.Sprintf("重启 Caddy 失败: %s", strings.TrimSpace(string(out)))
+				// Automatic rollback to previous Caddy binary on startup failure!
+				if bak, berr := os.ReadFile(defaultCaddyBinPath + ".bak"); berr == nil && len(bak) > 0 {
+					_ = os.WriteFile(defaultCaddyBinPath, bak, 0o755)
+					_ = exec.Command("systemctl", "restart", "caddy").Run()
+				}
+				m.lastErr = fmt.Sprintf("重启新版本 Caddy 失败（已自动回滚旧版本）: %s", strings.TrimSpace(string(out)))
 				return nil, fmt.Errorf("%s", m.lastErr)
 			}
+		}
+		m.lastErr = ""
+		return m.statusLocked(false), nil
+	}
+
+	if req.Action == "upgrade_nginx" {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel()
+		if err := upgradeNativeNginx(ctx, req.Channel); err != nil {
+			m.lastErr = err.Error()
+			return nil, err
 		}
 		m.lastErr = ""
 		return m.statusLocked(false), nil

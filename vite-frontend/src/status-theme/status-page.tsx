@@ -1,6 +1,28 @@
 import type { PublicStatus, PublicStatusNode, PublicStatusPing } from "@/api";
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  DndContext,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  arrayMove,
+  rectSortingStrategy,
+  useSortable,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Activity,
   ArrowDown,
@@ -9,11 +31,13 @@ import {
   ChevronRight,
   Clock,
   Cpu,
+  GripVertical,
   HardDrive,
   LayoutGrid,
   List,
   Megaphone,
   MemoryStick,
+  RotateCcw,
   Search,
   Server,
   TriangleAlert,
@@ -57,6 +81,43 @@ import { siteConfig } from "@/config/site";
 const REFRESH_MS = 2_000;
 const VIEW_KEY = "flyx-status:view";
 const COLS_KEY = "vpsoso-status:cols";
+const ORDER_KEY = "vpsoso-status:order";
+
+function storedOrder(): number[] {
+  try {
+    const raw = localStorage.getItem(ORDER_KEY);
+
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+
+    return Array.isArray(parsed)
+      ? parsed.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+async function persistAdminNodeOrder(ids: number[]): Promise<void> {
+  try {
+    const token = localStorage.getItem("token");
+
+    if (!token) return;
+    await fetch("/api/v1/config/update-single", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: token,
+      },
+      body: JSON.stringify({
+        name: "status_page_node_order",
+        value: ids.join(","),
+      }),
+    });
+  } catch {
+    // non-admin or network error; local order still applies smoothly
+  }
+}
 
 type View = "cards" | "list";
 type QuickFilter = "all" | "offline" | "highload" | "expiring";
@@ -381,10 +442,20 @@ function MetricBox({
 function NodeCard({
   node,
   showTraffic,
+  sortable,
 }: {
   node: PublicStatusNode;
   showTraffic: boolean;
+  sortable?: boolean;
 }) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: node.id, disabled: !sortable });
   const [flag, , name] = nodeFlag(node);
   const live = node.online && node.cpu !== undefined;
   const remaining = node.expiry ? daysUntil(node.expiry) : null;
@@ -393,186 +464,214 @@ function NodeCard({
   const price = priceText(node);
   const totalMonth = (node.monthUp ?? 0) + (node.monthDown ?? 0);
 
+  const style: React.CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    zIndex: isDragging ? 30 : undefined,
+  };
+
   return (
-    <a
-      className={`${cardClass} group flex min-w-0 flex-col gap-3.5 p-4 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_32px_rgba(30,64,120,0.1)] ${
-        node.online ? "" : "opacity-75"
-      }`}
-      href={nodeHref(node.id)}
+    <div
+      ref={setNodeRef}
+      className={`min-w-0 rounded-2xl ${
+        sortable ? "touch-none cursor-grab active:cursor-grabbing" : ""
+      } ${isDragging ? "scale-[1.02] shadow-2xl opacity-90" : ""}`}
+      style={style}
+      {...(sortable ? attributes : {})}
+      {...(sortable ? listeners : {})}
     >
-      {/* 头部：在线指示灯 + 名称 + 精致 SVG 系统图标 + 国旗 */}
-      <div className="space-y-2">
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="relative flex h-2 w-2 shrink-0">
-              {node.online && (
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-55" />
+      <a
+        className={`${cardClass} group flex h-full min-w-0 flex-col gap-3.5 p-4 transition-shadow duration-200 hover:shadow-[0_12px_32px_rgba(30,64,120,0.1)] ${
+          node.online ? "" : "opacity-75"
+        }`}
+        draggable={false}
+        href={nodeHref(node.id)}
+        onClick={(e) => {
+          if (isDragging) e.preventDefault();
+        }}
+      >
+        {/* 头部：在线指示灯 + 名称 + 精致 SVG 系统图标 + 国旗 */}
+        <div className="space-y-2">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              {sortable && (
+                <GripVertical
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0 text-slate-400/70 transition-colors group-hover:text-primary"
+                />
               )}
-              <span
-                className={`relative inline-flex h-2 w-2 rounded-full ${
-                  node.online ? "bg-emerald-500" : "bg-rose-500"
-                }`}
-              />
-            </span>
-            <h3 className="truncate text-[15px] font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-              {name}
-            </h3>
+              <span className="relative flex h-2 w-2 shrink-0">
+                {node.online && (
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-55" />
+                )}
+                <span
+                  className={`relative inline-flex h-2 w-2 rounded-full ${
+                    node.online ? "bg-emerald-500" : "bg-rose-500"
+                  }`}
+                />
+              </span>
+              <h3 className="truncate text-[15px] font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+                {name}
+              </h3>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <OsIcon className="h-4 w-4 shrink-0" os={node.os} />
+              {flag && <span className="text-[17px] leading-none">{flag}</span>}
+            </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <OsIcon className="h-4 w-4 shrink-0" os={node.os} />
-            {flag && <span className="text-[17px] leading-none">{flag}</span>}
+
+          {/* 轻柔胶囊行：在线天数 + 价格 */}
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span
+              className={`rounded-md px-2 py-0.5 font-medium tabular-nums ${
+                node.online
+                  ? "bg-slate-100/90 text-slate-600 dark:bg-slate-800/80 dark:text-slate-300"
+                  : "bg-rose-500/12 text-rose-600 dark:text-rose-400"
+              }`}
+            >
+              {node.online
+                ? `在线 ${uptimeShort(node.uptime) || "正常"}`
+                : "已离线"}
+            </span>
+            {price && (
+              <span className="rounded-md bg-slate-100/90 px-2 py-0.5 font-medium tabular-nums text-slate-600 dark:bg-slate-800/80 dark:text-slate-300">
+                {price}
+              </span>
+            )}
           </div>
         </div>
 
-        {/* 轻柔胶囊行：在线天数 + 价格 */}
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span
-            className={`rounded-md px-2 py-0.5 font-medium tabular-nums ${
-              node.online
-                ? "bg-slate-100/90 text-slate-600 dark:bg-slate-800/80 dark:text-slate-300"
-                : "bg-rose-500/12 text-rose-600 dark:text-rose-400"
-            }`}
-          >
-            {node.online
-              ? `在线 ${uptimeShort(node.uptime) || "正常"}`
-              : "已离线"}
-          </span>
-          {price && (
-            <span className="rounded-md bg-slate-100/90 px-2 py-0.5 font-medium tabular-nums text-slate-600 dark:bg-slate-800/80 dark:text-slate-300">
-              {price}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* 核心 2×2 四色语义进度网格：CPU / 内存 / 硬盘 / 流量 */}
-      <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-        <MetricBox
-          barColor="bg-sky-400"
-          barValue={live ? node.cpu : 0}
-          icon={<Cpu className="h-3.5 w-3.5 text-sky-500" />}
-          label="CPU"
-          pctValue={
-            live && node.cpu !== undefined ? `${node.cpu.toFixed(1)}%` : "—"
-          }
-          subText={
-            live && node.load
-              ? node.load.map((l) => l.toFixed(2)).join(", ")
-              : node.cores
-                ? `${node.cores} 核`
-                : "—"
-          }
-        />
-        <MetricBox
-          barColor="bg-emerald-500"
-          barValue={live ? node.mem : 0}
-          icon={<MemoryStick className="h-3.5 w-3.5 text-emerald-500" />}
-          label="内存"
-          pctValue={
-            live && node.mem !== undefined ? `${node.mem.toFixed(1)}%` : "—"
-          }
-          subText={
-            live && node.memTotal
-              ? capacity(node.memUsed, node.memTotal) || "—"
-              : "—"
-          }
-        />
-        <MetricBox
-          barColor="bg-amber-500"
-          barValue={live ? node.disk : 0}
-          icon={<HardDrive className="h-3.5 w-3.5 text-amber-500" />}
-          label="硬盘"
-          pctValue={
-            live && node.disk !== undefined ? `${node.disk.toFixed(1)}%` : "—"
-          }
-          subText={
-            live && node.diskTotal
-              ? capacity(node.diskUsed, node.diskTotal) || "—"
-              : "—"
-          }
-        />
-        {showTraffic ? (
+        {/* 核心 2×2 四色语义进度网格：CPU / 内存 / 硬盘 / 流量 */}
+        <div className="grid grid-cols-2 gap-x-4 gap-y-3">
           <MetricBox
-            barColor="bg-cyan-500"
-            barValue={quota ? quota.pct : undefined}
-            icon={<Activity className="h-3.5 w-3.5 text-cyan-500" />}
-            label="流量"
-            pctClass={
-              quota && quota.pct < 80
-                ? "text-teal-600 dark:text-teal-400"
-                : undefined
-            }
+            barColor="bg-sky-400"
+            barValue={live ? node.cpu : 0}
+            icon={<Cpu className="h-3.5 w-3.5 text-sky-500" />}
+            label="CPU"
             pctValue={
-              quota ? `${quota.pct.toFixed(1)}%` : bytesText(totalMonth)
+              live && node.cpu !== undefined ? `${node.cpu.toFixed(1)}%` : "—"
             }
-            subText={quota ? quota.text : "本月累计"}
+            subText={
+              live && node.load
+                ? node.load.map((l) => l.toFixed(2)).join(", ")
+                : node.cores
+                  ? `${node.cores} 核`
+                  : "—"
+            }
           />
-        ) : (
           <MetricBox
-            barColor="bg-indigo-400"
-            barValue={live && node.swapTotal ? node.swap : undefined}
-            icon={<Activity className="h-3.5 w-3.5 text-indigo-500" />}
-            label="连接"
-            pctValue={live ? `${(node.tcp ?? 0) + (node.udp ?? 0)}` : "—"}
-            subText={live ? `TCP ${node.tcp ?? 0} · UDP ${node.udp ?? 0}` : "—"}
+            barColor="bg-emerald-500"
+            barValue={live ? node.mem : 0}
+            icon={<MemoryStick className="h-3.5 w-3.5 text-emerald-500" />}
+            label="内存"
+            pctValue={
+              live && node.mem !== undefined ? `${node.mem.toFixed(1)}%` : "—"
+            }
+            subText={
+              live && node.memTotal
+                ? capacity(node.memUsed, node.memTotal) || "—"
+                : "—"
+            }
           />
-        )}
-      </div>
-
-      {/* 通透无底框三列实时数据行 */}
-      <div className="grid grid-cols-3 gap-2 border-t border-slate-200/60 pt-2.5 text-[11px] dark:border-slate-700/50">
-        <div className="min-w-0 space-y-1 tabular-nums">
-          <div className="truncate font-medium text-emerald-600 dark:text-emerald-400">
-            ↑ {live && showTraffic ? speedText(node.speedUp) : "—"}
-          </div>
-          <div className="truncate font-medium text-sky-600 dark:text-sky-400">
-            ↓ {live && showTraffic ? speedText(node.speedDown) : "—"}
-          </div>
-        </div>
-        <div className="min-w-0 space-y-1 tabular-nums text-slate-600 dark:text-slate-300">
-          <div className="truncate">
-            ↑ {showTraffic ? bytesText(node.monthUp) : "—"}
-          </div>
-          <div className="truncate">
-            ↓ {showTraffic ? bytesText(node.monthDown) : "—"}
-          </div>
-        </div>
-        <div className="min-w-0 space-y-1 text-right tabular-nums">
-          {remaining !== null ? (
-            <>
-              <div
-                className={`truncate font-medium ${expiryText(remaining) || "text-slate-600 dark:text-slate-300"}`}
-              >
-                {remaining < 0 ? "已过期" : `剩余 ${remaining} 天`}
-              </div>
-              <div className="truncate text-slate-500 dark:text-slate-400">
-                {remVal
-                  ? `${currencySymbol(remVal.currency)}${remVal.raw.toFixed(remVal.raw >= 100 ? 0 : 2)}`
-                  : node.expiry}
-              </div>
-            </>
+          <MetricBox
+            barColor="bg-amber-500"
+            barValue={live ? node.disk : 0}
+            icon={<HardDrive className="h-3.5 w-3.5 text-amber-500" />}
+            label="硬盘"
+            pctValue={
+              live && node.disk !== undefined ? `${node.disk.toFixed(1)}%` : "—"
+            }
+            subText={
+              live && node.diskTotal
+                ? capacity(node.diskUsed, node.diskTotal) || "—"
+                : "—"
+            }
+          />
+          {showTraffic ? (
+            <MetricBox
+              barColor="bg-cyan-500"
+              barValue={quota ? quota.pct : undefined}
+              icon={<Activity className="h-3.5 w-3.5 text-cyan-500" />}
+              label="流量"
+              pctClass={
+                quota && quota.pct < 80
+                  ? "text-teal-600 dark:text-teal-400"
+                  : undefined
+              }
+              pctValue={
+                quota ? `${quota.pct.toFixed(1)}%` : bytesText(totalMonth)
+              }
+              subText={quota ? quota.text : "本月累计"}
+            />
           ) : (
-            <>
-              <div className="truncate text-slate-600 dark:text-slate-300">
-                TCP {live ? (node.tcp ?? 0) : "—"}
-              </div>
-              <div className="truncate text-slate-400">
-                UDP {live ? (node.udp ?? 0) : "—"}
-              </div>
-            </>
+            <MetricBox
+              barColor="bg-indigo-400"
+              barValue={live && node.swapTotal ? node.swap : undefined}
+              icon={<Activity className="h-3.5 w-3.5 text-indigo-500" />}
+              label="连接"
+              pctValue={live ? `${(node.tcp ?? 0) + (node.udp ?? 0)}` : "—"}
+              subText={
+                live ? `TCP ${node.tcp ?? 0} · UDP ${node.udp ?? 0}` : "—"
+              }
+            />
           )}
         </div>
-      </div>
 
-      {/* 三网 / 区域双列对齐延迟 & 丢包历史条（Komari 原版同款布局） */}
-      {node.ping && node.ping.length > 0 && (
-        <div className="space-y-2 border-t border-slate-200/60 pt-2.5 dark:border-slate-700/50">
-          {node.ping.map((p) => (
-            <PingStrip key={p.name} ping={p} />
-          ))}
+        {/* 通透无底框三列实时数据行 */}
+        <div className="grid grid-cols-3 gap-2 border-t border-slate-200/60 pt-2.5 text-[11px] dark:border-slate-700/50">
+          <div className="min-w-0 space-y-1 tabular-nums">
+            <div className="truncate font-medium text-emerald-600 dark:text-emerald-400">
+              ↑ {live && showTraffic ? speedText(node.speedUp) : "—"}
+            </div>
+            <div className="truncate font-medium text-sky-600 dark:text-sky-400">
+              ↓ {live && showTraffic ? speedText(node.speedDown) : "—"}
+            </div>
+          </div>
+          <div className="min-w-0 space-y-1 tabular-nums text-slate-600 dark:text-slate-300">
+            <div className="truncate">
+              ↑ {showTraffic ? bytesText(node.monthUp) : "—"}
+            </div>
+            <div className="truncate">
+              ↓ {showTraffic ? bytesText(node.monthDown) : "—"}
+            </div>
+          </div>
+          <div className="min-w-0 space-y-1 text-right tabular-nums">
+            {remaining !== null ? (
+              <>
+                <div
+                  className={`truncate font-medium ${expiryText(remaining) || "text-slate-600 dark:text-slate-300"}`}
+                >
+                  {remaining < 0 ? "已过期" : `剩余 ${remaining} 天`}
+                </div>
+                <div className="truncate text-slate-500 dark:text-slate-400">
+                  {remVal
+                    ? `${currencySymbol(remVal.currency)}${remVal.raw.toFixed(remVal.raw >= 100 ? 0 : 2)}`
+                    : node.expiry}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="truncate text-slate-600 dark:text-slate-300">
+                  TCP {live ? (node.tcp ?? 0) : "—"}
+                </div>
+                <div className="truncate text-slate-400">
+                  UDP {live ? (node.udp ?? 0) : "—"}
+                </div>
+              </>
+            )}
+          </div>
         </div>
-      )}
-    </a>
+
+        {/* 三网 / 区域双列对齐延迟 & 丢包历史条（Komari 原版同款布局） */}
+        {node.ping && node.ping.length > 0 && (
+          <div className="space-y-2 border-t border-slate-200/60 pt-2.5 dark:border-slate-700/50">
+            {node.ping.map((p) => (
+              <PingStrip key={p.name} ping={p} />
+            ))}
+          </div>
+        )}
+      </a>
+    </div>
   );
 }
 
@@ -808,16 +907,25 @@ export default function StatusPage() {
   const [colOverride, setColOverride] = useState<ColChoice | null>(storedCols);
   const [query, setQuery] = useState("");
   const [view, setView] = useState<View>(storedView);
+  const [customOrder, setCustomOrder] = useState<number[]>(storedOrder);
+  const [orderSavedFlash, setOrderSavedFlash] = useState(false);
+  const isDraggingRef = useRef(false);
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: { distance: 8 },
+    }),
+  );
 
   const effectiveCols: ColChoice =
     colOverride ??
-    ((data?.columns === "2" ||
+    ((data?.columns === "auto" ||
+    data?.columns === "2" ||
     data?.columns === "3" ||
     data?.columns === "4" ||
     data?.columns === "5" ||
     data?.columns === "6"
       ? data.columns
-      : "auto") as ColChoice);
+      : "4") as ColChoice);
 
   const changeCols = (next: ColChoice) => {
     setColOverride(next);
@@ -828,7 +936,47 @@ export default function StatusPage() {
     }
   };
 
+  const handleDragEnd = (event: DragEndEvent) => {
+    isDraggingRef.current = false;
+    const { active, over } = event;
+
+    if (!over || active.id === over.id) return;
+    const fromId = Number(active.id);
+    const toId = Number(over.id);
+    const baseIds = (data?.nodes ?? []).map((n) => n.id);
+    const merged = [
+      ...customOrder.filter((id) => baseIds.includes(id)),
+      ...baseIds.filter((id) => !customOrder.includes(id)),
+    ];
+    const fromIdx = merged.indexOf(fromId);
+    const toIdx = merged.indexOf(toId);
+
+    if (fromIdx < 0 || toIdx < 0) return;
+    const next = arrayMove(merged, fromIdx, toIdx);
+
+    setCustomOrder(next);
+    setOrderSavedFlash(true);
+    window.setTimeout(() => setOrderSavedFlash(false), 2000);
+    try {
+      localStorage.setItem(ORDER_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    void persistAdminNodeOrder(next);
+  };
+
+  const resetCustomOrder = () => {
+    setCustomOrder([]);
+    try {
+      localStorage.removeItem(ORDER_KEY);
+    } catch {
+      // ignore
+    }
+    void persistAdminNodeOrder([]);
+  };
+
   const load = useCallback(async () => {
+    if (isDraggingRef.current) return;
     try {
       const res = await fetchStatus();
 
@@ -968,7 +1116,23 @@ export default function StatusPage() {
       return true;
     });
 
-    if (sortBy === "default") return filtered;
+    if (sortBy === "default") {
+      if (customOrder.length === 0) return filtered;
+      const rank = new Map<number, number>();
+
+      customOrder.forEach((id, idx) => rank.set(id, idx));
+
+      return [...filtered].sort((a, b) => {
+        const ra = rank.get(a.id);
+        const rb = rank.get(b.id);
+
+        if (ra !== undefined && rb !== undefined) return ra - rb;
+        if (ra !== undefined) return -1;
+        if (rb !== undefined) return 1;
+
+        return 0;
+      });
+    }
 
     return [...filtered].sort((a, b) => {
       if (sortBy === "traffic") {
@@ -986,7 +1150,7 @@ export default function StatusPage() {
 
       return da - db;
     });
-  }, [allNodes, region, quickFilter, query, groupBy, sortBy]);
+  }, [allNodes, region, quickFilter, query, groupBy, sortBy, customOrder]);
 
   const sections: Section[] = useMemo(() => {
     if (region || quickFilter !== "all" || groups.length < 2) {
@@ -1216,6 +1380,22 @@ export default function StatusPage() {
                 <option value="load">按 CPU 负载</option>
                 <option value="expiry">按到期时间</option>
               </select>
+              {orderSavedFlash && (
+                <span className="inline-flex h-8 items-center rounded-lg bg-emerald-500/15 px-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                  ✓ 排序已保存
+                </span>
+              )}
+              {sortBy === "default" && customOrder.length > 0 && (
+                <button
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/70 bg-white/75 px-2 text-xs text-slate-600 backdrop-blur-md transition hover:border-primary/40 hover:text-foreground dark:border-white/12 dark:bg-slate-900/70 dark:text-slate-300"
+                  title="恢复服务器默认顺序"
+                  type="button"
+                  onClick={resetCustomOrder}
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>重置排序</span>
+                </button>
+              )}
               {view === "cards" && (
                 <select
                   aria-label="每行卡片列数"
@@ -1296,17 +1476,35 @@ export default function StatusPage() {
                     </button>
                   )}
                   {!collapsed && (
-                    <div
-                      className={`grid gap-3.5 ${resolveGridColsClass(effectiveCols, section.nodes.length)}`}
+                    <DndContext
+                      collisionDetection={closestCenter}
+                      sensors={sensors}
+                      onDragCancel={() => {
+                        isDraggingRef.current = false;
+                      }}
+                      onDragEnd={handleDragEnd}
+                      onDragStart={() => {
+                        isDraggingRef.current = true;
+                      }}
                     >
-                      {section.nodes.map((node) => (
-                        <NodeCard
-                          key={node.id}
-                          node={node}
-                          showTraffic={data.showTraffic}
-                        />
-                      ))}
-                    </div>
+                      <SortableContext
+                        items={section.nodes.map((n) => n.id)}
+                        strategy={rectSortingStrategy}
+                      >
+                        <div
+                          className={`grid gap-3.5 ${resolveGridColsClass(effectiveCols, section.nodes.length)}`}
+                        >
+                          {section.nodes.map((node) => (
+                            <NodeCard
+                              key={node.id}
+                              node={node}
+                              showTraffic={data.showTraffic}
+                              sortable={sortBy === "default"}
+                            />
+                          ))}
+                        </div>
+                      </SortableContext>
+                    </DndContext>
                   )}
                 </section>
               );
@@ -1315,7 +1513,7 @@ export default function StatusPage() {
 
           <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-default-500">
             <span>
-              点击卡片查看历史趋势 · 每 2 秒自动同步 · 按{" "}
+              点击卡片查看历史趋势 · 支持拖动卡片自由排序 · 每 2 秒自动同步 · 按{" "}
               {Intl.DateTimeFormat().resolvedOptions().timeZone ||
                 data.timezone}{" "}
               统计

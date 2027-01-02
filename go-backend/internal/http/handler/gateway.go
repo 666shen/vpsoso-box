@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -51,19 +53,22 @@ type gatewayApplyPayload struct {
 }
 
 type gatewayRouteView struct {
-	ID            int64  `json:"id"`
-	NodeID        int64  `json:"nodeId"`
-	NodeName      string `json:"nodeName"`
-	InboundID     int64  `json:"inboundId"`
-	Domain        string `json:"domain"`
-	Mode          string `json:"mode"`
-	BackendPort   int    `json:"backendPort"`
-	ProxyPort     int    `json:"proxyPort"`
-	UseCFHeaders  bool   `json:"useCfHeaders"`
-	DecoyTemplate string `json:"decoyTemplate"`
-	Remark        string `json:"remark"`
-	Enabled       bool   `json:"enabled"`
-	UpdatedTime   int64  `json:"updatedTime"`
+	ID            int64    `json:"id"`
+	NodeID        int64    `json:"nodeId"`
+	NodeName      string   `json:"nodeName"`
+	InboundID     int64    `json:"inboundId"`
+	KernelType    string   `json:"kernelType,omitempty"`
+	Protocol      string   `json:"protocol,omitempty"`
+	CertUsers     []string `json:"certUsers,omitempty"`
+	Domain        string   `json:"domain"`
+	Mode          string   `json:"mode"`
+	BackendPort   int      `json:"backendPort"`
+	ProxyPort     int      `json:"proxyPort"`
+	UseCFHeaders  bool     `json:"useCfHeaders"`
+	DecoyTemplate string   `json:"decoyTemplate"`
+	Remark        string   `json:"remark"`
+	Enabled       bool     `json:"enabled"`
+	UpdatedTime   int64    `json:"updatedTime"`
 }
 
 type gatewaySettingsView struct {
@@ -188,7 +193,38 @@ func (h *Handler) applyNodeGatewayWithOptions(nodeID int64, dryRun bool) (interf
 // Caddy certificate are preserved as a standalone route pointing to Caddy HTTPS
 // so deleting or editing a VLESS+Reality node NEVER destroys the user's decoy
 // website. Temporary neighbor SNI routes (reality_neighbor) are deleted.
-func (h *Handler) releaseOrDeleteInboundGatewayRoute(nodeID int64, route *model.GatewayRoute) error {
+// findCertReferrerInbounds returns names of active inbounds on nodeID that
+// share the Caddy-managed TLS certificate of domain (e.g. Hysteria2 / TUIC
+// UDP:443 reusing a Reality or AnyTLS domain's Let's Encrypt cert).
+func (h *Handler) findCertReferrerInbounds(nodeID int64, domain string, excludeInboundID int64) []string {
+	want := strings.ToLower(strings.TrimSpace(domain))
+	if nodeID <= 0 || want == "" {
+		return nil
+	}
+	inbounds, err := h.repo.ListNodeInboundsByNode(nodeID)
+	if err != nil {
+		return nil
+	}
+	var refs []string
+	for _, row := range inbounds {
+		if row.ID == excludeInboundID || isExternalInbound(&row) {
+			continue
+		}
+		in, perr := inboundFromModel(row)
+		if perr != nil {
+			continue
+		}
+		if in.Security.Type == "tls" &&
+			strings.EqualFold(strings.TrimSpace(in.Security.SNI), want) &&
+			in.Security.CertMode == "file" &&
+			strings.Contains(strings.ToLower(in.Security.CertFile), "caddy") {
+			refs = append(refs, row.Name)
+		}
+	}
+	return refs
+}
+
+func (h *Handler) releaseOrDeleteInboundGatewayRoute(nodeID int64, route *model.GatewayRoute, protocol ...string) error {
 	if route == nil {
 		return nil
 	}
@@ -212,11 +248,24 @@ func (h *Handler) releaseOrDeleteInboundGatewayRoute(nodeID int64, route *model.
 		if httpsPort <= 0 {
 			httpsPort = 444
 		}
+		oldInboundID := route.InboundID
 		route.InboundID = 0
 		route.BackendPort = httpsPort
 		route.Enabled = 1
+		proto := ""
+		if len(protocol) > 0 {
+			proto = strings.ToLower(strings.TrimSpace(protocol[0]))
+		}
 		if strings.HasPrefix(route.Remark, "节点联动:") || strings.TrimSpace(route.Remark) == "" {
-			route.Remark = "自有伪装站（待绑定节点）"
+			if proto != "" && proto != "vless" {
+				if refs := h.findCertReferrerInbounds(nodeID, route.Domain, oldInboundID); len(refs) > 0 {
+					route.Remark = "TLS 证书共享中：" + strings.Join(refs, "、")
+				} else {
+					route.Remark = "TLS 证书托管（无关联节点，可复用或删除）"
+				}
+			} else {
+				route.Remark = "自有伪装站（待绑定节点）"
+			}
 		}
 		route.UpdatedTime = time.Now().UnixMilli()
 		return h.repo.SaveGatewayRoute(route)
@@ -342,17 +391,17 @@ func (h *Handler) syncInboundGatewayRoute(nodeID, inboundID int64, enabled, reus
 	return ""
 }
 
-func (h *Handler) releaseInboundGatewayRouteNoApply(nodeID, inboundID int64) bool {
+func (h *Handler) releaseInboundGatewayRouteNoApply(nodeID, inboundID int64, protocol ...string) bool {
 	existing, _ := h.repo.GetGatewayRouteByInbound(inboundID)
 	if existing == nil {
 		return false
 	}
-	_ = h.releaseOrDeleteInboundGatewayRoute(nodeID, existing)
+	_ = h.releaseOrDeleteInboundGatewayRoute(nodeID, existing, protocol...)
 	return true
 }
 
-func (h *Handler) cleanupInboundGatewayRoute(nodeID, inboundID int64) {
-	if !h.releaseInboundGatewayRouteNoApply(nodeID, inboundID) {
+func (h *Handler) cleanupInboundGatewayRoute(nodeID, inboundID int64, protocol ...string) {
+	if !h.releaseInboundGatewayRouteNoApply(nodeID, inboundID, protocol...) {
 		return
 	}
 	_, _ = h.applyNodeGateway(nodeID)
@@ -659,11 +708,25 @@ func (h *Handler) gatewayRouteList(w http.ResponseWriter, r *http.Request) {
 			}
 			nodeNames[row.NodeID] = name
 		}
+		kernelType := ""
+		protocol := ""
+		if row.InboundID > 0 {
+			if inRow, ierr := h.repo.GetNodeInbound(row.InboundID); ierr == nil && inRow != nil {
+				protocol = inRow.Protocol
+				if kRow, kerr := h.repo.GetNodeKernel(inRow.KernelID); kerr == nil && kRow != nil {
+					kernelType = kRow.KernelType
+				}
+			}
+		}
+		certUsers := h.findCertReferrerInbounds(row.NodeID, row.Domain, row.InboundID)
 		out = append(out, gatewayRouteView{
 			ID:            row.ID,
 			NodeID:        row.NodeID,
 			NodeName:      name,
 			InboundID:     row.InboundID,
+			KernelType:    kernelType,
+			Protocol:      protocol,
+			CertUsers:     certUsers,
 			Domain:        row.Domain,
 			Mode:          row.Mode,
 			BackendPort:   row.BackendPort,
@@ -804,6 +867,10 @@ func (h *Handler) gatewayRouteDelete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if certRefs := h.findCertReferrerInbounds(row.NodeID, row.Domain, 0); len(certRefs) > 0 {
+		response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("该域名的 SSL 证书正被节点「%s」共享复用，删除会导致证书停止自动续签；请先修改或删除对应节点后再删除", strings.Join(certRefs, "、"))))
+		return
+	}
 	if err := h.repo.DeleteGatewayRoute(id); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
@@ -823,25 +890,123 @@ func (h *Handler) gatewayControl(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		NodeID  int64  `json:"nodeId"`
 		Service string `json:"service"` // nginx | caddy | all
-		Action  string `json:"action"`  // start | stop | restart | reload
+		Action  string `json:"action"`  // start | stop | restart | reload | upgrade_caddy | upgrade_nginx
+		Version string `json:"version"` // optional target version for caddy (e.g. "v2.10.2")
+		Channel string `json:"channel"` // optional channel for nginx ("distro" | "official")
 	}
 	if err := decodeJSON(r.Body, &req); err != nil || req.NodeID <= 0 {
 		response.WriteJSON(w, response.ErrDefault("参数错误"))
 		return
 	}
 	timeout := gatewayCommandTimeout
-	if req.Action == "upgrade_caddy" {
+	if req.Action == "upgrade_caddy" || req.Action == "upgrade_nginx" {
 		timeout = gatewayInstallTimeout
 	}
-	res, err := h.wsServer.SendCommand(req.NodeID, "GatewayControl", map[string]interface{}{
+	payload := map[string]interface{}{
 		"service": req.Service,
 		"action":  req.Action,
-	}, timeout)
+	}
+	if v := strings.TrimSpace(req.Version); v != "" {
+		payload["version"] = v
+	}
+	if ch := strings.TrimSpace(req.Channel); ch != "" {
+		payload["channel"] = ch
+	}
+	res, err := h.wsServer.SendCommand(req.NodeID, "GatewayControl", payload, timeout)
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault("网关控制失败: "+err.Error()))
 		return
 	}
 	response.WriteJSON(w, response.OK(res.Data))
+}
+
+var (
+	caddyVersionsMu       sync.Mutex
+	caddyVersionsCache    []gatewayVersionItem
+	caddyVersionsCachedAt time.Time
+)
+
+type gatewayVersionItem struct {
+	Version     string `json:"version"`
+	PublishedAt string `json:"publishedAt,omitempty"`
+	Prerelease  bool   `json:"prerelease,omitempty"`
+}
+
+func (h *Handler) gatewayVersions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	caddyVersionsMu.Lock()
+	cached := caddyVersionsCache
+	fresh := len(cached) > 0 && time.Since(caddyVersionsCachedAt) < 15*time.Minute
+	caddyVersionsMu.Unlock()
+
+	if !fresh {
+		if fetched, err := fetchCaddyReleases(); err == nil && len(fetched) > 0 {
+			caddyVersionsMu.Lock()
+			caddyVersionsCache = fetched
+			caddyVersionsCachedAt = time.Now()
+			cached = fetched
+			caddyVersionsMu.Unlock()
+		} else if len(cached) == 0 {
+			cached = []gatewayVersionItem{
+				{Version: "v2.10.2"},
+				{Version: "v2.10.0"},
+				{Version: "v2.9.1"},
+			}
+		}
+	}
+	response.WriteJSON(w, response.OK(map[string]interface{}{
+		"caddy": cached,
+	}))
+}
+
+func fetchCaddyReleases() ([]gatewayVersionItem, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/caddyserver/caddy/releases?per_page=15", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "vpsoso-box")
+	if tok := strings.TrimSpace(githubToken()); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("github status %d", resp.StatusCode)
+	}
+	var releases []struct {
+		TagName     string `json:"tag_name"`
+		PublishedAt string `json:"published_at"`
+		Prerelease  bool   `json:"prerelease"`
+		Draft       bool   `json:"draft"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
+		return nil, err
+	}
+	out := make([]gatewayVersionItem, 0, len(releases))
+	for _, rel := range releases {
+		if rel.Draft || rel.Prerelease || !strings.HasPrefix(rel.TagName, "v2.") {
+			continue
+		}
+		pub := rel.PublishedAt
+		if len(pub) >= 10 {
+			pub = pub[:10]
+		}
+		out = append(out, gatewayVersionItem{
+			Version:     rel.TagName,
+			PublishedAt: pub,
+			Prerelease:  rel.Prerelease,
+		})
+	}
+	return out, nil
 }
 
 func (h *Handler) gatewayApply(w http.ResponseWriter, r *http.Request) {
@@ -881,12 +1046,148 @@ func (h *Handler) gatewayListCerts(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("请选择有效的服务器"))
 		return
 	}
-	res, err := h.wsServer.SendCommand(req.NodeID, "GatewayListCerts", map[string]interface{}{}, gatewayCommandTimeout)
+	// Query GatewayStatus (object payload) instead of bare-array GatewayListCerts
+	// so SendCommand's map[string]interface{} decoder always returns certs cleanly
+	// across ALL agent versions without returning null.
+	res, err := h.wsServer.SendCommand(req.NodeID, "GatewayStatus", map[string]interface{}{
+		"includeLogs": false,
+	}, gatewayCommandTimeout)
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault("获取 Caddy 证书列表失败: "+err.Error()))
 		return
 	}
-	response.WriteJSON(w, response.OK(res.Data))
+	certs := []interface{}{}
+	if res.Data != nil {
+		if raw, ok := res.Data["certs"].([]interface{}); ok {
+			certs = raw
+		}
+	}
+	response.WriteJSON(w, response.OK(certs))
+}
+
+func extractGatewayCertByDomain(data map[string]interface{}, domain string) (certFile, keyFile string, ok bool) {
+	if data == nil {
+		return "", "", false
+	}
+	rawCerts, exists := data["certs"].([]interface{})
+	if !exists {
+		return "", "", false
+	}
+	want := strings.ToLower(strings.TrimSpace(domain))
+	for _, item := range rawCerts {
+		cm, isMap := item.(map[string]interface{})
+		if !isMap {
+			continue
+		}
+		dom, _ := cm["domain"].(string)
+		if strings.ToLower(strings.TrimSpace(dom)) != want {
+			continue
+		}
+		cf, _ := cm["certFile"].(string)
+		kf, _ := cm["keyFile"].(string)
+		if strings.TrimSpace(cf) != "" && strings.TrimSpace(kf) != "" {
+			return strings.TrimSpace(cf), strings.TrimSpace(kf), true
+		}
+	}
+	return "", "", false
+}
+
+// ensureGatewayCertForDomain guarantees that the node's 443 Gateway (Caddy via
+// Nginx 80 -> 81 HTTP-01) holds a real Let's Encrypt / ZeroSSL certificate for
+// domain, returning its on-disk (certFile, keyFile) paths. If Caddy already
+// issued a cert for domain, it returns immediately without touching routes.
+// Otherwise it creates/upgrades a Caddy cert-issuance route, applies the
+// gateway, and polls until the cert appears on disk.
+func (h *Handler) ensureGatewayCertForDomain(nodeID int64, domain string, blockCF bool) (string, string, error) {
+	domain = strings.ToLower(strings.TrimSpace(domain))
+	if domain == "" || !gatewayDomainRegex.MatchString(domain) {
+		return "", "", fmt.Errorf("请填写解析到本机的合法域名（例如 node.yourdomain.com）")
+	}
+	res, err := h.wsServer.SendCommand(nodeID, "GatewayStatus", map[string]interface{}{
+		"includeLogs": false,
+	}, gatewayCommandTimeout)
+	if err != nil {
+		return "", "", fmt.Errorf("查询 443 网关状态失败: %v", err)
+	}
+	ngInst, _ := res.Data["nginxInstalled"].(bool)
+	cdInst, _ := res.Data["caddyInstalled"].(bool)
+	if !ngInst || !cdInst {
+		return "", "", fmt.Errorf("该服务器尚未安装 443 网关（Nginx + Caddy），请先前往「服务器 → 配置 → 443 网关」一键安装，或切换为自签证书")
+	}
+	if cf, kf, found := extractGatewayCertByDomain(res.Data, domain); found {
+		return cf, kf, nil
+	}
+
+	// Fast DNS/CF guard before triggering ACME HTTP-01 issuance (bypasses OS cache via 1.1.1.1/8.8.8.8).
+	if blockCF {
+		dnsCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		ips, dnsErr := sniResolveIPs(dnsCtx, domain)
+		cancel()
+		if dnsErr == nil {
+			for _, ip := range ips {
+				if isCloudflareIP(ip) {
+					return "", "", fmt.Errorf("域名 %s 已开启 Cloudflare 小黄云（CDN 代理），443 网关无法直连签发正规证书且节点不可直连，请切为仅 DNS（灰云）后重试", domain)
+				}
+			}
+		}
+	}
+
+	settings, _ := h.ensureGatewaySettings(nodeID)
+	httpsPort := settings.HTTPSPort
+	if httpsPort <= 0 {
+		httpsPort = 444
+	}
+	now := time.Now().UnixMilli()
+	existing, _ := h.repo.GetGatewayRouteByNodeDomain(nodeID, domain)
+	if existing == nil {
+		row := model.GatewayRoute{
+			NodeID:        nodeID,
+			InboundID:     0,
+			Domain:        domain,
+			Mode:          model.GatewayModeRealitySelf,
+			BackendPort:   httpsPort,
+			DecoyTemplate: "ai_hub",
+			Remark:        "443 网关自动签发证书",
+			Enabled:       1,
+			CreatedTime:   now,
+			UpdatedTime:   now,
+		}
+		if err := h.repo.SaveGatewayRoute(&row); err != nil {
+			return "", "", fmt.Errorf("创建 443 网关证书路由失败: %v", err)
+		}
+	} else if existing.Mode == model.GatewayModeRealityNeighbor {
+		existing.Mode = model.GatewayModeRealitySelf
+		existing.Enabled = 1
+		if strings.TrimSpace(existing.DecoyTemplate) == "" {
+			existing.DecoyTemplate = "ai_hub"
+		}
+		existing.UpdatedTime = now
+		if err := h.repo.SaveGatewayRoute(existing); err != nil {
+			return "", "", fmt.Errorf("更新 443 网关证书路由失败: %v", err)
+		}
+	}
+
+	if _, err := h.applyNodeGateway(nodeID); err != nil {
+		return "", "", fmt.Errorf("下发 443 网关申请证书失败: %v", err)
+	}
+
+	// Poll GatewayStatus until Caddy finishes HTTP-01 issuance (typically 3-8s).
+	deadline := time.Now().Add(26 * time.Second)
+	for {
+		time.Sleep(1500 * time.Millisecond)
+		stRes, stErr := h.wsServer.SendCommand(nodeID, "GatewayStatus", map[string]interface{}{
+			"includeLogs": false,
+		}, gatewayCommandTimeout)
+		if stErr == nil {
+			if cf, kf, found := extractGatewayCertByDomain(stRes.Data, domain); found {
+				return cf, kf, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+	}
+	return "", "", fmt.Errorf("443 网关正在为 %s 申请正规证书（等待超时），请确认域名已解析到本机 IP（灰云）且公网 80 端口放行，约 10 秒后重试即可直接复用", domain)
 }
 
 func (h *Handler) gatewayScanNeighbors(w http.ResponseWriter, r *http.Request) {

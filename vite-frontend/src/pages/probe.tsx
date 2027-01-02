@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLocation } from "react-router-dom";
 import toast from "react-hot-toast";
 import {
   Activity,
@@ -37,7 +38,21 @@ type ProbeTab = "settings" | "latency";
  * - Tab 2: 延迟测试点（全国 31 省 zstaticcdn.com 三网勾选矩阵）
  */
 export default function ProbePage() {
-  const [tab, setTab] = useState<ProbeTab>("settings");
+  const location = useLocation();
+  const initialTab =
+    ((location.state as { tab?: ProbeTab } | null)?.tab ?? "settings") ===
+    "latency"
+      ? "latency"
+      : "settings";
+  const [tab, setTab] = useState<ProbeTab>(initialTab);
+
+  useEffect(() => {
+    const reqTab = (location.state as { tab?: ProbeTab } | null)?.tab;
+
+    if (reqTab === "latency" || reqTab === "settings") {
+      setTab(reqTab);
+    }
+  }, [location.state]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [configs, setConfigs] = useState<Record<string, string>>({});

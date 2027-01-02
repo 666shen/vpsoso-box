@@ -1677,6 +1677,16 @@ export default function SubscriptionPage() {
                         name={detail.name}
                         rules={detail.options.rules}
                       />
+                      <p className="rounded-lg border border-divider bg-default-50/70 px-3 py-2 text-[11px] leading-relaxed text-default-500">
+                        💡 <strong>客户端格式提示：</strong>
+                        <strong>v2rayN</strong>{" "}
+                        请复制「通用」或「mihomo」订阅（不支持直接导入 sing-box
+                        JSON 订阅）；<strong>NaïveProxy</strong> 节点请使用{" "}
+                        <strong>sing-box / Karing / Hiddify</strong>{" "}
+                        订阅或在「节点 → 分享」中扫码导入小火箭；纯{" "}
+                        <strong>HTTP</strong> 代理节点不生成通用分享链接（可在
+                        Clash / sing-box 中使用）。
+                      </p>
                     </>
                   )}
                 </ModalBody>

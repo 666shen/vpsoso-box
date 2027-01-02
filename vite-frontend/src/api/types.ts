@@ -849,6 +849,9 @@ export interface GatewayRouteApiItem {
   nodeId: number;
   nodeName: string;
   inboundId: number;
+  kernelType?: string;
+  protocol?: string;
+  certUsers?: string[];
   domain: string;
   mode: "reality_self" | "reality_neighbor" | "caddy_proxy";
   backendPort: number;

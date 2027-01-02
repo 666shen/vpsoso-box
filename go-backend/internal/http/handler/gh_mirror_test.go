@@ -18,7 +18,7 @@ func fakeGitHubMirrorUpstream(t *testing.T, down *atomic.Bool) map[string]*atomi
 	t.Helper()
 	hits := map[string]*atomic.Int32{}
 	for _, p := range []string{
-		"/kure29/flyx/releases/download/3.3.6/gost-amd64",
+		"/666shen/vpsoso-box/releases/download/3.3.6/gost-amd64",
 		"/blob/gost-amd64",
 		"/v2fly/geoip/releases/latest",
 		"/v2fly/geoip/releases/download/202610/geoip.dat",
@@ -36,17 +36,17 @@ func fakeGitHubMirrorUpstream(t *testing.T, down *atomic.Bool) map[string]*atomi
 			return
 		}
 		switch r.URL.Path {
-		case "/kure29/flyx/releases/download/3.3.6/gost-amd64":
+		case "/666shen/vpsoso-box/releases/download/3.3.6/gost-amd64":
 			// GitHub sends release files on to its asset host.
 			http.Redirect(w, r, "/blob/gost-amd64", http.StatusFound)
 		case "/blob/gost-amd64":
 			_, _ = w.Write([]byte("agent-binary"))
 		// A moved repository: GitHub sends old URLs on.
 		case "/seren233/flyx/releases/download/3.3.6/gost-amd64", "/seren233/flyx/releases/latest":
-			w.Header().Set("Location", "http://"+r.Host+strings.Replace(r.URL.Path, "/seren233/", "/kure29/", 1))
+			w.Header().Set("Location", "http://"+r.Host+strings.Replace(r.URL.Path, "/seren233/flyx/", "/666shen/vpsoso-box/", 1))
 			w.WriteHeader(http.StatusMovedPermanently)
-		case "/kure29/flyx/releases/latest":
-			w.Header().Set("Location", "https://github.com/kure29/flyx/releases/tag/3.9.0")
+		case "/666shen/vpsoso-box/releases/latest":
+			w.Header().Set("Location", "https://github.com/666shen/vpsoso-box/releases/tag/3.9.0")
 			w.WriteHeader(http.StatusFound)
 		case "/v2fly/geoip/releases/latest":
 			w.Header().Set("Location", "https://github.com/v2fly/geoip/releases/tag/202610")
@@ -95,7 +95,7 @@ func mirrorGet(t *testing.T, target string, header ...string) *httptest.Response
 func TestGithubMirrorCachesReleaseFiles(t *testing.T) {
 	var down atomic.Bool
 	hits := fakeGitHubMirrorUpstream(t, &down)
-	const file = "https://github.com/kure29/flyx/releases/download/3.3.6/gost-amd64"
+	const file = "https://github.com/666shen/vpsoso-box/releases/download/3.3.6/gost-amd64"
 
 	for i := 0; i < 3; i++ {
 		rec := mirrorGet(t, file)

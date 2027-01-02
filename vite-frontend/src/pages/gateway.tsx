@@ -31,14 +31,17 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  UploadCloud,
   Wrench,
 } from "lucide-react";
 
 import {
+  type GatewayVersionOption,
   applyGateway,
   controlGateway,
   deleteGatewayRoute,
   getGatewayStatus,
+  getGatewayVersions,
   getKernelList,
   getNodeList,
   installGateway,
@@ -447,28 +450,69 @@ export default function GatewayPage() {
   };
 
   const [upgradingCaddy, setUpgradingCaddy] = useState(false);
+  const [upgradingNginx, setUpgradingNginx] = useState(false);
+  const [caddyUpgradeOpen, setCaddyUpgradeOpen] = useState(false);
+  const [caddyVersions, setCaddyVersions] = useState<GatewayVersionOption[]>(
+    [],
+  );
+  const [caddyVersionsLoading, setCaddyVersionsLoading] = useState(false);
+  const [targetCaddyVersion, setTargetCaddyVersion] = useState("");
+  const [nginxUpgradeOpen, setNginxUpgradeOpen] = useState(false);
+  const [nginxChannel, setNginxChannel] = useState<"distro" | "official">(
+    "distro",
+  );
+
+  const openCaddyUpgradeModal = async () => {
+    setCaddyUpgradeOpen(true);
+    setCaddyVersionsLoading(true);
+    try {
+      const res = await getGatewayVersions();
+
+      if (res.code === 0 && Array.isArray(res.data?.caddy)) {
+        setCaddyVersions(res.data.caddy);
+        if (res.data.caddy.length > 0) {
+          setTargetCaddyVersion(res.data.caddy[0].version);
+        }
+      }
+    } finally {
+      setCaddyVersionsLoading(false);
+    }
+  };
 
   const handleControl = async (
     service: "nginx" | "caddy" | "all",
-    action: "start" | "stop" | "restart" | "reload" | "upgrade_caddy",
+    action:
+      | "start"
+      | "stop"
+      | "restart"
+      | "reload"
+      | "upgrade_caddy"
+      | "upgrade_nginx",
+    opts?: { version?: string; channel?: "distro" | "official" },
   ) => {
     if (!nodeId) return;
     if (action === "upgrade_caddy") setUpgradingCaddy(true);
+    if (action === "upgrade_nginx") setUpgradingNginx(true);
     try {
-      const res = await controlGateway(nodeId, service, action);
+      const res = await controlGateway(nodeId, service, action, opts);
 
       if (res.code === 0) {
         toast.success(
           action === "upgrade_caddy"
-            ? "Caddy 已热升级至 v2.10+（原生支持 X25519MLKEM768 后量子握手）"
-            : "服务操作成功",
+            ? `Caddy 已安全热升级至 ${opts?.version || "最新版本"}（配置预检通过，业务零中断）`
+            : action === "upgrade_nginx"
+              ? "Nginx 已安全升级并平滑重载（现有连接未中断）"
+              : "服务操作成功",
         );
+        if (action === "upgrade_caddy") setCaddyUpgradeOpen(false);
+        if (action === "upgrade_nginx") setNginxUpgradeOpen(false);
         await loadGateway(nodeId);
       } else {
         toast.error(res.msg || "操作失败");
       }
     } finally {
       if (action === "upgrade_caddy") setUpgradingCaddy(false);
+      if (action === "upgrade_nginx") setUpgradingNginx(false);
     }
   };
 
@@ -1043,6 +1087,20 @@ export default function GatewayPage() {
                         )}
                       </div>
                     </div>
+                    {st?.nginxInstalled && (
+                      <Button
+                        className="shrink-0"
+                        isDisabled={!nodeId || currentNode.status !== 1}
+                        isLoading={upgradingNginx}
+                        size="sm"
+                        startContent={<UploadCloud className="h-3 w-3" />}
+                        title="按版本/安全通道无感升级 Nginx（自动预检 + 平滑 reload 不断现有连接）"
+                        variant="flat"
+                        onPress={() => setNginxUpgradeOpen(true)}
+                      >
+                        安全升级
+                      </Button>
+                    )}
                   </div>
 
                   {/* Caddy Status */}
@@ -1074,23 +1132,6 @@ export default function GatewayPage() {
                         <span className="font-mono">
                           {cleanCaddyVersion(st?.caddyVersion) || "未检测"}
                         </span>
-                        {st?.caddyInstalled &&
-                          cleanCaddyVersion(st?.caddyVersion).startsWith(
-                            "v2.9",
-                          ) && (
-                            <Button
-                              color="warning"
-                              isLoading={upgradingCaddy}
-                              size="sm"
-                              title="升级至 Caddy v2.10+ (Go 1.24+) 以原生支持 X25519MLKEM768 后量子 TLS"
-                              variant="flat"
-                              onPress={() =>
-                                void handleControl("caddy", "upgrade_caddy")
-                              }
-                            >
-                              升级至 v2.10+ (后量子)
-                            </Button>
-                          )}
                         {st?.caddyInstalled && st?.decoyReady && (
                           <span className="inline-flex items-center gap-1 text-success">
                             <CheckCircle2 className="h-3 w-3" />
@@ -1110,6 +1151,25 @@ export default function GatewayPage() {
                           ))}
                       </div>
                     </div>
+                    {st?.caddyInstalled && (
+                      <Button
+                        className="shrink-0"
+                        color={
+                          cleanCaddyVersion(st?.caddyVersion).startsWith("v2.9")
+                            ? "warning"
+                            : "default"
+                        }
+                        isDisabled={!nodeId || currentNode.status !== 1}
+                        isLoading={upgradingCaddy}
+                        size="sm"
+                        startContent={<UploadCloud className="h-3 w-3" />}
+                        title="按指定官方版本无感升级 Caddy（先跑 caddy validate 预检，失败自动回滚）"
+                        variant="flat"
+                        onPress={() => void openCaddyUpgradeModal()}
+                      >
+                        版本升级
+                      </Button>
+                    )}
                   </div>
                 </div>
 
@@ -1335,6 +1395,14 @@ export default function GatewayPage() {
                       const tplLabel =
                         decoyNameById.get(normalizeDecoyId(r.decoyTemplate)) ||
                         "静态伪装站";
+                      const kernelLabel =
+                        r.kernelType === "singbox" ? "sing-box" : "Xray";
+                      const isTlsDirectNode =
+                        Boolean(r.inboundId > 0) &&
+                        Boolean(r.protocol) &&
+                        r.protocol !== "vless";
+                      const isTlsGatewayCertNode =
+                        kind === "static_decoy" && isTlsDirectNode;
 
                       return (
                         <tr
@@ -1357,33 +1425,57 @@ export default function GatewayPage() {
                                     真实业务站
                                   </Chip>
                                 )}
-                                {kind === "static_decoy" && (
-                                  <Chip
-                                    color="primary"
-                                    size="sm"
-                                    variant="flat"
-                                  >
-                                    静态伪装站
-                                  </Chip>
-                                )}
+                                {kind === "static_decoy" &&
+                                  (isTlsGatewayCertNode ? (
+                                    <Chip
+                                      color="secondary"
+                                      size="sm"
+                                      variant="flat"
+                                    >
+                                      {(r.protocol || "TLS").toUpperCase()} ·
+                                      443 复用
+                                    </Chip>
+                                  ) : (r.remark || "").startsWith(
+                                      "TLS 证书托管",
+                                    ) ? (
+                                    <Chip
+                                      color="default"
+                                      size="sm"
+                                      variant="flat"
+                                    >
+                                      TLS 证书托管
+                                    </Chip>
+                                  ) : (
+                                    <Chip
+                                      color="primary"
+                                      size="sm"
+                                      variant="flat"
+                                    >
+                                      静态伪装站
+                                    </Chip>
+                                  ))}
                                 {kind === "neighbor" && (
                                   <Chip
                                     color="secondary"
                                     size="sm"
                                     variant="flat"
                                   >
-                                    邻居/外站
+                                    {isTlsDirectNode
+                                      ? `${(r.protocol || "TLS").toUpperCase()} 节点透传`
+                                      : "邻居/外站"}
                                   </Chip>
                                 )}
-                                {hasReality && kind !== "neighbor" && (
-                                  <Chip
-                                    color="warning"
-                                    size="sm"
-                                    variant="flat"
-                                  >
-                                    + Reality 复用
-                                  </Chip>
-                                )}
+                                {hasReality &&
+                                  kind !== "neighbor" &&
+                                  !isTlsGatewayCertNode && (
+                                    <Chip
+                                      color="warning"
+                                      size="sm"
+                                      variant="flat"
+                                    >
+                                      + Reality 复用
+                                    </Chip>
+                                  )}
                                 {r.useCfHeaders && (
                                   <Chip
                                     color="danger"
@@ -1421,7 +1513,7 @@ export default function GatewayPage() {
                               {kind === "neighbor" ? (
                                 <>
                                   <span className="rounded bg-secondary/12 px-1.5 py-0.5 text-secondary-700 dark:text-secondary">
-                                    Xray :{r.backendPort}
+                                    {kernelLabel} :{r.backendPort}
                                   </span>
                                   <span className="font-sans text-[10px] text-default-400">
                                     （仅 SNI 透传）
@@ -1431,7 +1523,7 @@ export default function GatewayPage() {
                                 hasReality ? (
                                   <>
                                     <span className="rounded bg-warning/15 px-1.5 py-0.5 text-warning-800 dark:text-warning">
-                                      Xray :{r.backendPort}
+                                      {kernelLabel} :{r.backendPort}
                                     </span>
                                     <ArrowRight className="h-3 w-3 text-default-400" />
                                     <span className="rounded bg-default-100 px-1.5 py-0.5">
@@ -1453,10 +1545,19 @@ export default function GatewayPage() {
                                     </span>
                                   </>
                                 )
+                              ) : isTlsGatewayCertNode ? (
+                                <>
+                                  <span className="rounded bg-secondary/12 px-1.5 py-0.5 text-secondary-700 dark:text-secondary">
+                                    {kernelLabel} :{r.backendPort}
+                                  </span>
+                                  <span className="font-sans text-[10px] text-success-700 dark:text-success">
+                                    （Caddy 自动续签）
+                                  </span>
+                                </>
                               ) : hasReality ? (
                                 <>
                                   <span className="rounded bg-warning/15 px-1.5 py-0.5 text-warning-800 dark:text-warning">
-                                    Xray :{r.backendPort}
+                                    {kernelLabel} :{r.backendPort}
                                   </span>
                                   <ArrowRight className="h-3 w-3 text-default-400" />
                                   <span className="rounded bg-default-100 px-1.5 py-0.5">
@@ -1481,8 +1582,25 @@ export default function GatewayPage() {
                             </div>
                           </td>
                           <td className="px-4 py-2.5 text-default-500">
-                            {r.remark ||
-                              (r.inboundId ? "节点自动联动" : "手动配置")}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {r.certUsers && r.certUsers.length > 0 ? (
+                                <>
+                                  <span className="inline-flex items-center rounded bg-success/15 px-1.5 py-0.5 text-[11px] font-medium text-success-800 dark:text-success">
+                                    证书共享中：{r.certUsers.join("、")}
+                                  </span>
+                                  {r.inboundId > 0 && r.remark && (
+                                    <span className="text-[11px] text-default-500">
+                                      · {r.remark}
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                <span>
+                                  {r.remark ||
+                                    (r.inboundId ? "节点自动联动" : "手动配置")}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-4 py-2.5 text-right">
                             <div className="inline-flex items-center gap-1.5">
@@ -1901,6 +2019,177 @@ export default function GatewayPage() {
         onClose={() => setDeletingRoute(null)}
         onConfirm={() => void confirmDeleteRoute()}
       />
+
+      {/* Caddy 按版本安全升级弹框 */}
+      <Modal
+        isOpen={caddyUpgradeOpen}
+        size="lg"
+        onOpenChange={setCaddyUpgradeOpen}
+      >
+        <ModalContent>
+          {(onClose) => (
+            <>
+              <ModalHeader>
+                原生 Caddy 按版本安全升级 — {currentNode?.name || ""}
+              </ModalHeader>
+              <ModalBody className="space-y-3">
+                <div className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-default-600">
+                  <p className="font-medium text-foreground">
+                    零风险切换保护机制：
+                  </p>
+                  <p className="mt-1">
+                    ① 下载目标版本到临时路径 → ② 用新二进制先对线上{" "}
+                    <span className="font-mono">Caddyfile</span> 执行{" "}
+                    <span className="font-mono">caddy validate</span> 预检 → ③
+                    备份旧二进制并原子替换 → ④ 启动若异常自动回滚旧版，Nginx 443
+                    节点连接不受影响。
+                  </p>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-default-500">当前版本</span>
+                  <span className="font-mono font-semibold text-foreground">
+                    {cleanCaddyVersion(st?.caddyVersion) || "未知"}
+                  </span>
+                </div>
+                <Select
+                  isDisabled={caddyVersionsLoading}
+                  label="选择目标 Caddy 官方版本"
+                  placeholder={
+                    caddyVersionsLoading
+                      ? "正在拉取 GitHub 官方版本..."
+                      : "选择版本"
+                  }
+                  selectedKeys={targetCaddyVersion ? [targetCaddyVersion] : []}
+                  onSelectionChange={(keys) =>
+                    setTargetCaddyVersion(String(Array.from(keys)[0] ?? ""))
+                  }
+                >
+                  {caddyVersions.map((v, i) => (
+                    <SelectItem
+                      key={v.version}
+                      textValue={`${v.version}${i === 0 ? "（最新正式版）" : ""}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono">{v.version}</span>
+                        <span className="text-[11px] text-default-400">
+                          {i === 0 ? "最新正式版" : v.publishedAt || ""}
+                        </span>
+                      </div>
+                    </SelectItem>
+                  ))}
+                </Select>
+              </ModalBody>
+              <ModalFooter>
+                <Button variant="light" onPress={onClose}>
+                  取消
+                </Button>
+                <Button
+                  color="primary"
+                  isDisabled={!targetCaddyVersion || caddyVersionsLoading}
+                  isLoading={upgradingCaddy}
+                  onPress={() =>
+                    void handleControl("caddy", "upgrade_caddy", {
+                      version: targetCaddyVersion,
+                    })
+                  }
+                >
+                  预检并安全升级
+                </Button>
+              </ModalFooter>
+            </>
+          )}
+        </ModalContent>
+      </Modal>
+
+      {/* Nginx 零中断安全升级弹框 */}
+      <Modal
+        isOpen={nginxUpgradeOpen}
+        size="lg"
+        onOpenChange={setNginxUpgradeOpen}
+      >
+        <ModalContent>
+          {(onClose) => (
+            <>
+              <ModalHeader>
+                原生 Nginx 零中断安全升级 — {currentNode?.name || ""}
+              </ModalHeader>
+              <ModalBody className="space-y-3">
+                <div className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-default-600">
+                  <p className="font-medium text-foreground">
+                    业务无感升级机制：
+                  </p>
+                  <p className="mt-1">
+                    升级前自动备份{" "}
+                    <span className="font-mono">/etc/nginx/nginx.conf</span>{" "}
+                    并锁定保留本地配置；安装完成后先执行{" "}
+                    <span className="font-mono">nginx -t</span> 校验，再通过平滑{" "}
+                    <span className="font-mono">reload</span> 切换新进程，现有
+                    TCP:443 代理与网站连接不断开。
+                  </p>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-default-500">当前版本</span>
+                  <span className="font-mono font-semibold text-foreground">
+                    {cleanNginxVersion(st?.nginxVersion) || "未知"}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    className={`rounded-xl border p-3 text-left transition ${
+                      nginxChannel === "distro"
+                        ? "border-primary bg-primary/10"
+                        : "border-divider bg-surface-subtle/50 hover:border-default-400"
+                    }`}
+                    type="button"
+                    onClick={() => setNginxChannel("distro")}
+                  >
+                    <p className="text-xs font-semibold text-foreground">
+                      系统安全补丁更新（推荐）
+                    </p>
+                    <p className="mt-1 text-[11px] text-default-500">
+                      通过 Debian/Ubuntu/RHEL 官方安全源修补 CVE
+                      漏洞，最稳不改变模块依赖。
+                    </p>
+                  </button>
+                  <button
+                    className={`rounded-xl border p-3 text-left transition ${
+                      nginxChannel === "official"
+                        ? "border-primary bg-primary/10"
+                        : "border-divider bg-surface-subtle/50 hover:border-default-400"
+                    }`}
+                    type="button"
+                    onClick={() => setNginxChannel("official")}
+                  >
+                    <p className="text-xs font-semibold text-foreground">
+                      Nginx 官方稳定版（nginx.org）
+                    </p>
+                    <p className="mt-1 text-[11px] text-default-500">
+                      接入 nginx.org 官方仓库升级至最新 1.26+/1.28+ 主版本，自带
+                      stream 模块。
+                    </p>
+                  </button>
+                </div>
+              </ModalBody>
+              <ModalFooter>
+                <Button variant="light" onPress={onClose}>
+                  取消
+                </Button>
+                <Button
+                  color="primary"
+                  isLoading={upgradingNginx}
+                  onPress={() =>
+                    void handleControl("nginx", "upgrade_nginx", {
+                      channel: nginxChannel,
+                    })
+                  }
+                >
+                  开始无感升级
+                </Button>
+              </ModalFooter>
+            </>
+          )}
+        </ModalContent>
+      </Modal>
     </AnimatedPage>
   );
 }

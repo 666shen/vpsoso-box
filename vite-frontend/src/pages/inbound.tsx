@@ -9,19 +9,25 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import {
   Activity,
+  ArrowRight,
   ChevronDown,
   Copy,
+  Layers,
   LayoutGrid,
   Loader2,
+  Plus,
   RefreshCw,
+  Shield,
+  ShieldCheck,
+  Sparkles,
   Table2,
+  Zap,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
 import {
   batchDeleteInbounds,
   batchToggleInbounds,
-  cloneInbound,
   deleteInbound,
   getInboundList,
   getKernelCapabilities,
@@ -38,6 +44,7 @@ import {
   StaggerList,
 } from "@/components/animated-page";
 import { PageLoadingState } from "@/components/page-state";
+import { MissingLatencyTargetsHint } from "@/components/missing-latency-hint";
 import {
   PageHeader,
   PageToolbar,
@@ -64,6 +71,8 @@ import { TagChips, TagsModal, collectTags } from "@/pages/inbound/tags";
 import {
   type InboundForm,
   KERNEL_LABELS,
+  PRESETS,
+  applyPreset,
   describeInbound,
   describeInboundPreset,
   emptyForm,
@@ -166,6 +175,13 @@ function detailRows(item: InboundApiItem): Array<[string, string]> {
   if (sec.type === "tls" && sec.certMode === "self") {
     rows.push(["证书", "自签（客户端需允许不安全证书或固定证书）"]);
   }
+  if (
+    sec.type === "tls" &&
+    sec.certMode === "file" &&
+    sec.certFile?.toLowerCase().includes("caddy")
+  ) {
+    rows.push(["证书", "443 网关正规证书（Let's Encrypt · 自动续签）"]);
+  }
   if (sec.type === "tls" && sec.certMode === "acme") {
     rows.push([
       "证书",
@@ -214,6 +230,10 @@ export default function InboundPage() {
     "inbound-view-mode",
     "table",
   );
+  const [guideExpanded, setGuideExpanded] = useLocalStorageState<boolean>(
+    "inbound-protocol-guide-expanded",
+    true,
+  );
   const [tagFilter, setTagFilter] = useLocalStorageState(
     "inbound-tag-filter",
     "",
@@ -230,38 +250,6 @@ export default function InboundPage() {
   const [formInitial, setFormInitial] = useState<InboundForm>(() =>
     emptyForm(null),
   );
-  const [cloneSource, setCloneSource] = useState<InboundApiItem | null>(null);
-  const [cloneTargets, setCloneTargets] = useState<number[]>([]);
-  const [cloning, setCloning] = useState(false);
-
-  const runCloneInbound = async () => {
-    if (!cloneSource || cloneTargets.length === 0) return;
-    setCloning(true);
-    try {
-      const res = await cloneInbound(cloneSource.id, cloneTargets);
-
-      if (res.code === 0 && res.data?.results) {
-        const okCount = res.data.results.filter((r) => r.ok).length;
-        const failMsgs = res.data.results
-          .filter((r) => !r.ok)
-          .map((r) => `${r.nodeName || r.nodeId}: ${r.message}`);
-
-        if (okCount > 0) {
-          toast.success(`已成功克隆到 ${okCount} 台服务器`);
-        }
-        if (failMsgs.length > 0) {
-          toast.error(failMsgs.join("；"), { duration: 6000 });
-        }
-        setCloneSource(null);
-        setCloneTargets([]);
-        void loadData();
-      } else {
-        toast.error(res.msg || "克隆失败");
-      }
-    } finally {
-      setCloning(false);
-    }
-  };
   const [details, setDetails] = useState<InboundApiItem | null>(null);
   const [sharing, setSharing] = useState<InboundApiItem | null>(null);
   const [diagnosing, setDiagnosing] = useState<InboundApiItem | null>(null);
@@ -431,6 +419,37 @@ export default function InboundPage() {
     setFormInitial(
       emptyForm(caps, firstKernelNode ? String(firstKernelNode) : ""),
     );
+    setFormOpen(true);
+  };
+
+  const openCreateWithPreset = (kernelType: string, presetKey: string) => {
+    const activeNodeId = nodeFilter ? Number(nodeFilter) : 0;
+    const matchedKernel =
+      (activeNodeId > 0
+        ? kernels.find(
+            (k) =>
+              k.nodeId === activeNodeId &&
+              k.kernelType === kernelType &&
+              k.status !== "removed",
+          )
+        : undefined) ??
+      kernels.find(
+        (k) => k.kernelType === kernelType && k.status !== "removed",
+      ) ??
+      kernels[0];
+    const targetNodeId = matchedKernel?.nodeId
+      ? String(matchedKernel.nodeId)
+      : "";
+    const base: InboundForm = {
+      ...emptyForm(caps, targetNodeId),
+      kernelType,
+    };
+    const preset = PRESETS.find((p) => p.key === presetKey);
+    const next = preset
+      ? applyPreset(base, preset, caps, { gatewayInstalled: true })
+      : base;
+
+    setFormInitial(next);
     setFormOpen(true);
   };
 
@@ -660,7 +679,7 @@ export default function InboundPage() {
   };
 
   const INBOUND_TABLE_GRID =
-    "lg:grid lg:grid-cols-[72px_minmax(135px,0.95fr)_minmax(190px,1.25fr)_minmax(115px,0.75fr)_minmax(145px,0.85fr)_84px_248px] lg:items-center lg:gap-3";
+    "lg:grid lg:grid-cols-[34px_72px_minmax(135px,0.95fr)_minmax(190px,1.25fr)_minmax(115px,0.75fr)_minmax(145px,0.85fr)_84px_248px] lg:items-center lg:gap-3";
   const gridClass =
     viewMode === "card"
       ? "grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(300px,1fr))]"
@@ -978,6 +997,11 @@ export default function InboundPage() {
           }
         }}
       >
+        {/* Col 0: Row Index */}
+        <div className="hidden font-mono text-[11px] font-medium tabular-nums text-default-400 lg:block">
+          {index + 1}
+        </div>
+
         {/* Col 1: Checkbox + Status */}
         <div className="flex shrink-0 items-center gap-1.5">
           {selectMode && (
@@ -1295,6 +1319,8 @@ export default function InboundPage() {
           />
         )}
 
+        <MissingLatencyTargetsHint />
+
         {filtered.length === 0 ? (
           <Card className="shadow-sm bg-default-50/50">
             <CardBody className="text-center py-16 flex flex-col items-center justify-center gap-3">
@@ -1336,6 +1362,7 @@ export default function InboundPage() {
               <div
                 className={`hidden border-b border-border bg-surface-header px-3 py-2 text-[11px] font-semibold text-default-600 ${INBOUND_TABLE_GRID}`}
               >
+                <div>#</div>
                 <div>状态</div>
                 <div>节点名称 / 标签</div>
                 <div>协议 / 端口</div>
@@ -1352,6 +1379,339 @@ export default function InboundPage() {
             </div>
           </div>
         )}
+
+        {/* 主流协议黄金组合 · 搭建指南 */}
+        <section className="overflow-hidden rounded-xl border border-border bg-content1/90 shadow-[0_1px_2px_rgba(60,42,20,0.04)] backdrop-blur-md">
+          <div
+            className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3 transition-colors hover:bg-surface-subtle/50"
+            role="button"
+            tabIndex={0}
+            onClick={() => setGuideExpanded((v) => !v)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setGuideExpanded((v) => !v);
+              }
+            }}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-primary/12 text-primary">
+                <Sparkles className="h-3.5 w-3.5" />
+              </span>
+              <h2 className="text-sm font-semibold text-foreground">
+                主流协议黄金组合 · 搭建指南
+              </h2>
+              <span className="hidden rounded-full border border-primary/25 bg-primary/8 px-2 py-0.5 text-[11px] font-medium text-primary sm:inline-flex">
+                一台 VPS 靠 443 网关跑满 TCP + UDP · 正规证书全自动签发
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary transition hover:bg-primary/10"
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  navigate("/gateway", { state: { tab: "gateway" } });
+                }}
+              >
+                <span>配置 443 网关</span>
+                <ArrowRight className="h-3 w-3" />
+              </button>
+              <ChevronDown
+                className={`h-4 w-4 text-default-400 transition-transform duration-200 ${
+                  guideExpanded ? "rotate-180" : ""
+                }`}
+              />
+            </div>
+          </div>
+
+          {guideExpanded && (
+            <div className="space-y-3 border-t border-divider px-4 py-3.5">
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+                {/* 卡片 1: VLESS + Reality + Vision */}
+                <div className="flex flex-col justify-between rounded-xl border border-emerald-500/25 bg-gradient-to-br from-emerald-500/[0.06] via-content1 to-content1 p-3.5">
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                          <ShieldCheck className="h-4 w-4" />
+                        </span>
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <h3 className="text-xs font-bold text-foreground">
+                              VLESS + Reality + Vision
+                            </h3>
+                            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                              主力首选
+                            </span>
+                          </div>
+                          <p className="mt-0.5 font-mono text-[10px] text-default-500">
+                            Xray · TCP :443 · 0 证书维护
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-default-600">
+                      当前最稳抗封主力，支持所有主流客户端；搭配本机真实业务站或静态伪装站，隐蔽度拉满。
+                    </p>
+                    <ol className="space-y-1.5 text-[11px] leading-relaxed text-default-600">
+                      <li className="flex gap-1.5">
+                        <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          1
+                        </span>
+                        <span>
+                          在「配置 → 内核管理」装好{" "}
+                          <strong className="text-foreground">Xray</strong>
+                          ；有域名再一键装「443 网关」。
+                        </span>
+                      </li>
+                      <li className="flex gap-1.5">
+                        <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          2
+                        </span>
+                        <span>
+                          优先选「本机真实业务站 /
+                          自建静态伪装站」；无域名直接选邻居或{" "}
+                          <span className="font-mono text-foreground">
+                            yahoo.com
+                          </span>
+                          。
+                        </span>
+                      </li>
+                      <li className="flex gap-1.5">
+                        <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          3
+                        </span>
+                        <span>
+                          开启「复用 443 端口」，端口留空保存即走公网{" "}
+                          <span className="font-mono text-foreground">
+                            TCP:443
+                          </span>
+                          。
+                        </span>
+                      </li>
+                    </ol>
+                  </div>
+                  <div className="mt-3 border-t border-divider/60 pt-2">
+                    <Button
+                      className="w-full"
+                      color="primary"
+                      size="sm"
+                      startContent={<Plus className="h-3.5 w-3.5" />}
+                      variant="flat"
+                      onPress={() =>
+                        openCreateWithPreset("xray", "vless-reality-vision")
+                      }
+                    >
+                      按此模板新建 Reality
+                    </Button>
+                  </div>
+                </div>
+
+                {/* 卡片 2: Hysteria2 */}
+                <div className="flex flex-col justify-between rounded-xl border border-amber-500/25 bg-gradient-to-br from-amber-500/[0.06] via-content1 to-content1 p-3.5">
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                          <Zap className="h-4 w-4" />
+                        </span>
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <h3 className="text-xs font-bold text-foreground">
+                              Hysteria2
+                            </h3>
+                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                              晚高峰提速
+                            </span>
+                          </div>
+                          <p className="mt-0.5 font-mono text-[10px] text-default-500">
+                            sing-box · UDP :443 · 共享网关证书
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-default-600">
+                      基于 QUIC 的高丢包弱网救星，跑满宽带极快；走{" "}
+                      <span className="font-mono text-foreground">UDP:443</span>{" "}
+                      与 Nginx TCP:443 零冲突共存。
+                    </p>
+                    <ol className="space-y-1.5 text-[11px] leading-relaxed text-default-600">
+                      <li className="flex gap-1.5">
+                        <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500/15 font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                          1
+                        </span>
+                        <span>
+                          服务器安装{" "}
+                          <strong className="text-foreground">sing-box</strong>{" "}
+                          内核，选{" "}
+                          <span className="font-mono text-foreground">
+                            Hysteria2
+                          </span>{" "}
+                          并开启「复用 UDP:443」。
+                        </span>
+                      </li>
+                      <li className="flex gap-1.5">
+                        <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500/15 font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                          2
+                        </span>
+                        <span>
+                          证书保持「443 网关自动签发」，点击直接复用已有 Reality
+                          域名证书（0 秒生效，无{" "}
+                          <span className="font-mono">insecure</span>）。
+                        </span>
+                      </li>
+                      <li className="flex gap-1.5">
+                        <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500/15 font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                          3
+                        </span>
+                        <span>
+                          若宽带对单端口 UDP 限速，可顺手填入「端口跳跃」如{" "}
+                          <span className="font-mono text-foreground">
+                            20000-30000
+                          </span>
+                          。
+                        </span>
+                      </li>
+                    </ol>
+                  </div>
+                  <div className="mt-3 border-t border-divider/60 pt-2">
+                    <Button
+                      className="w-full"
+                      color="warning"
+                      size="sm"
+                      startContent={<Plus className="h-3.5 w-3.5" />}
+                      variant="flat"
+                      onPress={() =>
+                        openCreateWithPreset("singbox", "hysteria2")
+                      }
+                    >
+                      按此模板新建 Hysteria2
+                    </Button>
+                  </div>
+                </div>
+
+                {/* 卡片 3: AnyTLS / NaïveProxy */}
+                <div className="flex flex-col justify-between rounded-xl border border-indigo-500/25 bg-gradient-to-br from-indigo-500/[0.06] via-content1 to-content1 p-3.5">
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+                          <Shield className="h-4 w-4" />
+                        </span>
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <h3 className="text-xs font-bold text-foreground">
+                              AnyTLS / NaïveProxy
+                            </h3>
+                            <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                              纯净 TCP 备用
+                            </span>
+                          </div>
+                          <p className="mt-0.5 font-mono text-[10px] text-default-500">
+                            sing-box · TCP :443 · 独立子域名
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-default-600">
+                      新一代抗 TLS-in-TLS 指纹与 Chrome 级 HTTPS 伪装，免配 CF
+                      Token，443 网关全自动签正规证书。
+                    </p>
+                    <ol className="space-y-1.5 text-[11px] leading-relaxed text-default-600">
+                      <li className="flex gap-1.5">
+                        <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-500/15 font-mono text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                          1
+                        </span>
+                        <span>
+                          准备独立子域名（如{" "}
+                          <span className="font-mono text-foreground">
+                            anytls.xxx.com
+                          </span>
+                          ），DNS A 记录直指本机（关小黄云）。
+                        </span>
+                      </li>
+                      <li className="flex gap-1.5">
+                        <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-500/15 font-mono text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                          2
+                        </span>
+                        <span>
+                          保持「443 网关自动签发正规证书」并开启「复用
+                          TCP:443」，端口留空自动分配。
+                        </span>
+                      </li>
+                      <li className="flex gap-1.5">
+                        <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-500/15 font-mono text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                          3
+                        </span>
+                        <span>
+                          点击创建等待约 5 秒，网关自动走 80→81 签发正规 SSL
+                          并永久自动续签。
+                        </span>
+                      </li>
+                    </ol>
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-2 border-t border-divider/60 pt-2">
+                    <Button
+                      color="secondary"
+                      size="sm"
+                      startContent={<Plus className="h-3.5 w-3.5" />}
+                      variant="flat"
+                      onPress={() => openCreateWithPreset("singbox", "anytls")}
+                    >
+                      新建 AnyTLS
+                    </Button>
+                    <Button
+                      color="secondary"
+                      size="sm"
+                      startContent={<Plus className="h-3.5 w-3.5" />}
+                      variant="bordered"
+                      onPress={() => openCreateWithPreset("singbox", "naive")}
+                    >
+                      新建 Naïve
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              {/* 底部精简条：中转 / 链式落地搭配建议 */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-divider bg-surface-subtle/60 px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-default-600">
+                  <span className="inline-flex items-center gap-1 font-semibold text-foreground">
+                    <Layers className="h-3.5 w-3.5 text-primary" />
+                    中转 / 链式落地搭配：
+                  </span>
+                  <span>
+                    家宽/流媒体落地机建议建{" "}
+                    <strong className="text-foreground">
+                      Shadowsocks 2022
+                    </strong>
+                    （加密轻量极速），入口机用{" "}
+                    <strong className="text-foreground">VLESS + Reality</strong>
+                    ，再通过「链式代理」路由规则一键串联，兼顾抗封与纯净 IP。
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="flat"
+                    onPress={() => openCreateWithPreset("xray", "ss2022")}
+                  >
+                    新建 SS2022 落地
+                  </Button>
+                  <Button
+                    color="primary"
+                    size="sm"
+                    variant="light"
+                    onPress={() => navigate("/chain")}
+                  >
+                    去链式代理 →
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
       </>
 
       <ActionSheet
@@ -1379,18 +1739,6 @@ export default function InboundPage() {
                   label: "标签",
                   onPress: () => openTags(sheetItem),
                 },
-                ...(nodes.length > 1
-                  ? [
-                      {
-                        key: "clone",
-                        label: "克隆到其他服务器",
-                        onPress: () => {
-                          setCloneSource(sheetItem);
-                          setCloneTargets([]);
-                        },
-                      },
-                    ]
-                  : []),
                 {
                   key: "reset",
                   label: "重置流量",
@@ -1482,7 +1830,11 @@ export default function InboundPage() {
         nodes={nodes}
         onInstallKernel={handleInstallFromForm}
         onOpenChange={setFormOpen}
-        onSaved={() => loadData(false)}
+        onSaved={(createdId) => {
+          void loadData(false).then(() => {
+            if (createdId) void probeOne(createdId);
+          });
+        }}
       />
 
       <Modal
@@ -1645,120 +1997,6 @@ export default function InboundPage() {
         inbound={diagnosing}
         onClose={() => setDiagnosing(null)}
       />
-      <Modal
-        classNames={{ base: modalBase }}
-        isDismissable={false}
-        isOpen={Boolean(cloneSource)}
-        placement="center"
-        onOpenChange={(open) => {
-          if (!open) {
-            setCloneSource(null);
-            setCloneTargets([]);
-          }
-        }}
-      >
-        <ModalContent>
-          {(onClose) => (
-            <>
-              <ModalHeader>
-                <div className="flex flex-col">
-                  <span className="text-base font-bold">
-                    克隆节点到其他服务器
-                  </span>
-                  <span className="text-xs font-normal text-default-500">
-                    源模板：{cloneSource?.name}
-                    （将自动生成独立密钥与不冲突的高位端口）
-                  </span>
-                </div>
-              </ModalHeader>
-              <ModalBody className="space-y-2.5">
-                {cloneSource &&
-                  (cloneSource.reuse443 ||
-                    cloneSource.realityMode === "self" ||
-                    cloneSource.security?.type === "tls") && (
-                    <div className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs leading-relaxed text-warning-700 dark:text-warning">
-                      源节点绑定了原服务器的 443
-                      网关或本地证书，克隆到其他服务器时将自动切换为
-                      <strong>
-                        独立高位端口 + 通用伪装（yahoo.com / 自签证书）
-                      </strong>
-                      ，无需目标服务器安装 Nginx/Caddy，开箱即用。
-                    </div>
-                  )}
-                <p className="text-xs text-default-500">
-                  勾选目标服务器（需已安装相同的{" "}
-                  {cloneSource
-                    ? (KERNEL_LABELS[cloneSource.kernelType] ??
-                      cloneSource.kernelType)
-                    : ""}{" "}
-                  内核）：
-                </p>
-                <div className="max-h-60 space-y-1.5 overflow-y-auto rounded-lg border border-divider p-2">
-                  {nodes
-                    .filter((n) => n.id !== cloneSource?.nodeId && !n.isRemote)
-                    .map((n) => {
-                      const hasKernel = kernels.some(
-                        (k) =>
-                          k.nodeId === n.id &&
-                          k.kernelType === cloneSource?.kernelType,
-                      );
-                      const checked = cloneTargets.includes(n.id);
-
-                      return (
-                        <label
-                          key={n.id}
-                          className={`flex items-center justify-between rounded-lg px-2.5 py-2 text-sm transition ${
-                            !hasKernel
-                              ? "cursor-not-allowed opacity-50"
-                              : checked
-                                ? "cursor-pointer bg-primary/10 text-primary"
-                                : "cursor-pointer hover:bg-default-100"
-                          }`}
-                        >
-                          <span className="flex items-center gap-2">
-                            <input
-                              checked={checked}
-                              disabled={!hasKernel}
-                              type="checkbox"
-                              onChange={() =>
-                                setCloneTargets((prev) =>
-                                  prev.includes(n.id)
-                                    ? prev.filter((x) => x !== n.id)
-                                    : [...prev, n.id],
-                                )
-                              }
-                            />
-                            <span className="font-medium">{n.name}</span>
-                          </span>
-                          <span className="text-xs text-default-400">
-                            {!hasKernel
-                              ? `未安装 ${cloneSource?.kernelType}`
-                              : n.status === 1
-                                ? "在线"
-                                : "离线"}
-                          </span>
-                        </label>
-                      );
-                    })}
-                </div>
-              </ModalBody>
-              <ModalFooter>
-                <Button variant="light" onPress={onClose}>
-                  取消
-                </Button>
-                <Button
-                  color="primary"
-                  isDisabled={cloneTargets.length === 0}
-                  isLoading={cloning}
-                  onPress={() => void runCloneInbound()}
-                >
-                  克隆到 {cloneTargets.length} 台服务器
-                </Button>
-              </ModalFooter>
-            </>
-          )}
-        </ModalContent>
-      </Modal>
     </AnimatedPage>
   );
 }

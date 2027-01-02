@@ -152,14 +152,19 @@ func ShareURI(e Endpoint) (string, bool) {
 		return fmt.Sprintf("tuic://%s:%s@%s?%s#%s", in.Settings.UUID, url.PathEscape(in.Settings.Password),
 			hostPort(e.Host, e.Port), q.Encode(), url.PathEscape(e.Name)), true
 	case ProtocolNaive:
-		// naive+https://user:pass@host:port (NekoBox / v2rayN); sni only when
-		// connecting by address (e.g. through a relay).
+		// Direct NaïveProxy must address the certificate domain directly so
+		// clients (NekoBox / sing-box / Shadowrocket) verify TLS without ?sni=;
+		// relays keep the relay host with ?sni=SNI.
+		host := e.Host
+		if e.Direct && strings.TrimSpace(in.Security.SNI) != "" {
+			host = strings.TrimSpace(in.Security.SNI)
+		}
 		q := ""
-		if strings.Trim(e.Host, "[]") != in.Security.SNI {
+		if strings.Trim(host, "[]") != in.Security.SNI && in.Security.SNI != "" {
 			q = "?sni=" + url.QueryEscape(in.Security.SNI)
 		}
 		return fmt.Sprintf("naive+https://%s:%s@%s%s#%s", url.PathEscape(in.Settings.Username), url.PathEscape(in.Settings.Password),
-			hostPort(e.Host, e.Port), q, url.PathEscape(e.Name)), true
+			hostPort(host, e.Port), q, url.PathEscape(e.Name)), true
 	case ProtocolAnyTLS:
 		q := url.Values{}
 		q.Set("sni", in.Security.SNI)

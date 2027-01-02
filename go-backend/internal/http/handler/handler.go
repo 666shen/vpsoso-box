@@ -297,6 +297,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/gateway/route/save", h.gatewayRouteSave)
 	mux.HandleFunc("/api/v1/gateway/route/delete", h.gatewayRouteDelete)
 	mux.HandleFunc("/api/v1/gateway/control", h.gatewayControl)
+	mux.HandleFunc("/api/v1/gateway/versions", h.gatewayVersions)
 	mux.HandleFunc("/api/v1/gateway/apply", h.gatewayApply)
 	mux.HandleFunc("/api/v1/gateway/certs", h.gatewayListCerts)
 	mux.HandleFunc("/api/v1/gateway/scan-neighbors", h.gatewayScanNeighbors)
@@ -355,7 +356,6 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/inbound/chain/test", h.inboundChainTest)
 	mux.HandleFunc("/api/v1/inbound/reset-traffic", h.inboundResetTraffic)
 	mux.HandleFunc("/api/v1/inbound/regenerate", h.inboundRegenerate)
-	mux.HandleFunc("/api/v1/inbound/clone", h.inboundClone)
 	mux.HandleFunc("/api/v1/kernel/preview", h.kernelPreview)
 	mux.HandleFunc("/api/v1/inbound/share", h.inboundShare)
 	mux.HandleFunc("/api/v1/inbound/import", h.inboundImport)
@@ -1002,7 +1002,7 @@ func (h *Handler) updateSingleConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if value == "" && name != "app_logo" && name != "app_favicon" {
+	if value == "" && name != "app_logo" && name != "app_favicon" && name != statusPageNodeOrderKey {
 		response.WriteJSON(w, response.ErrDefault("配置值不能为空"))
 		return
 	}
@@ -1011,6 +1011,12 @@ func (h *Handler) updateSingleConfig(w http.ResponseWriter, r *http.Request) {
 	if err := h.repo.UpsertConfig(name, value, time.Now().UnixMilli()); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
+	}
+	if strings.HasPrefix(name, "status_page_") && h.statusCache != nil {
+		h.statusCache.mu.Lock()
+		h.statusCache.body = statusBody{}
+		h.statusCache.at = time.Time{}
+		h.statusCache.mu.Unlock()
 	}
 	h.notifyTunnelQualityConfigChanged(name)
 	h.onLatencyConfigChanged(name, prevPool)

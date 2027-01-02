@@ -834,9 +834,9 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 		reuse443 = *req.Reuse443
 	}
 	isUDP443Proto := in.Protocol == kernel.ProtocolHysteria2 || in.Protocol == kernel.ProtocolTUIC
-	supportsTCP443 := in.Security.Type == kernel.SecurityReality
+	supportsTCP443 := in.Security.Type == kernel.SecurityReality || in.Security.Type == kernel.SecurityTLS
 	if !isUDP443Proto && !supportsTCP443 {
-		// 非 Reality / Hysteria2 / TUIC 协议（如 Shadowsocks/HTTP/SOCKS/WireGuard）严禁开启 443 复用
+		// 非 Reality / TLS / Hysteria2 / TUIC 协议（如 Shadowsocks/HTTP/SOCKS/WireGuard）严禁开启 443 复用
 		reuse443 = false
 	}
 	realityMode := ""
@@ -867,8 +867,11 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 				in.Listen = "::"
 			}
 		} else {
-			// TCP 协议复用 443 时内核仅监听回环端口，对外由 Nginx 443 按 SNI 转发，防止内部端口裸露
+			// TCP 协议复用 443 时内核仅监听回环随机高位端口，对外由 Nginx 443 按 SNI 转发，防止内部端口裸露或与 443 冲突
 			in.Listen = "127.0.0.1"
+			if in.Port == 443 {
+				in.Port = 0
+			}
 		}
 	} else if (prevReuse443 || (requestedReuse443 && !isUDP443Proto && !supportsTCP443)) && isLoopbackListen(in.Listen) {
 		// 关闭 443 复用或将误传 443 复用的非支持协议纠正时，恢复 :: 监听，避免节点绑定 127.0.0.1 导致外网失联
@@ -882,6 +885,42 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 			return
 		}
 		in.Port = port
+	}
+	// 统一 443 网关自动签发正规证书（Nginx 80→81 HTTP-01 + Caddy 自动续签）
+	gatewayManagedCert := false
+	if in.Security.Type == kernel.SecurityTLS && strings.EqualFold(strings.TrimSpace(in.Security.CertMode), kernel.CertModeGateway) {
+		dom := strings.ToLower(strings.TrimSpace(in.Security.SNI))
+		if dom == "" {
+			response.WriteJSON(w, response.ErrDefault("使用 443 网关自动签发正规证书时，请填写已解析到本机的域名 (SNI)"))
+			return
+		}
+		// TCP:443 复用时提前校验域名是否已被本机其他入站或真实业务站占用，避免误触发冲突或劫持网站
+		if reuse443 && !isUDP443Proto {
+			if conflict, _ := h.repo.GetGatewayRouteByNodeDomain(row.NodeID, dom); conflict != nil {
+				if conflict.InboundID != 0 && conflict.InboundID != row.ID {
+					response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("TCP:443 复用要求独立域名：域名 %s 已被本机另一条入站占用，请使用新的子域名（如 anytls.你的域名）", dom)))
+					return
+				}
+				if conflict.Mode == model.GatewayModeCaddyProxy || conflict.ProxyPort > 0 {
+					response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("域名 %s 是本机真实业务网站，TCP:443 复用下 %s 无法与网站共用域名，请改用独立子域名（如 %s.你的域名）", dom, strings.ToUpper(in.Protocol), in.Protocol)))
+					return
+				}
+			}
+		}
+		blockCF := in.Transport.Type != kernel.TransportWS && in.Transport.Type != kernel.TransportXHTTP
+		certFile, keyFile, certErr := h.ensureGatewayCertForDomain(row.NodeID, dom, blockCF)
+		if certErr != nil {
+			response.WriteJSON(w, response.ErrDefault(certErr.Error()))
+			return
+		}
+		in.Security.SNI = dom
+		in.Security.CertMode = kernel.CertModeFile
+		in.Security.CertFile = certFile
+		in.Security.KeyFile = keyFile
+		gatewayManagedCert = true
+	} else if in.Security.Type == kernel.SecurityTLS && in.Security.CertMode == kernel.CertModeFile &&
+		strings.Contains(strings.ToLower(in.Security.CertFile), "caddy") {
+		gatewayManagedCert = true
 	}
 	if err := kernel.Normalize(k.KernelType, &in); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
@@ -950,7 +989,13 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 
 	var warnings []string
 	// 仅 TCP 协议复用 443 时同步 Nginx SNI 路由；UDP 协议 (Hysteria2/TUIC) 直听 UDP:443 无需写入 Nginx TCP stream
-	if gwWarn := h.syncInboundGatewayRoute(row.NodeID, row.ID, row.Enabled == 1, row.Reuse443 == 1 && !isUDP443Proto, row.RealityMode, in.Security.SNI, row.Port, row.Name); gwWarn != "" {
+	gwSyncMode := row.RealityMode
+	if gwSyncMode == "" && gatewayManagedCert {
+		// 使用 443 网关签发正规证书的 TCP+TLS 节点（AnyTLS / Naive / Trojan / VLESS+TLS）：
+		// 采用 reality_self 路由模式，使 Nginx TCP:443 直转内部节点端口，同时 Caddy 永久保活证书自动续签。
+		gwSyncMode = "self"
+	}
+	if gwWarn := h.syncInboundGatewayRoute(row.NodeID, row.ID, row.Enabled == 1, row.Reuse443 == 1 && !isUDP443Proto, gwSyncMode, in.Security.SNI, row.Port, row.Name); gwWarn != "" {
 		warnings = append(warnings, gwWarn)
 	}
 	if update && prevAcceptProxy != row.AcceptProxyProtocol {
@@ -1035,20 +1080,10 @@ func (h *Handler) inboundPortConflict(nodeID int64, in kernel.Inbound, excludeIn
 			return fmt.Sprintf("%s 已被%s占用", sp, occ), nil
 		}
 	}
-	for _, sp := range spans {
-		if sp.lo == sp.hi {
-			continue
-		}
-		// A hop range inside the node's forwarding range would capture the
-		// UDP traffic of forwards created there later.
-		spec, err := h.repo.GetNodePortRange(nodeID)
-		if err != nil {
-			return "", err
-		}
-		if lo, hi := parsePortRangeMinMax(spec); lo > 0 && sp.overlaps(portSpan{lo: lo, hi: hi}) {
-			return fmt.Sprintf("%s 与服务器的转发端口段 %s 重叠", sp, spec), nil
-		}
-	}
+	// Note: Do NOT reject Hysteria2 UDP port-hopping ranges merely because they
+	// overlap the server's default forwarding pool (e.g. 10000-65535); actual
+	// in-use forwards/tunnels are already checked by NodePortRangeOccupant above,
+	// and other inbounds/gateway reserved ports are checked below.
 	// Check active 443 Gateway reserved ports on this node (or whenever TCP 443 reuse is enabled)
 	// so inbounds cannot collide with Nginx (80/443), Caddy (HTTPPort/HTTPSPort), or BlackholePort.
 	forceGatewayCheck := len(checkGatewayPorts) > 0 && checkGatewayPorts[0]
@@ -1131,7 +1166,7 @@ func (h *Handler) inboundDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.removeInboundRelays(id)
-	h.cleanupInboundGatewayRoute(row.NodeID, id)
+	h.cleanupInboundGatewayRoute(row.NodeID, id, row.Protocol)
 	if err := h.repo.DeleteNodeInbound(id); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
@@ -1142,9 +1177,6 @@ func (h *Handler) inboundDelete(w http.ResponseWriter, r *http.Request) {
 	if isExternalInbound(row) {
 		response.WriteJSON(w, response.OKEmpty())
 		return
-	}
-	if h.syncInboundGatewayToggleNoApply(row) {
-		_, _ = h.applyNodeGateway(row.NodeID)
 	}
 	if err := h.applyKernel(row.KernelID, false); err != nil {
 		response.WriteJSON(w, response.R{Code: 0, Msg: "已删除，但下发到服务器失败: " + err.Error(), TS: time.Now().UnixMilli()})
@@ -1187,7 +1219,7 @@ func (h *Handler) inboundBatchDelete(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		h.removeInboundRelays(id)
-		if h.releaseInboundGatewayRouteNoApply(row.NodeID, id) && !seenGWNode[row.NodeID] {
+		if h.releaseInboundGatewayRouteNoApply(row.NodeID, id, row.Protocol) && !seenGWNode[row.NodeID] {
 			seenGWNode[row.NodeID] = true
 			gwNodeIDs = append(gwNodeIDs, row.NodeID)
 		}

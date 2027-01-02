@@ -203,6 +203,7 @@ const (
 	CertModeSelf               = "self"
 	CertModeFile               = "file"
 	CertModeACME               = "acme"
+	CertModeGateway            = "gateway"
 	ACMEDNSCloudflare          = "cloudflare"
 	ACMEDNSAliDNS              = "alidns"
 	DefaultQUICSNI             = "www.bing.com"
@@ -318,7 +319,7 @@ func Normalize(kernelType string, in *Inbound) error {
 	if in.Protocol == ProtocolNaive && in.Security.CertMode == CertModeSelf {
 		// Naive clients verify certificates and self-signed ones are
 		// trivially fingerprinted, which defeats NaïveProxy.
-		return errors.New("NaïveProxy 需要真实证书：请选择自动申请证书或节点上的证书文件")
+		return errors.New("NaïveProxy 需要真实证书：请启用「443 网关自动签发正规证书」")
 	}
 	return nil
 }

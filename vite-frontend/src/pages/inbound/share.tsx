@@ -75,13 +75,40 @@ export function QrImage({ text, size = 220 }: { text: string; size?: number }) {
   );
 }
 
+function naiveToShadowrocketHttp2(uri: string): string | null {
+  if (!uri.startsWith("naive+https://")) return null;
+  try {
+    const u = new URL(uri.replace(/^naive\+/, ""));
+    const user = decodeURIComponent(u.username);
+    const pass = decodeURIComponent(u.password);
+    const host = u.hostname;
+    const port = u.port || "443";
+    const sni = u.searchParams.get("sni") || host;
+    const remark = u.hash ? u.hash.slice(1) : "";
+    const raw = `${user}:${pass}@${host}:${port}`;
+    const b64 = btoa(unescape(encodeURIComponent(raw)))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+
+    return `http2://${b64}?peer=${encodeURIComponent(sni)}&padding=1${remark ? `#${remark}` : ""}`;
+  } catch {
+    return null;
+  }
+}
+
 function ShareEntryCard({ entry }: { entry: InboundShareEntry }) {
   const [showQr, setShowQr] = useState(false);
   // Snell has no common link format; its Surge line is all there is.
   const surgeOnly = !entry.uri;
   // WireGuard apps import a config file or scan it as a QR code.
   const [asConf, setAsConf] = useState(Boolean(entry.conf));
-  const text = (asConf && entry.conf) || entry.uri || entry.surge;
+  const srNaiveUri = naiveToShadowrocketHttp2(entry.uri || "");
+  const [naiveFormat, setNaiveFormat] = useState<"sr" | "generic">("sr");
+  const text =
+    (asConf && entry.conf) ||
+    (srNaiveUri && naiveFormat === "sr" ? srNaiveUri : entry.uri) ||
+    entry.surge;
 
   return (
     <div className="rounded-lg border border-divider p-4 space-y-3">
@@ -118,6 +145,25 @@ function ShareEntryCard({ entry }: { entry: InboundShareEntry }) {
           ))}
         </div>
       )}
+      {srNaiveUri && (
+        <div className="grid grid-cols-2 gap-1 rounded-xl bg-default-100 p-1 text-xs">
+          {(
+            [
+              ["sr", "小火箭专用 (http2://)"],
+              ["generic", "通用 (NekoBox / sing-box)"],
+            ] as const
+          ).map(([mode, label]) => (
+            <button
+              key={mode}
+              className={`rounded-lg py-1.5 transition ${naiveFormat === mode ? "bg-background font-medium text-foreground shadow-sm" : "text-default-500 hover:text-foreground"}`}
+              type="button"
+              onClick={() => setNaiveFormat(mode)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <pre className="text-xs font-mono whitespace-pre-wrap break-all rounded-xl bg-default-100 p-3 max-h-32 overflow-y-auto select-all">
         {text}
       </pre>
@@ -134,7 +180,9 @@ function ShareEntryCard({ entry }: { entry: InboundShareEntry }) {
                 ? "WireGuard 配置已复制"
                 : surgeOnly
                   ? "Surge 配置行已复制"
-                  : "链接已复制",
+                  : srNaiveUri && naiveFormat === "sr"
+                    ? "小火箭 HTTP2 链接已复制"
+                    : "链接已复制",
             )
           }
         >
@@ -151,6 +199,31 @@ function ShareEntryCard({ entry }: { entry: InboundShareEntry }) {
           </Button>
         )}
       </div>
+
+      {srNaiveUri && (
+        <div className="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-[11px] leading-relaxed text-default-600 space-y-1">
+          <p className="font-semibold text-foreground">
+            💡 NaïveProxy 各平台推荐客户端
+          </p>
+          <p>
+            • <strong>iOS / macOS (M 芯片)</strong>：
+            <strong>Shadowrocket (小火箭)</strong>{" "}
+            直接扫码或复制上方「小火箭专用 http2://」导入；
+          </p>
+          <p>
+            • <strong>Windows / macOS / Android</strong>：使用{" "}
+            <strong>NekoBox / NekoRay</strong>（复制上方「通用」链接）、或{" "}
+            <strong>Karing / Hiddify / sing-box 官方客户端</strong>
+            （在左侧「订阅」复制 sing-box 订阅）；
+          </p>
+          <p className="text-warning-700 dark:text-warning-400">
+            • <strong>注意</strong>：<strong>v2rayN</strong> 不支持直接导入
+            sing-box 订阅和 <code>naive+https://</code> 链接（通用订阅会自动跳过
+            NaïveProxy 与 HTTP 节点）。若主力使用 v2rayN，推荐用{" "}
+            <strong>VLESS+Reality / Hysteria2 / AnyTLS</strong>。
+          </p>
+        </div>
+      )}
 
       {surgeOnly && (
         <p className="text-xs text-default-500">
@@ -213,8 +286,9 @@ export function ShareModal({
             <ModalHeader closable className="flex flex-col gap-1">
               <h2 className="text-lg font-bold">分享 · {item?.name}</h2>
               <p className="text-small text-default-500">
-                复制链接或扫码导入 v2rayN、Shadowrocket、NekoBox 等客户端；Surge
-                请使用订阅
+                {item?.protocol === "naive"
+                  ? "复制链接或扫码导入 Shadowrocket（小火箭）、NekoBox / NekoRay 等支持 NaïveProxy 的客户端"
+                  : "复制链接或扫码导入 v2rayN、Shadowrocket、NekoBox 等客户端；Surge 请使用订阅"}
               </p>
             </ModalHeader>
             <ModalBody>

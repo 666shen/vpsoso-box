@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 
 	"go-backend/internal/http/response"
 )
+
+const nodeRoutesCacheConfigKey = "node_routes_cache"
 
 // Return routes: each node traces the route to every reference point and the
 // backbone networks on it name the line (CN2 GIA, 163, 9929, CMI ...).
@@ -233,6 +236,79 @@ func (s *nodeRouteStore) set(nodeID int64, r nodeRoute) {
 	s.results[nodeID] = r
 }
 
+func (s *nodeRouteStore) snapshot() map[int64]nodeRoute {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[int64]nodeRoute, len(s.results))
+	for k, v := range s.results {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *nodeRouteStore) loadMap(m map[int64]nodeRoute) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range m {
+		if _, exists := s.results[k]; !exists {
+			s.results[k] = v
+		}
+	}
+}
+
+func routeAllFailed(r nodeRoute) bool {
+	if len(r.Points) == 0 {
+		return true
+	}
+	for _, p := range r.Points {
+		if p.Error == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Handler) loadPersistedNodeRoutes() {
+	if h == nil || h.repo == nil || h.nodeRoutes == nil {
+		return
+	}
+	raw, err := h.repo.GetViteConfigValue(nodeRoutesCacheConfigKey)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return
+	}
+	var m map[int64]nodeRoute
+	if json.Unmarshal([]byte(raw), &m) == nil && len(m) > 0 {
+		valid := make(map[int64]nodeRoute, len(m))
+		for k, v := range m {
+			if !routeAllFailed(v) {
+				valid[k] = v
+			}
+		}
+		if len(valid) > 0 {
+			h.nodeRoutes.loadMap(valid)
+		}
+	}
+}
+
+func (h *Handler) persistNodeRoutes() {
+	if h == nil || h.repo == nil || h.nodeRoutes == nil {
+		return
+	}
+	snap := h.nodeRoutes.snapshot()
+	valid := make(map[int64]nodeRoute, len(snap))
+	for k, v := range snap {
+		if !routeAllFailed(v) {
+			valid[k] = v
+		}
+	}
+	if len(valid) == 0 {
+		return
+	}
+	if b, err := json.Marshal(valid); err == nil {
+		_ = h.repo.UpsertConfig(nodeRoutesCacheConfigKey, string(b), time.Now().UnixMilli())
+	}
+}
+
 // nodeTraceroute runs one Traceroute from a node; tests replace it.
 // family 4 / 6 asks for that IP version only, 0 lets the node pick.
 var nodeTraceroute = func(h *Handler, nodeID int64, host string, family int) (map[string]interface{}, error) {
@@ -264,6 +340,10 @@ func routePointFrom(t latencyTarget, data map[string]interface{}, err error) rou
 			p.Error = "服务器到测试点没有路由"
 		case strings.Contains(msg, "DNS"):
 			p.Error = "域名解析失败"
+		case strings.Contains(msg, "不在线"):
+			p.Error = "服务器未连接，待重连后自动检测"
+		case strings.Contains(msg, "超时") || strings.Contains(strings.ToLower(msg), "timeout"):
+			p.Error = "路由追踪超时"
 		default:
 			p.Error = "检测失败"
 		}
@@ -384,6 +464,7 @@ func (h *Handler) traceNodeRoutes(ctx context.Context, ids []int64, force bool) 
 			defer func() { <-sem }()
 			r := nodeRoute{Points: make([]routePoint, len(targets)), agent: agent}
 			// One trace at a time per node keeps the agent's raw socket quiet.
+			allOffline := len(targets) > 0
 			for i, t := range targets {
 				data, err := nodeTraceroute(h, nodeID, t.Host, 0)
 				r.Points[i] = routePointFrom(t, data, err)
@@ -393,8 +474,18 @@ func (h *Handler) traceNodeRoutes(ctx context.Context, ids []int64, force bool) 
 				if r.Points[i].Error != "" {
 					r.failed = true
 				}
+				if !strings.Contains(r.Points[i].Error, "未连接") {
+					allOffline = false
+				} else if i == 0 && !force {
+					// Agent WebSocket has not reconnected yet; bail out cleanly
+					// without caching or persisting a bogus failure.
+					return
+				}
 			}
 			r.CheckedAt = time.Now().UnixMilli()
+			if allOffline {
+				return
+			}
 			if prev, ok := h.nodeRoutes.get(nodeID); ok {
 				if changes := routeChanges(prev, r); len(changes) > 0 {
 					h.notifyForNode(nodeID, notifyEventRouteChange, "回程线路变化",
@@ -408,6 +499,9 @@ func (h *Handler) traceNodeRoutes(ctx context.Context, ids []int64, force bool) 
 		}(id, j.targets, j.agent, j.name)
 	}
 	wg.Wait()
+	if len(results) > 0 {
+		h.persistNodeRoutes()
+	}
 	return results, nil
 }
 

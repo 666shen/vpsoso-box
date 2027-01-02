@@ -27,9 +27,9 @@ const (
 	// Aligned with Komari's single-probe-per-tick architecture: 1 clean probe
 	// every 30s (120 independent samples/hour) with a 1000ms ceiling so Linux's
 	// +1s/+3s TCP SYN retransmits NEVER hide real packet loss as 1200ms/3200ms spikes.
-	latencyPingCount        = 1
-	latencyPingTimeoutMS    = 1000
-	latencyParallel         = 16
+	latencyPingCount     = 1
+	latencyPingTimeoutMS = 1000
+	latencyParallel      = 16
 	// The agent runs eight TCP probes at once; allow both waves to finish.
 	latencyAgentParallel  = agentTCPPingLimit
 	latencyPingWaves      = (latencyParallel + latencyAgentParallel - 1) / latencyAgentParallel
@@ -276,6 +276,7 @@ func (h *Handler) probeLatencyTarget(nodeID int64, t latencyTarget) (map[string]
 	}
 	return nodeLatencyPing(h, nodeID, t.Host, t.Port)
 }
+
 var nodeLatencyPing = func(h *Handler, nodeID int64, host string, port int) (map[string]interface{}, error) {
 	return h.tcpPingViaNode(nodeID, host, port, diagnosisExecOptions{
 		commandTimeout: latencyCommandTimeout,

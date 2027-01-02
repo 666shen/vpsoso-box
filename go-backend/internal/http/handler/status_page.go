@@ -36,8 +36,10 @@ const (
 	// How servers are grouped: "auto" (default: by the admin's groups when
 	// any server has one, else by region), "group" or "region".
 	statusPageGroupModeKey = "status_page_group_mode"
-	// Default card columns on desktop: "auto" | "2" | "3" | "4" | "5" | "6".
+	// Default card columns on desktop: "4" (default) | "auto" | "2" | "3" | "5" | "6".
 	statusPageColumnsKey = "status_page_columns"
+	// Custom drag-and-drop card order on the status page (comma-separated node IDs).
+	statusPageNodeOrderKey = "status_page_node_order"
 	// Optional public announcement banner shown on top of the status page.
 	statusPageNoticeKey = "status_page_notice"
 	// Optional total monthly-value / asset summary bar on the status page.
@@ -69,6 +71,7 @@ var statusPageConfigKeys = []string{
 	statusPageShowPriceKey,
 	statusPageGroupModeKey,
 	statusPageColumnsKey,
+	statusPageNodeOrderKey,
 	statusPageNoticeKey,
 	statusPageShowAssetsKey,
 }
@@ -432,6 +435,26 @@ func (h *Handler) buildStatusPage(cfg map[string]string, now time.Time) (*status
 			shown = append(shown, n)
 		}
 	}
+	if orderSpec := strings.TrimSpace(cfg[statusPageNodeOrderKey]); orderSpec != "" {
+		orderRank := make(map[int64]int)
+		for idx, part := range strings.Split(orderSpec, ",") {
+			if id, perr := strconv.ParseInt(strings.TrimSpace(part), 10, 64); perr == nil && id > 0 {
+				if _, exists := orderRank[id]; !exists {
+					orderRank[id] = idx
+				}
+			}
+		}
+		if len(orderRank) > 0 {
+			sort.SliceStable(shown, func(i, j int) bool {
+				ri, oki := orderRank[shown[i].ID]
+				rj, okj := orderRank[shown[j].ID]
+				if oki && okj {
+					return ri < rj
+				}
+				return oki && !okj
+			})
+		}
+	}
 
 	uptime, err := h.repo.NodeUptimeSince(now.Unix()/uptimeBucketSeconds - int64(statusPageDays*24*3600/uptimeBucketSeconds))
 	if err != nil {
@@ -732,10 +755,10 @@ func statusPingRows(rows []model.NodeLatencySample, pinned []string) []statusPag
 
 func normalizeStatusColumns(raw string) string {
 	switch strings.TrimSpace(raw) {
-	case "2", "3", "4", "5", "6":
+	case "auto", "2", "3", "4", "5", "6":
 		return strings.TrimSpace(raw)
 	default:
-		return "auto"
+		return "4"
 	}
 }
 

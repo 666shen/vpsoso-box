@@ -756,9 +756,9 @@ export const getKernelLogs = (id: number) =>
 export const getInboundList = () =>
   Network.post<InboundApiItem[]>("/inbound/list");
 export const createInbound = (data: InboundMutationPayload) =>
-  Network.post<{ id: number }>("/inbound/create", data);
+  Network.post<{ id: number }>("/inbound/create", data, { timeout: 90_000 });
 export const updateInbound = (data: InboundMutationPayload) =>
-  Network.post<{ id: number }>("/inbound/update", data);
+  Network.post<{ id: number }>("/inbound/update", data, { timeout: 90_000 });
 export const deleteInbound = (id: number) =>
   Network.post("/inbound/delete", { id });
 export const batchDeleteInbounds = (ids: number[]) =>
@@ -1337,18 +1337,6 @@ export const resetInboundTraffic = (id: number) =>
 export const regenerateInbound = (id: number) =>
   Network.post("/inbound/regenerate", { id });
 
-export const cloneInbound = (id: number, targetNodeIds: number[]) =>
-  Network.post<{
-    results: Array<{
-      nodeId: number;
-      nodeName?: string;
-      ok: boolean;
-      inboundId?: number;
-      port?: number;
-      message?: string;
-    }>;
-  }>("/inbound/clone", { id, targetNodeIds });
-
 export const previewKernelConfig = (id: number) =>
   Network.post<{
     kernelId: number;
@@ -1704,8 +1692,34 @@ export const deleteGatewayRoute = (id: number) =>
 export const controlGateway = (
   nodeId: number,
   service: "nginx" | "caddy" | "all",
-  action: "start" | "stop" | "restart" | "reload" | "upgrade_caddy",
-) => Network.post<unknown>("/gateway/control", { nodeId, service, action });
+  action:
+    | "start"
+    | "stop"
+    | "restart"
+    | "reload"
+    | "upgrade_caddy"
+    | "upgrade_nginx",
+  opts?: { version?: string; channel?: "distro" | "official" },
+) =>
+  Network.post<unknown>(
+    "/gateway/control",
+    { nodeId, service, action, ...opts },
+    {
+      timeout:
+        action === "upgrade_caddy" || action === "upgrade_nginx"
+          ? 240_000
+          : 35_000,
+    },
+  );
+
+export interface GatewayVersionOption {
+  version: string;
+  publishedAt?: string;
+  prerelease?: boolean;
+}
+
+export const getGatewayVersions = () =>
+  Network.post<{ caddy: GatewayVersionOption[] }>("/gateway/versions");
 
 export const applyGateway = (nodeId: number, dryRun = false) =>
   Network.post<unknown>("/gateway/apply", { nodeId, dryRun });

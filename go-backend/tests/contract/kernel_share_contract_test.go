@@ -409,8 +409,8 @@ func TestPhase3KernelsContract(t *testing.T) {
 		return kernelContractPost(t, router, admin, "/api/v1/inbound/update",
 			`{"id":`+jsonInt64(hyID)+`,"name":"hy2","protocol":"hysteria2","port":443,"transport":{"type":"quic"},"security":{"type":"tls"},"settings":{"portHopping":"`+rng+`"}}`).Msg
 	}
-	if msg := hop("30005-30020"); !strings.Contains(msg, "转发端口段") {
-		t.Fatalf("hop range inside the node forwarding range must be rejected: %s", msg)
+	if msg := hop("30005-30020"); strings.Contains(msg, "转发端口段") {
+		t.Fatalf("free hop range inside unused forwarding pool should be allowed: %s", msg)
 	}
 	if msg := hop("6100-6200"); !strings.Contains(msg, "已被") {
 		t.Fatalf("hop range covering the snell port must be rejected: %s", msg)
@@ -487,7 +487,7 @@ func TestACMEAndNaiveContract(t *testing.T) {
 	}
 	share := kernelContractPost(t, router, admin, "/api/v1/inbound/share", `{"id":`+jsonInt64(naiveID)+`}`)
 	uri := share.Data.([]interface{})[0].(map[string]interface{})["uri"].(string)
-	if !strings.HasPrefix(uri, "naive+https://") || !strings.Contains(uri, "@203.0.113.10:2443?sni=hk.example.com#") {
+	if !strings.HasPrefix(uri, "naive+https://") || !strings.Contains(uri, "@hk.example.com:2443#") {
 		t.Fatalf("naive share: %s", uri)
 	}
 }

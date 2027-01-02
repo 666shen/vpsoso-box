@@ -44,9 +44,10 @@ export const SECURITY_LABELS: Record<string, string> = {
 };
 
 export const CERT_MODE_LABELS: Record<string, string> = {
-  self: "自动生成自签证书",
-  file: "使用服务器上的证书文件",
-  acme: "自动申请证书（ACME）",
+  gateway: "443 网关自动签发（推荐）",
+  self: "自签证书（无需域名）",
+  file: "自定义服务器证书（旧配置）",
+  acme: "内核 ACME 证书（旧配置）",
 };
 
 export const ACME_DNS_LABELS: Record<string, string> = {
@@ -150,6 +151,7 @@ export interface Preset {
   key: string;
   label: string;
   description: string;
+  badge?: string;
   kernel?: string; // only offered for this kernel
   protocol: string;
   transport: string;
@@ -164,16 +166,36 @@ export const PRESETS: Preset[] = [
   {
     key: "vless-reality-vision",
     label: "VLESS + Reality + Vision",
-    description: "推荐：无需域名和证书，抗探测",
+    description: "直连主力首选，抗探测、全客户端兼容",
+    badge: "主力",
     protocol: "vless",
     transport: "tcp",
     security: "reality",
     vision: true,
   },
   {
+    key: "vless-xhttp-reality",
+    label: "VLESS + XHTTP + Reality",
+    description: "XHTTP 分片传输，适合中转/抗 QoS",
+    badge: "抗干扰",
+    protocol: "vless",
+    transport: "xhttp",
+    security: "reality",
+  },
+  {
+    key: "ss2022",
+    label: "Shadowsocks",
+    description: "轻量高速，链式落地/中转首选",
+    badge: "落地",
+    protocol: "shadowsocks",
+    transport: "tcp",
+    security: "none",
+  },
+  {
     key: "vless-enc-vision",
     label: "VLESS + Encryption + Vision",
-    description: "抗量子加密，无需域名和证书；客户端需 Xray 25.9+ 或 Mihomo",
+    description: "抗量子裸加密，适合专线/落地（无伪装）",
+    badge: "抗量子",
     kernel: "xray",
     protocol: "vless",
     transport: "tcp",
@@ -182,25 +204,59 @@ export const PRESETS: Preset[] = [
     vlessEnc: true,
   },
   {
-    key: "vless-xhttp-reality",
-    label: "VLESS + XHTTP + Reality",
-    description: "XHTTP 传输，适合中转/CDN 场景",
-    protocol: "vless",
-    transport: "xhttp",
-    security: "reality",
+    key: "hysteria2",
+    label: "Hysteria2",
+    description: "QUIC 弱网晚高峰提速，UDP:443 零冲突",
+    badge: "提速",
+    kernel: "singbox",
+    protocol: "hysteria2",
+    transport: "quic",
+    security: "tls",
   },
   {
-    key: "ss2022",
-    label: "Shadowsocks",
-    description: "轻量，客户端支持广泛，加密方式可选",
+    key: "anytls",
+    label: "AnyTLS",
+    description: "消除 TLS-in-TLS 特征，TCP:443 自动签正规证",
+    badge: "TCP备用",
+    kernel: "singbox",
+    protocol: "anytls",
+    transport: "tcp",
+    security: "tls",
+  },
+  {
+    key: "naive",
+    label: "NaïveProxy",
+    description: "Chrome 级 HTTPS 伪装，网关自动签正规证",
+    badge: "HTTPS",
+    kernel: "singbox",
+    protocol: "naive",
+    transport: "tcp",
+    security: "tls",
+    needsDomain: true,
+    certMode: "gateway",
+  },
+  {
+    key: "tuic",
+    label: "TUIC v5",
+    description: "QUIC + BBR 拥塞控制，UDP:443 共存",
+    kernel: "singbox",
+    protocol: "tuic",
+    transport: "quic",
+    security: "tls",
+  },
+  {
+    key: "ss2022-shadowtls",
+    label: "Shadowsocks + ShadowTLS",
+    description: "握手伪装真实网站（仅 TCP）",
+    kernel: "singbox",
     protocol: "shadowsocks",
     transport: "tcp",
-    security: "none",
+    security: "shadowtls",
   },
   {
     key: "trojan-tls",
-    label: "Trojan + TLS（自签）",
-    description: "需要填写域名，自动生成自签证书",
+    label: "Trojan + TLS",
+    description: "经典 TLS 协议，网关自动签正规证或自签",
     protocol: "trojan",
     transport: "tcp",
     security: "tls",
@@ -209,64 +265,16 @@ export const PRESETS: Preset[] = [
   {
     key: "vmess-ws-tls",
     label: "VMess + WS + TLS",
-    description: "兼容老客户端",
+    description: "兼容老客户端与 CDN 场景",
     protocol: "vmess",
     transport: "ws",
     security: "tls",
     needsDomain: true,
   },
   {
-    key: "hysteria2",
-    label: "Hysteria2",
-    description: "基于 QUIC，弱网/高延迟线路表现好（自签证书）",
-    kernel: "singbox",
-    protocol: "hysteria2",
-    transport: "quic",
-    security: "tls",
-  },
-  {
-    key: "tuic",
-    label: "TUIC v5",
-    description: "基于 QUIC，BBR 拥塞控制（自签证书）",
-    kernel: "singbox",
-    protocol: "tuic",
-    transport: "quic",
-    security: "tls",
-  },
-  {
-    key: "anytls",
-    label: "AnyTLS",
-    description: "TLS 内多路复用，减少 TLS-in-TLS 特征",
-    kernel: "singbox",
-    protocol: "anytls",
-    transport: "tcp",
-    security: "tls",
-  },
-  {
-    key: "ss2022-shadowtls",
-    label: "Shadowsocks + ShadowTLS",
-    description: "握手伪装成访问真实网站（仅 TCP）",
-    kernel: "singbox",
-    protocol: "shadowsocks",
-    transport: "tcp",
-    security: "shadowtls",
-  },
-  {
-    key: "naive",
-    label: "NaïveProxy",
-    description: "伪装成正常 HTTPS 访问，需要域名（自动申请证书）",
-    kernel: "singbox",
-    protocol: "naive",
-    transport: "tcp",
-    security: "tls",
-    needsDomain: true,
-    certMode: "acme",
-  },
-  {
     key: "wireguard",
     label: "WireGuard",
-    description:
-      "组网，或给只支持 WireGuard 的设备用；所有人共用一份客户端配置",
+    description: "组网或专用设备，共用一份客户端配置",
     protocol: "wireguard",
     transport: "udp",
     security: "none",
@@ -274,7 +282,7 @@ export const PRESETS: Preset[] = [
   {
     key: "socks5",
     label: "SOCKS5",
-    description: "普通代理，不加密；适合内网或给其他程序用",
+    description: "明文代理，适合内网或经加密线路中转",
     protocol: "socks",
     transport: "tcp",
     security: "none",
@@ -282,7 +290,7 @@ export const PRESETS: Preset[] = [
   {
     key: "http",
     label: "HTTP 代理",
-    description: "普通 HTTP 代理，不加密；适合内网或给其他程序用",
+    description: "明文 HTTP 代理，适合内网或本机程序",
     protocol: "http",
     transport: "tcp",
     security: "none",
@@ -305,12 +313,40 @@ export const PRESETS: Preset[] = [
   },
 ];
 
-/** Presets the given kernel can serve with its exact transport + security. */
+const KERNEL_PRESET_PRIORITY: Record<string, string[]> = {
+  xray: [
+    "vless-reality-vision",
+    "vless-xhttp-reality",
+    "ss2022",
+    "vless-enc-vision",
+    "trojan-tls",
+    "vmess-ws-tls",
+    "wireguard",
+    "socks5",
+    "http",
+  ],
+  singbox: [
+    "hysteria2",
+    "anytls",
+    "naive",
+    "tuic",
+    "vless-reality-vision",
+    "ss2022",
+    "ss2022-shadowtls",
+    "trojan-tls",
+    "vmess-ws-tls",
+    "wireguard",
+    "socks5",
+    "http",
+  ],
+};
+
+/** Presets the given kernel can serve with its exact transport + security, ordered by popularity. */
 export function presetsFor(
   caps: KernelCapabilitiesApiData | null,
   kernelType: string,
 ): Preset[] {
-  return PRESETS.filter((p) => {
+  const list = PRESETS.filter((p) => {
     if (p.protocol === "snell") return false;
     if (p.kernel && p.kernel !== kernelType) return false;
     const cap = protocolCap(caps, kernelType, p.protocol);
@@ -320,6 +356,16 @@ export function presetsFor(
         (t) => t.type === p.transport && t.securities.includes(p.security),
       ),
     );
+  });
+  const order = KERNEL_PRESET_PRIORITY[kernelType];
+
+  if (!order) return list;
+
+  return [...list].sort((a, b) => {
+    const ia = order.indexOf(a.key);
+    const ib = order.indexOf(b.key);
+
+    return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
   });
 }
 
@@ -359,7 +405,7 @@ export function emptyForm(
     sni: caps?.defaults.realitySni || "yahoo.com",
     alpn: "",
     fingerprint: caps?.defaults.fingerprint ?? "chrome",
-    certMode: "self",
+    certMode: "gateway",
     certFile: "",
     keyFile: "",
     realityDest: "",
@@ -409,6 +455,7 @@ export function supports443Reuse(
 ): boolean {
   return (
     securityType === "reality" ||
+    securityType === "tls" ||
     protocol === "hysteria2" ||
     protocol === "tuic"
   );
@@ -424,7 +471,13 @@ export function applyPreset(
   const isReality = preset.security === "reality";
   const isShadowTLS = preset.security === "shadowtls";
   const isTLS = preset.security === "tls";
-  const autoReuse443 = Boolean(isReality && opts?.gatewayInstalled);
+  const isUdp443 =
+    preset.protocol === "hysteria2" || preset.protocol === "tuic";
+  const gwReady = opts?.gatewayInstalled ?? true;
+  const autoReuse443 =
+    preset.protocol === "naive" || Boolean((isReality || isTLS) && gwReady);
+  // 所有需要 TLS 证书的协议统一默认「443 网关自动签发（推荐）」
+  const defaultCertMode = isTLS ? "gateway" : "self";
 
   // Build a completely clean protocol/transport/security/credential baseline so
   // switching templates NEVER carries stale fields from the previous template.
@@ -442,15 +495,16 @@ export function applyPreset(
     flowVision: Boolean(preset.vision),
     vlessEnc: Boolean(preset.vlessEnc),
     sni: isReality || isShadowTLS ? realitySni : "",
-    certMode: isTLS ? (preset.certMode ?? "self") : "self",
+    certMode: defaultCertMode,
     reuse443: autoReuse443,
+    port: isUdp443 && autoReuse443 ? "443" : "",
     realityMode: isReality ? "manual" : "",
     realityDest: isReality ? `${realitySni}:443` : "",
-    listen: autoReuse443 ? "127.0.0.1" : "::",
+    listen: !isUdp443 && autoReuse443 ? "127.0.0.1" : "::",
     name:
       opts?.keepName && form.name.trim() && !isAutoName(form.name)
         ? form.name
-        : preset.label,
+        : "",
   };
 }
 
@@ -542,7 +596,11 @@ export function formFromItem(item: InboundApiItem): InboundForm {
     sni: item.security.sni ?? "",
     alpn: (item.security.alpn ?? []).join(","),
     fingerprint: item.security.fingerprint ?? "",
-    certMode: item.security.certMode || "self",
+    certMode:
+      item.security.certMode === "file" &&
+      (item.security.certFile ?? "").toLowerCase().includes("caddy")
+        ? "gateway"
+        : item.security.certMode || "self",
     certFile: item.security.certFile ?? "",
     keyFile: item.security.keyFile ?? "",
     realityDest: item.security.realityDest ?? "",
@@ -827,9 +885,6 @@ export function describeInboundPreset(item: InboundApiItem): string {
     if (p.security !== (item.security.type || "none")) return false;
     if (Boolean(p.vision) !== Boolean(item.settings.flow)) return false;
     if (Boolean(p.vlessEnc) !== Boolean(item.settings.decryption)) return false;
-    if (p.certMode && p.certMode !== (item.security.certMode || "")) {
-      return false;
-    }
 
     return true;
   });

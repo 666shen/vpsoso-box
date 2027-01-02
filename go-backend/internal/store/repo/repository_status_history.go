@@ -57,10 +57,10 @@ type LatencyBucket struct {
 	T     int64  `gorm:"column:t"`
 	// Exact sample counts and sums so callers compute sample-weighted loss and
 	// average latency across buckets (never unweighted average-of-averages).
-	SampleCount int64           `gorm:"column:sample_count"`
-	ValidCount  int64           `gorm:"column:valid_count"`
-	MsSum       float64         `gorm:"column:ms_sum"`
-	LossSum     float64         `gorm:"column:loss_sum"`
+	SampleCount int64   `gorm:"column:sample_count"`
+	ValidCount  int64   `gorm:"column:valid_count"`
+	MsSum       float64 `gorm:"column:ms_sum"`
+	LossSum     float64 `gorm:"column:loss_sum"`
 	// Average over the successful rounds; NULL when every round failed.
 	Ms   sql.NullFloat64 `gorm:"column:ms"`
 	Loss float64         `gorm:"column:loss"`

@@ -82,7 +82,10 @@ function ago(ts: number) {
 }
 
 function valueText(p: InboundProbePoint) {
-  return p.ok ? `${p.latencyMs} ms` : p.error || "连不上";
+  if (p.ok) return `${p.latencyMs} ms`;
+  if (!p.error || p.error === "测试点连接失败") return "超时/丢包";
+
+  return p.error;
 }
 
 function Pill({
@@ -186,8 +189,14 @@ export function LatencyCell({
     );
   }
 
-  const worst = worstPoint(points)!;
-  const others = points.filter((p) => p !== worst);
+  const okPoints = points.filter((p) => p.ok);
+  const failedCount = points.length - okPoints.length;
+  // When most reference points succeeded and only 1~2 had a single-probe drop,
+  // show the worst healthy point + a subtle amber drop count rather than a scary
+  // red "connection failed" banner across the whole row.
+  const displayPoint =
+    okPoints.length > 0 ? worstPoint(okPoints)! : worstPoint(points)!;
+  const others = points.filter((p) => p !== displayPoint);
 
   return (
     <Dropdown placement="bottom-end">
@@ -198,7 +207,16 @@ export function LatencyCell({
           onClick={stop}
           onKeyDown={stop}
         >
-          <Pill label={points.length > 1} point={worst} spinning={probing} />
+          <Pill
+            label={points.length > 1}
+            point={displayPoint}
+            spinning={probing}
+          />
+          {okPoints.length > 0 && failedCount > 0 && (
+            <span className="rounded bg-warning/15 px-1 py-0.5 text-[10px] font-medium text-warning-700 dark:text-warning">
+              {failedCount}丢包
+            </span>
+          )}
           {/* The other points are in the menu; only flag that they
                 exist. */}
           {others.length > 0 && (
@@ -245,6 +263,12 @@ export function LatencyCell({
                 </div>
               );
             })}
+            {onShowRoute && !points.some((p) => p.route) && (
+              <div className="pt-1 text-[11px] text-default-400">
+                回程线路尚未缓存，可点下方「回程」立即识别（CN2 / 9929 / 4837 /
+                163 / CMI）
+              </div>
+            )}
           </div>
           {footer}
           <div className="grid auto-cols-fr grid-flow-col border-t border-divider">

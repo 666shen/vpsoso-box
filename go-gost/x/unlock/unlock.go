@@ -21,8 +21,8 @@ type Item struct {
 
 // Report aggregates all unlock checks for a VPS.
 type Report struct {
-	CheckedAt int64  `json:"checkedAt"`
-	Items     []Item `json:"items"`
+	CheckedAt int64    `json:"checkedAt"`
+	Items     []Item   `json:"items"`
 	Tags      []string `json:"tags"`
 }
 

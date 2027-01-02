@@ -249,7 +249,7 @@ export function StatusPageSettings({
                   ["6", "6 列"],
                 ] as const
               ).map(([key, label]) => {
-                const on = (configs.status_page_columns || "auto") === key;
+                const on = (configs.status_page_columns || "4") === key;
 
                 return (
                   <button
