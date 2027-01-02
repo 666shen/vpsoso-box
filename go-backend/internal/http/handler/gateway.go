@@ -426,8 +426,24 @@ func (h *Handler) gatewayStatus(w http.ResponseWriter, r *http.Request) {
 		}, gatewayCommandTimeout)
 		if cmdErr == nil {
 			agentStatus = res.Data
-			// Persist detected versions/running status best-effort
+			// Persist detected versions/running status best-effort and alert expiring Caddy certs (<15d)
 			if m := res.Data; m != nil {
+				if rawCerts, ok := m["certs"].([]interface{}); ok {
+					for _, c := range rawCerts {
+						if cm, ok := c.(map[string]interface{}); ok {
+							dom, _ := cm["domain"].(string)
+							days := int(asFloat(cm["daysLeft"], 999))
+							if dom != "" && days < 15 && h.notifier != nil {
+								key := fmt.Sprintf("cert_expiry:%d:%s:%d", req.NodeID, dom, days/5)
+								if h.notifier.alertOnce(key) {
+									h.notifyForNode(req.NodeID, notifyEventNodeExpiry, "443 网关 TLS 证书即将到期",
+										fmt.Sprintf("服务器：%s\n域名：%s\n剩余有效期：%d 天（请检查 80 端口 ACME 自动续签是否正常）",
+											node.Name, dom, days))
+								}
+							}
+						}
+					}
+				}
 				if v, ok := m["nginxVersion"].(string); ok {
 					settings.NginxVersion = v
 				}
@@ -813,10 +829,14 @@ func (h *Handler) gatewayControl(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("参数错误"))
 		return
 	}
+	timeout := gatewayCommandTimeout
+	if req.Action == "upgrade_caddy" {
+		timeout = gatewayInstallTimeout
+	}
 	res, err := h.wsServer.SendCommand(req.NodeID, "GatewayControl", map[string]interface{}{
 		"service": req.Service,
 		"action":  req.Action,
-	}, gatewayCommandTimeout)
+	}, timeout)
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault("网关控制失败: "+err.Error()))
 		return

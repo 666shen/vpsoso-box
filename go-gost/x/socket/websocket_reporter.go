@@ -129,12 +129,13 @@ type CommandResponse struct {
 	RequestId string      `json:"requestId,omitempty"`
 }
 
-// TcpPingRequest TCP ping请求结构体
+// TcpPingRequest TCP/ICMP ping请求结构体
 type TcpPingRequest struct {
 	IP        string `json:"ip"`
 	Port      int    `json:"port"`
 	Count     int    `json:"count"`
-	Timeout   int    `json:"timeout"` // 超时时间(毫秒)
+	Timeout   int    `json:"timeout"`        // 超时时间(毫秒)
+	Mode      string `json:"mode,omitempty"` // tcp(默认) | icmp
 	RequestId string `json:"requestId,omitempty"`
 }
 
@@ -621,6 +622,7 @@ func (w *WebSocketReporter) handleConnection() {
 var lastNetBytesReceived uint64
 var lastNetBytesTransmitted uint64
 var lastNetTime int64
+var lastNetMu sync.Mutex
 
 var connInfoCached ConnectionInfo
 var connInfoCachedAt int64
@@ -628,14 +630,8 @@ var connInfoCachedMu sync.Mutex
 
 // collectSystemInfo 收集系统信息
 func (w *WebSocketReporter) collectSystemInfo() SystemInfo {
+	lastNetMu.Lock()
 	networkStats := getNetworkStats()
-	cpuInfo := getCPUInfo()
-	memoryInfo := getMemoryInfo()
-	diskInfo := getDiskInfo()
-	loadInfo := getLoadInfo()
-	connInfo := getConnectionInfo()
-	swapUsed, swapTotal := getSwapInfo()
-
 	now := time.Now().UnixMilli()
 	var netInSpeed, netOutSpeed int64
 	if lastNetTime > 0 {
@@ -648,6 +644,14 @@ func (w *WebSocketReporter) collectSystemInfo() SystemInfo {
 	lastNetBytesReceived = networkStats.BytesReceived
 	lastNetBytesTransmitted = networkStats.BytesTransmitted
 	lastNetTime = now
+	lastNetMu.Unlock()
+
+	cpuInfo := getCPUInfo()
+	memoryInfo := getMemoryInfo()
+	diskInfo := getDiskInfo()
+	loadInfo := getLoadInfo()
+	connInfo := getConnectionInfo()
+	swapUsed, swapTotal := getSwapInfo()
 
 	return SystemInfo{
 		Uptime:           getUptime(),
@@ -2122,8 +2126,8 @@ func (w *WebSocketReporter) handleTcpPing(ctx context.Context, data interface{})
 		}, nil
 	}
 
-	// 验证端口范围
-	if req.Port <= 0 || req.Port > 65535 {
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode != "icmp" && (req.Port <= 0 || req.Port > 65535) {
 		return TcpPingResponse{
 			IP:           req.IP,
 			Port:         req.Port,
@@ -2141,8 +2145,16 @@ func (w *WebSocketReporter) handleTcpPing(ctx context.Context, data interface{})
 		req.Timeout = 5000 // 默认5秒超时
 	}
 
-	// 执行TCP ping操作
-	avgTime, packetLoss, err := tcpPingHost(ctx, req.IP, req.Port, req.Count, req.Timeout)
+	// 执行探测操作（支持 TCP 或 ICMP）
+	var (
+		avgTime    float64
+		packetLoss float64
+	)
+	if mode == "icmp" {
+		avgTime, packetLoss, err = icmpPingHost(ctx, req.IP, req.Count, req.Timeout)
+	} else {
+		avgTime, packetLoss, err = tcpPingHost(ctx, req.IP, req.Port, req.Count, req.Timeout)
+	}
 	if err != nil && ctx.Err() != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return TcpPingResponse{}, fmt.Errorf("TCP探测执行超时（含排队等待）")
@@ -2367,7 +2379,7 @@ func icmpPing(target string, timeout time.Duration) (time.Duration, error) {
 		Body: &icmp.Echo{
 			ID:   id,
 			Seq:  seq,
-			Data: []byte("FLYX-PING"),
+			Data: []byte("VPSOSO-PING"),
 		},
 	}
 	wb, err := wm.Marshal(nil)
@@ -2430,45 +2442,105 @@ func icmpPing(target string, timeout time.Duration) (time.Duration, error) {
 	}
 }
 
+// orderResolvedIPs prioritizes IPv4 (unless hostname explicitly requests IPv6)
+// so dual-stack hostnames do not suffer false 100% packet loss on IPv4-only VPSes.
+func orderResolvedIPs(host string, ips []net.IPAddr) []string {
+	preferV6 := strings.Contains(strings.ToLower(host), "-v6.") || strings.Contains(strings.ToLower(host), "ipv6.")
+	var v4, v6 []string
+	seen := make(map[string]bool, len(ips))
+	for _, a := range ips {
+		if a.IP == nil {
+			continue
+		}
+		s := a.IP.String()
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		if a.IP.To4() != nil {
+			v4 = append(v4, s)
+		} else {
+			v6 = append(v6, s)
+		}
+	}
+	if preferV6 {
+		return append(v6, v4...)
+	}
+	return append(v4, v6...)
+}
+
+func icmpPingHost(ctx context.Context, ip string, count int, timeoutMs int) (float64, float64, error) {
+	timeout := time.Duration(timeoutMs) * time.Millisecond
+	target := ip
+	if net.ParseIP(ip) == nil {
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, ip)
+		if err != nil {
+			return 0, 100.0, fmt.Errorf("DNS解析失败: %v", err)
+		}
+		ordered := orderResolvedIPs(ip, ips)
+		if len(ordered) == 0 {
+			return 0, 100.0, fmt.Errorf("DNS解析未返回任何IP地址")
+		}
+		target = ordered[0]
+	}
+	var totalTime float64
+	var successCount, attempts int
+	for i := 0; i < count; i++ {
+		if ctx.Err() != nil {
+			break
+		}
+		rtt, err := icmpPing(target, timeout)
+		if err != nil && ctx.Err() != nil {
+			break
+		}
+		attempts++
+		if err == nil {
+			totalTime += rtt.Seconds() * 1000
+			successCount++
+		}
+		if i < count-1 {
+			timer := time.NewTimer(250 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+			}
+		}
+	}
+	if successCount == 0 {
+		if err := ctx.Err(); err != nil {
+			return 0, 0, err
+		}
+		return 0, 100.0, fmt.Errorf("所有ICMP探测尝试都失败")
+	}
+	return totalTime / float64(successCount), float64(attempts-successCount) / float64(attempts) * 100, nil
+}
+
 // tcpPingHost 执行TCP连接测试，返回平均连接时间和失败率
 func tcpPingHost(ctx context.Context, ip string, port int, count int, timeoutMs int) (float64, float64, error) {
 	var totalTime float64
 	var successCount int
 
 	timeout := time.Duration(timeoutMs) * time.Millisecond
+	candidates := []string{net.JoinHostPort(ip, fmt.Sprintf("%d", port))}
 
-	// 使用net.JoinHostPort来正确处理IPv4、IPv6和域名
-	// 它会自动为IPv6地址添加方括号
-	target := net.JoinHostPort(ip, fmt.Sprintf("%d", port))
-
-	fmt.Printf("🔍 开始TCP ping测试: %s，次数: %d，超时: %dms\n", target, count, timeoutMs)
-
-	// 如果是域名，先解析一次DNS，避免每次连接都重新解析导致延迟累加
+	// 如果是域名，先解析一次DNS并按 IPv4 优先排序，避免 IPv4-only VPS 盲选 IPv6 导致 100% 假丢包
 	if net.ParseIP(ip) == nil {
-		// 是域名，需要解析
-		fmt.Printf("🔍 检测到域名，正在解析DNS...\n")
-		dnsStart := time.Now()
-
-		addrs, err := net.DefaultResolver.LookupHost(ctx, ip)
-		dnsDuration := time.Since(dnsStart)
-
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, ip)
 		if err != nil {
 			return 0, 100.0, fmt.Errorf("DNS解析失败: %v", err)
 		}
-		if len(addrs) == 0 {
+		ordered := orderResolvedIPs(ip, ips)
+		if len(ordered) == 0 {
 			return 0, 100.0, fmt.Errorf("DNS解析未返回任何IP地址")
 		}
-
-		fmt.Printf("✅ DNS解析完成 (%.2fms)，解析到 %d 个IP: %v\n",
-			dnsDuration.Seconds()*1000, len(addrs), addrs)
-
-		// 使用第一个解析到的IP进行测试
-		target = net.JoinHostPort(addrs[0], fmt.Sprintf("%d", port))
-		fmt.Printf("🎯 使用IP地址进行测试: %s\n", target)
-	} else {
-		fmt.Printf("🎯 使用IP地址进行测试: %s\n", target)
+		candidates = make([]string, 0, len(ordered))
+		for _, addr := range ordered {
+			candidates = append(candidates, net.JoinHostPort(addr, fmt.Sprintf("%d", port)))
+		}
 	}
 
+	target := candidates[0]
 	// attempts counts the dials that finished; one cut short by ctx is not
 	// a loss. When the budget runs out the attempts so far are the result.
 	attempts := 0
@@ -2477,10 +2549,23 @@ func tcpPingHost(ctx context.Context, ip string, port int, count int, timeoutMs 
 			break
 		}
 		start := time.Now()
-
-		// 创建带超时的TCP连接
-		dialer := net.Dialer{Timeout: timeout}
+		dialer := net.Dialer{Timeout: timeout, Control: tcpPingDialControl}
 		conn, err := dialer.DialContext(ctx, "tcp", target)
+		// If the very first dial fails with an immediate local route error and we have
+		// a fallback resolved IP (e.g. IPv6 -> IPv4), transparently try the next candidate once.
+		if err != nil && i == 0 && len(candidates) > 1 && ctx.Err() == nil && time.Since(start) < 200*time.Millisecond {
+			for _, alt := range candidates[1:] {
+				altStart := time.Now()
+				altConn, altErr := dialer.DialContext(ctx, "tcp", alt)
+				if altErr == nil {
+					target = alt
+					start = altStart
+					conn = altConn
+					err = nil
+					break
+				}
+			}
+		}
 
 		elapsed := time.Since(start)
 		if err != nil && ctx.Err() != nil {
@@ -2488,18 +2573,15 @@ func tcpPingHost(ctx context.Context, ip string, port int, count int, timeoutMs 
 		}
 		attempts++
 
-		if err != nil {
-			fmt.Printf("  第%d次连接失败: %v (%.2fms)\n", i+1, err, elapsed.Seconds()*1000)
-		} else {
-			fmt.Printf("  第%d次连接成功: %.2fms\n", i+1, elapsed.Seconds()*1000)
+		if err == nil {
 			conn.Close()
 			totalTime += elapsed.Seconds() * 1000 // 转换为毫秒
 			successCount++
 		}
 
-		// 如果不是最后一次，等待一下再进行下次测试
+		// 温和间隔 250ms，避免国内 CDN/运营商 SYN 突发限流造成假丢包
 		if i < count-1 {
-			timer := time.NewTimer(100 * time.Millisecond)
+			timer := time.NewTimer(250 * time.Millisecond)
 			select {
 			case <-timer.C:
 			case <-ctx.Done():
@@ -2517,9 +2599,6 @@ func tcpPingHost(ctx context.Context, ip string, port int, count int, timeoutMs 
 
 	avgTime := totalTime / float64(successCount)
 	packetLoss := float64(attempts-successCount) / float64(attempts) * 100
-
-	fmt.Printf("✅ TCP ping完成: 平均连接时间 %.2fms，失败率 %.1f%%\n", avgTime, packetLoss)
-
 	return avgTime, packetLoss, nil
 }
 

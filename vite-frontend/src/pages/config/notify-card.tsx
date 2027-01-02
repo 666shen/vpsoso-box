@@ -301,6 +301,13 @@ export function NotifySettings({
         </Field>
       )}
 
+      <Field
+        help="格式 HH:MM-HH:MM（例如 23:00-08:00），留空不启用；静默时段内暂不发送告警"
+        label="夜间静默时段（可选）"
+      >
+        {input("notify_quiet_hours", "例如 23:00-08:00")}
+      </Field>
+
       <div className="flex items-center justify-between gap-3 border-t border-divider pt-3">
         <span className="text-xs text-default-500">
           用当前填写的内容发送，不用先保存

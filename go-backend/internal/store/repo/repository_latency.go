@@ -48,3 +48,14 @@ func (r *Repository) PruneNodeLatencySamples(olderThanMs int64) error {
 	}
 	return r.db.Where("created_time < ?", olderThanMs).Delete(&model.NodeLatencySample{}).Error
 }
+
+// ClearNodeLatencySamples removes latency history for one node (or all nodes when nodeID <= 0).
+func (r *Repository) ClearNodeLatencySamples(nodeID int64) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	if nodeID > 0 {
+		return r.db.Where("node_id = ?", nodeID).Delete(&model.NodeLatencySample{}).Error
+	}
+	return r.db.Where("1 = 1").Delete(&model.NodeLatencySample{}).Error
+}

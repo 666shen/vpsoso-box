@@ -1702,7 +1702,8 @@ export function InboundFormModal({
                 )}
 
                 {(form.protocol === "hysteria2" ||
-                  form.protocol === "tuic") && (
+                  form.protocol === "tuic" ||
+                  form.securityType === "tls") && (
                   <Udp443AndCaddyCertBox
                     form={form}
                     nodeId={Number(form.nodeId) || 0}
@@ -1796,6 +1797,7 @@ export function InboundFormModal({
                 )}
                 {form.transportType === "xhttp" && (
                   <Select
+                    description="auto 自动协商；packet-up 适合过 CDN/中转抗干扰；stream-up 适合直连低延迟大带宽"
                     label="XHTTP 模式"
                     selectedKeys={[form.xhttpMode]}
                     onSelectionChange={(keys) =>

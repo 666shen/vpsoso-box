@@ -20,7 +20,7 @@ import (
 
 var (
 	reachProbeInterval       = 3 * time.Minute
-	nodeLatencyProbeInterval = 60 * time.Second
+	nodeLatencyProbeInterval = 30 * time.Second
 	reachProbeTimeout        = 4 * time.Second
 )
 

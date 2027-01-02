@@ -24,13 +24,16 @@ const (
 	maxLatencyTargets       = 30
 	maxPinnedLatencyTargets = 3
 	maxLatencyTargetName    = 20
-	latencyPingCount        = 4
-	latencyPingTimeoutMS    = 2000
+	// Aligned with Komari's single-probe-per-tick architecture: 1 clean probe
+	// every 30s (120 independent samples/hour) with a 1000ms ceiling so Linux's
+	// +1s/+3s TCP SYN retransmits NEVER hide real packet loss as 1200ms/3200ms spikes.
+	latencyPingCount        = 1
+	latencyPingTimeoutMS    = 1000
 	latencyParallel         = 16
 	// The agent runs eight TCP probes at once; allow both waves to finish.
 	latencyAgentParallel  = agentTCPPingLimit
 	latencyPingWaves      = (latencyParallel + latencyAgentParallel - 1) / latencyAgentParallel
-	latencyCommandTimeout = time.Duration(latencyPingWaves*latencyPingCount*(latencyPingTimeoutMS+200))*time.Millisecond + 5*time.Second
+	latencyCommandTimeout = time.Duration(latencyPingWaves*latencyPingCount*(latencyPingTimeoutMS+300))*time.Millisecond + 6*time.Second
 )
 
 // latencyTarget is one reference point, e.g. a province's carrier CDN node.
@@ -39,6 +42,7 @@ type latencyTarget struct {
 	Name    string `json:"name"`
 	Host    string `json:"host"`
 	Port    int    `json:"port"`
+	Mode    string `json:"mode,omitempty"` // tcp (default) | icmp
 	Enabled bool   `json:"enabled"`
 	Pinned  bool   `json:"pinned,omitempty"`
 }
@@ -83,6 +87,13 @@ func parseLatencyTargets(raw string) ([]latencyTarget, error) {
 			return nil, fmt.Errorf("测试点名称重复：%s", t.Name)
 		}
 		names[t.Name] = true
+		t.Mode = strings.ToLower(strings.TrimSpace(t.Mode))
+		if t.Mode != "" && t.Mode != "tcp" && t.Mode != "icmp" {
+			return nil, fmt.Errorf("测试点 %s：不支持的探测方式 %s", t.Name, t.Mode)
+		}
+		if t.Mode == "icmp" && t.Port == 0 {
+			t.Port = 80
+		}
 		target, _, err := normalizeTunnelProbeTarget(t.Host, t.Port)
 		if err != nil || strings.TrimSpace(t.Host) == "" {
 			return nil, fmt.Errorf("测试点 %s：地址无效", t.Name)
@@ -242,7 +253,29 @@ func (s *nodeLatencyStore) drop(ids []int64) {
 	}
 }
 
-// nodeLatencyPing runs one TcpPing from a node; tests replace it.
+// nodeLatencyPingTarget supports optional ICMP mode while keeping nodeLatencyPing
+// compatible with existing unit test stubs.
+func (h *Handler) probeLatencyTarget(nodeID int64, t latencyTarget) (map[string]interface{}, error) {
+	if strings.EqualFold(t.Mode, "icmp") {
+		payload := map[string]interface{}{
+			"ip":      t.Host,
+			"port":    t.Port,
+			"count":   latencyPingCount,
+			"timeout": latencyPingTimeoutMS,
+			"mode":    "icmp",
+		}
+		res, err := h.sendNodeCommandWithTimeout(nodeID, "TcpPing", payload, latencyCommandTimeout, false, false)
+		if err != nil {
+			return nil, err
+		}
+		data := res.Data
+		if data == nil {
+			return nil, errors.New("节点未返回诊断数据")
+		}
+		return data, nil
+	}
+	return nodeLatencyPing(h, nodeID, t.Host, t.Port)
+}
 var nodeLatencyPing = func(h *Handler, nodeID int64, host string, port int) (map[string]interface{}, error) {
 	return h.tcpPingViaNode(nodeID, host, port, diagnosisExecOptions{
 		commandTimeout: latencyCommandTimeout,
@@ -347,7 +380,7 @@ func (h *Handler) probeNodeLatency(ctx context.Context, ids []int64) (map[int64]
 		go func(j job) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			data, err := nodeLatencyPing(h, j.nodeID, j.t.Host, j.t.Port)
+			data, err := h.probeLatencyTarget(j.nodeID, j.t)
 			// Each goroutine writes its own slot.
 			points[j.nodeID][j.i] = latencyPointFrom(j.t, data, err)
 		}(j)

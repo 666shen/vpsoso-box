@@ -31,6 +31,27 @@ const (
 	maxTrendPoints = 400
 )
 
+// isControlPlaneLatencyError distinguishes panel<->agent control-plane hiccups
+// (offline, WS timeout, queue saturation, cancellation) from actual target
+// network packet loss so packet-loss statistics stay 100% honest like Komari.
+func isControlPlaneLatencyError(errMsg string) bool {
+	msg := strings.TrimSpace(errMsg)
+	if msg == "" {
+		return false
+	}
+	switch {
+	case msg == "服务器离线",
+		msg == "服务器响应超时",
+		msg == "探测已取消",
+		strings.Contains(msg, "服务器繁忙"),
+		strings.Contains(msg, "排队超时"),
+		strings.Contains(msg, "队列已满"),
+		strings.Contains(msg, "执行超时"):
+		return true
+	}
+	return false
+}
+
 func (h *Handler) recordLatencySamples(results map[int64]reachProbe) {
 	var rows []model.NodeLatencySample
 	for nodeID, p := range results {
@@ -40,7 +61,7 @@ func (h *Handler) recordLatencySamples(results map[int64]reachProbe) {
 			continue
 		}
 		for _, pt := range p.Points {
-			if pt.Name == "" || pt.Error == "服务器离线" {
+			if pt.Name == "" || (!pt.OK && isControlPlaneLatencyError(pt.Error)) {
 				continue
 			}
 			row := model.NodeLatencySample{NodeID: nodeID, CreatedTime: p.CheckedAt, Point: pt.Name, LossPct: 100}
@@ -337,4 +358,32 @@ func (h *Handler) nodeLatencyHistory(w http.ResponseWriter, r *http.Request) {
 		"until":  now,
 		"points": buildTrend(samples, since, now),
 	}))
+}
+
+// nodeLatencyResetHistory clears stored latency/packet-loss history for one node
+// or all nodes (e.g. after upgrading probe accuracy or cleaning network blips).
+func (h *Handler) nodeLatencyResetHistory(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
+		return
+	}
+	var req struct {
+		ID int64 `json:"id"`
+	}
+	_ = decodeJSON(r.Body, &req)
+	if err := h.repo.ClearNodeLatencySamples(req.ID); err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	if h.statusCache != nil {
+		h.statusCache.mu.Lock()
+		h.statusCache.at = time.Time{}
+		h.statusCache.mu.Unlock()
+	}
+	if h.statusHistory != nil {
+		h.statusHistory.mu.Lock()
+		h.statusHistory.entries = nil
+		h.statusHistory.mu.Unlock()
+	}
+	response.WriteJSON(w, response.OKEmpty())
 }

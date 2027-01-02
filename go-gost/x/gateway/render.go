@@ -169,6 +169,9 @@ func RenderNginxConfig(req ApplyRequest) (string, error) {
 	b.WriteString(fmt.Sprintf("    upstream %-16s { server 127.0.0.1:%d; }\n", "caddy_https", req.HTTPSPort))
 	b.WriteString(fmt.Sprintf("    upstream %-16s { server 127.0.0.1:%d; }\n\n", "block_ban", req.BlackholePort))
 
+	// Only emit PROXY protocol on the shared L4 443 listener when there are no
+	// Reality upstreams (which expect raw TLS unless acceptProxyProtocol is on).
+	useProxyProto := req.ProxyProtocol && len(realityPorts) == 0
 	hasIPv6 := hostSupportsIPv6()
 	b.WriteString("    server {\n")
 	b.WriteString("        listen 443;\n")
@@ -177,6 +180,9 @@ func RenderNginxConfig(req ApplyRequest) (string, error) {
 	}
 	b.WriteString("        proxy_pass $backend_name;\n")
 	b.WriteString("        ssl_preread on;\n")
+	if useProxyProto {
+		b.WriteString("        proxy_protocol on;\n")
+	}
 	b.WriteString("        proxy_connect_timeout 5s;\n")
 	b.WriteString("        proxy_timeout 1h;\n")
 	b.WriteString("    }\n")
@@ -235,6 +241,23 @@ func RenderCaddyfile(req ApplyRequest) (string, error) {
 	}
 	b.WriteString(fmt.Sprintf("    http_port  %d\n", req.HTTPPort))
 	b.WriteString(fmt.Sprintf("    https_port %d\n", req.HTTPSPort))
+	hasRealityUpstream := false
+	for _, r := range req.Routes {
+		if r.Mode == ModeRealityNeighbor || (r.Mode == ModeRealitySelf && r.BackendPort > 0 && r.BackendPort != req.HTTPSPort) {
+			hasRealityUpstream = true
+			break
+		}
+	}
+	if req.ProxyProtocol && !hasRealityUpstream {
+		b.WriteString("    servers {\n")
+		b.WriteString("        listener_wrappers {\n")
+		b.WriteString("            proxy_protocol {\n")
+		b.WriteString("                allow 127.0.0.1/32 ::1/128\n")
+		b.WriteString("            }\n")
+		b.WriteString("            tls\n")
+		b.WriteString("        }\n")
+		b.WriteString("    }\n")
+	}
 	b.WriteString("}\n")
 
 	routes := make([]Route, 0, len(req.Routes))
@@ -258,15 +281,21 @@ func RenderCaddyfile(req ApplyRequest) (string, error) {
 			b.WriteString(fmt.Sprintf("%s:%d {\n", r.Domain, req.HTTPSPort))
 			if r.ProxyPort > 0 {
 				// Real local business website acting as the Reality fallback site!
+				b.WriteString(fmt.Sprintf("    reverse_proxy 127.0.0.1:%d {\n", r.ProxyPort))
+				b.WriteString("        flush_interval -1\n")
+				b.WriteString("        header_up Host {host}\n")
 				if r.UseCFHeaders {
-					b.WriteString(fmt.Sprintf("    reverse_proxy 127.0.0.1:%d {\n", r.ProxyPort))
-					b.WriteString("        header_up Host {host}\n")
 					b.WriteString("        header_up X-Real-IP {http.request.header.CF-Connecting-IP}\n")
 					b.WriteString("        header_up X-Forwarded-For {http.request.header.X-Forwarded-For}\n")
-					b.WriteString("    }\n")
-					b.WriteString("    header -Server\n")
 				} else {
-					b.WriteString(fmt.Sprintf("    reverse_proxy 127.0.0.1:%d\n", r.ProxyPort))
+					b.WriteString("        header_up X-Real-IP {remote_host}\n")
+				}
+				b.WriteString("    }\n")
+				b.WriteString("    header -Server\n")
+				if snip := strings.TrimSpace(r.ExtraSnippet); snip != "" {
+					for _, ln := range strings.Split(snip, "\n") {
+						b.WriteString("    " + strings.TrimSpace(ln) + "\n")
+					}
 				}
 			} else {
 				tpl := NormalizeBuiltinTemplateID(r.DecoyTemplate)
@@ -281,18 +310,22 @@ func RenderCaddyfile(req ApplyRequest) (string, error) {
 			b.WriteString("}\n")
 		case ModeCaddyProxy:
 			b.WriteString(fmt.Sprintf("%s:%d {\n", r.Domain, req.HTTPSPort))
+			// Stream-safe (SSE/WebSocket/AI chat/large uploads) reverse proxy
+			b.WriteString(fmt.Sprintf("    reverse_proxy 127.0.0.1:%d {\n", r.BackendPort))
+			b.WriteString("        flush_interval -1\n")
+			b.WriteString("        header_up Host {host}\n")
 			if r.UseCFHeaders {
-				// Preserve incoming Cloudflare real client IP headers instead of
-				// clobbering X-Forwarded-For with {remote_host} (which is 127.0.0.1
-				// behind Nginx L4 stream).
-				b.WriteString(fmt.Sprintf("    reverse_proxy 127.0.0.1:%d {\n", r.BackendPort))
-				b.WriteString("        header_up Host {host}\n")
 				b.WriteString("        header_up X-Real-IP {http.request.header.CF-Connecting-IP}\n")
 				b.WriteString("        header_up X-Forwarded-For {http.request.header.X-Forwarded-For}\n")
-				b.WriteString("    }\n")
-				b.WriteString("    header -Server\n")
 			} else {
-				b.WriteString(fmt.Sprintf("    reverse_proxy 127.0.0.1:%d\n", r.BackendPort))
+				b.WriteString("        header_up X-Real-IP {remote_host}\n")
+			}
+			b.WriteString("    }\n")
+			b.WriteString("    header -Server\n")
+			if snip := strings.TrimSpace(r.ExtraSnippet); snip != "" {
+				for _, ln := range strings.Split(snip, "\n") {
+					b.WriteString("    " + strings.TrimSpace(ln) + "\n")
+				}
 			}
 			b.WriteString("}\n")
 		}

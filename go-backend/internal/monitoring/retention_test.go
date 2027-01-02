@@ -8,12 +8,12 @@ func TestMonitoringRetentionDaysFromConfigMap(t *testing.T) {
 		cfg  map[string]string
 		want int
 	}{
-		{"missing uses default", nil, 7},
+		{"missing uses default", nil, DefaultMonitorRetentionDays},
 		{"valid custom", map[string]string{ConfigMonitorRetentionDays: "3"}, 3},
 		{"trimmed custom", map[string]string{ConfigMonitorRetentionDays: " 30 "}, 30},
-		{"invalid uses default", map[string]string{ConfigMonitorRetentionDays: "abc"}, 7},
-		{"too small uses default", map[string]string{ConfigMonitorRetentionDays: "0"}, 7},
-		{"too large uses default", map[string]string{ConfigMonitorRetentionDays: "3651"}, 7},
+		{"invalid uses default", map[string]string{ConfigMonitorRetentionDays: "abc"}, DefaultMonitorRetentionDays},
+		{"too small uses default", map[string]string{ConfigMonitorRetentionDays: "0"}, DefaultMonitorRetentionDays},
+		{"too large uses default", map[string]string{ConfigMonitorRetentionDays: "3651"}, DefaultMonitorRetentionDays},
 	}
 
 	for _, tc := range tests {

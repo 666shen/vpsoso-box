@@ -446,18 +446,29 @@ export default function GatewayPage() {
     }
   };
 
+  const [upgradingCaddy, setUpgradingCaddy] = useState(false);
+
   const handleControl = async (
     service: "nginx" | "caddy" | "all",
-    action: "start" | "stop" | "restart" | "reload",
+    action: "start" | "stop" | "restart" | "reload" | "upgrade_caddy",
   ) => {
     if (!nodeId) return;
-    const res = await controlGateway(nodeId, service, action);
+    if (action === "upgrade_caddy") setUpgradingCaddy(true);
+    try {
+      const res = await controlGateway(nodeId, service, action);
 
-    if (res.code === 0) {
-      toast.success("服务操作成功");
-      await loadGateway(nodeId);
-    } else {
-      toast.error(res.msg || "操作失败");
+      if (res.code === 0) {
+        toast.success(
+          action === "upgrade_caddy"
+            ? "Caddy 已热升级至 v2.10+（原生支持 X25519MLKEM768 后量子握手）"
+            : "服务操作成功",
+        );
+        await loadGateway(nodeId);
+      } else {
+        toast.error(res.msg || "操作失败");
+      }
+    } finally {
+      if (action === "upgrade_caddy") setUpgradingCaddy(false);
     }
   };
 
@@ -1063,6 +1074,23 @@ export default function GatewayPage() {
                         <span className="font-mono">
                           {cleanCaddyVersion(st?.caddyVersion) || "未检测"}
                         </span>
+                        {st?.caddyInstalled &&
+                          cleanCaddyVersion(st?.caddyVersion).startsWith(
+                            "v2.9",
+                          ) && (
+                            <Button
+                              color="warning"
+                              isLoading={upgradingCaddy}
+                              size="sm"
+                              title="升级至 Caddy v2.10+ (Go 1.24+) 以原生支持 X25519MLKEM768 后量子 TLS"
+                              variant="flat"
+                              onPress={() =>
+                                void handleControl("caddy", "upgrade_caddy")
+                              }
+                            >
+                              升级至 v2.10+ (后量子)
+                            </Button>
+                          )}
                         {st?.caddyInstalled && st?.decoyReady && (
                           <span className="inline-flex items-center gap-1 text-success">
                             <CheckCircle2 className="h-3 w-3" />

@@ -31,6 +31,7 @@ var statusHistoryRanges = map[string]statusHistoryRange{
 	"6h":   {6 * time.Hour, time.Minute, time.Minute},
 	"24h":  {24 * time.Hour, 4 * time.Minute, time.Minute},
 	"7d":   {7 * 24 * time.Hour, 28 * time.Minute, time.Minute},
+	"30d":  {30 * 24 * time.Hour, 2 * time.Hour, 5 * time.Minute},
 }
 
 // At most this many reference points per node, as on the page.
@@ -157,7 +158,7 @@ func (h *Handler) serveStatusHistory(w http.ResponseWriter, r *http.Request, kin
 	rg, okRange := statusHistoryRanges[rangeName]
 	pubID, err := strconv.ParseInt(strings.TrimSpace(q.Get("node")), 10, 64)
 	if !okRange || err != nil || pubID <= 0 {
-		response.WriteJSON(w, response.Err(400, "参数错误：node 为状态页里的服务器 id，range 为 1h、6h、24h 或 7d"))
+		response.WriteJSON(w, response.Err(400, "参数错误：node 为状态页里的服务器 id，range 为 live、1h、6h、24h、7d 或 30d"))
 		return
 	}
 
@@ -287,7 +288,9 @@ func (h *Handler) buildStatusPingHistory(nodeID int64, rangeName string, rg stat
 	series := map[string]*statusPingSeries{}
 	validByPoint := map[string][]float64{}
 	lossSumByPoint := map[string]float64{}
-	countByPoint := map[string]int{}
+	sampleCountByPoint := map[string]int64{}
+	msSumByPoint := map[string]float64{}
+	validCountByPoint := map[string]int64{}
 	var names []string
 	for _, b := range rows {
 		s := series[b.Point]
@@ -297,12 +300,24 @@ func (h *Handler) buildStatusPingHistory(nodeID int64, rangeName string, rg stat
 			names = append(names, b.Point)
 		}
 		sample := statusPingSample{T: b.T, Loss: round2(b.Loss)}
-		lossSumByPoint[b.Point] += b.Loss
-		countByPoint[b.Point]++
+		if b.SampleCount > 0 {
+			lossSumByPoint[b.Point] += b.LossSum
+			sampleCountByPoint[b.Point] += b.SampleCount
+		} else {
+			lossSumByPoint[b.Point] += b.Loss
+			sampleCountByPoint[b.Point]++
+		}
 		if b.Ms.Valid {
 			ms := math.Round(b.Ms.Float64)
 			sample.Ms = &ms
 			validByPoint[b.Point] = append(validByPoint[b.Point], ms)
+			if b.ValidCount > 0 {
+				msSumByPoint[b.Point] += b.MsSum
+				validCountByPoint[b.Point] += b.ValidCount
+			} else {
+				msSumByPoint[b.Point] += ms
+				validCountByPoint[b.Point]++
+			}
 		}
 		s.Samples = append(s.Samples, sample)
 	}
@@ -313,11 +328,14 @@ func (h *Handler) buildStatusPingHistory(nodeID int64, rangeName string, rg stat
 	out := &statusPingHistory{Range: rangeName, BucketSec: int64(rg.bucket / time.Second), Points: make([]statusPingSeries, 0, len(names))}
 	for _, n := range names {
 		s := *series[n]
-		if c := countByPoint[n]; c > 0 {
+		if c := sampleCountByPoint[n]; c > 0 {
 			s.Loss = round2(lossSumByPoint[n] / float64(c))
 		}
 		if vals := validByPoint[n]; len(vals) > 0 {
 			minV, maxV, avgV, latestV, _, _, vol := summarizeLatencySlice(vals)
+			if vc := validCountByPoint[n]; vc > 0 {
+				avgV = msSumByPoint[n] / float64(vc)
+			}
 			s.Min = round2(minV)
 			s.Max = round2(maxV)
 			s.Avg = round2(avgV)

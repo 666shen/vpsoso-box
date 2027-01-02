@@ -74,13 +74,67 @@ type bestExitDecision struct {
 	Scores                     []bestExitCandidateScore
 }
 
+type bestExitSwitchEvent struct {
+	At         int64   `json:"at"`
+	TunnelID   int64   `json:"tunnelId"`
+	OwnerID    int64   `json:"ownerNodeId"`
+	FromExitID int64   `json:"fromExitId"`
+	ToExitID   int64   `json:"toExitId"`
+	ToExitName string  `json:"toExitName"`
+	LatencyMs  float64 `json:"latencyMs"`
+	LossPct    float64 `json:"lossPct"`
+	Reason     string  `json:"reason"`
+}
+
 type bestExitManager struct {
 	mu        sync.Mutex
 	decisions map[bestExitOwnerKey]*bestExitDecision
+	events    []bestExitSwitchEvent
 }
 
 func newBestExitManager() *bestExitManager {
 	return &bestExitManager{decisions: make(map[bestExitOwnerKey]*bestExitDecision)}
+}
+
+func (m *bestExitManager) appliedExit(key bestExitOwnerKey) int64 {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if d := m.decisions[key]; d != nil {
+		return d.AppliedExitNodeID
+	}
+	return 0
+}
+
+func (m *bestExitManager) recordSwitchEvent(ev bestExitSwitchEvent) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.events = append(m.events, ev)
+	if len(m.events) > 50 {
+		m.events = m.events[len(m.events)-50:]
+	}
+}
+
+func (m *bestExitManager) listSwitchEvents(tunnelID int64) []bestExitSwitchEvent {
+	if m == nil {
+		return []bestExitSwitchEvent{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]bestExitSwitchEvent, 0, len(m.events))
+	for i := len(m.events) - 1; i >= 0; i-- {
+		ev := m.events[i]
+		if tunnelID > 0 && ev.TunnelID != tunnelID {
+			continue
+		}
+		out = append(out, ev)
+	}
+	return out
 }
 
 func isBestTunnelStrategy(strategy string) bool {

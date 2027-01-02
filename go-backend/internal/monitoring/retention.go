@@ -8,7 +8,7 @@ import (
 
 const (
 	ConfigMonitorRetentionDays  = "monitor_retention_days"
-	DefaultMonitorRetentionDays = 7
+	DefaultMonitorRetentionDays = 30
 	MinMonitorRetentionDays     = 1
 	MaxMonitorRetentionDays     = 3650
 )

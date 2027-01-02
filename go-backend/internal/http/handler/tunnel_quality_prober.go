@@ -696,12 +696,29 @@ func (p *tunnelQualityProber) probeBestExitOwners(tunnelID int64, inNodes []chai
 		decision := p.handler.bestExit.observeScores(key, scores, time.Now())
 		if decision.Switch {
 			now := time.Now()
+			prevExit := p.handler.bestExit.appliedExit(key)
 			if err := p.handler.applyBestExitChainOrder(tunnelID, owner.NodeID, outNodes, decision.Scores, ipPreference); err != nil {
 				log.Printf("best_exit: switch apply failed tunnel=%d owner=%d exit=%d err=%v", tunnelID, owner.NodeID, decision.ExitNodeID, err)
 				p.handler.bestExit.recordApplyFailure(key, decision.ExitNodeID, now)
 				continue
 			}
 			p.handler.bestExit.setApplied(key, decision.ExitNodeID, time.Now())
+			chosen := findBestExitScore(decision.Scores, decision.ExitNodeID)
+			ev := bestExitSwitchEvent{
+				At:         now.UnixMilli(),
+				TunnelID:   tunnelID,
+				OwnerID:    owner.NodeID,
+				FromExitID: prevExit,
+				ToExitID:   decision.ExitNodeID,
+				ToExitName: chosen.ExitName,
+				LatencyMs:  chosen.TotalLatency,
+				LossPct:    chosen.TotalLoss,
+				Reason:     decision.Reason,
+			}
+			p.handler.bestExit.recordSwitchEvent(ev)
+			p.handler.notifyForNode(owner.NodeID, notifyEventLatencyBad, "中转隧道出口自动切换",
+				fmt.Sprintf("入口服务器：%s\n隧道 #%d 自动切换出口 → %s\n当前综合延迟：%.0f ms，丢包：%.1f%%",
+					p.handler.nodeLabel(owner.NodeID), tunnelID, chosen.ExitName, chosen.TotalLatency, chosen.TotalLoss))
 		}
 	}
 }

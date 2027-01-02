@@ -125,3 +125,56 @@ func TestLatencyRoundsRecordAndAlert(t *testing.T) {
 		t.Fatalf("history = %s", w.Body.String())
 	}
 }
+
+func TestPacketLossAccuracyExcludesControlPlaneErrorsAndUsesWeightedBuckets(t *testing.T) {
+	h, r := setupStatusPageHandler(t)
+	now := time.Now()
+	nodeID := mustCreateLatencyNode(t, r, "HK-Loss", 1, 0)
+
+	// 1. Control-plane errors must NOT pollute packet-loss history.
+	h.recordLatencySamples(map[int64]reachProbe{
+		nodeID: {
+			CheckedAt: now.UnixMilli(),
+			Points: []latencyPoint{
+				{Name: "电信", OK: false, Error: "服务器响应超时"},
+				{Name: "联通", OK: false, Error: "TCP探测排队超时"},
+				{Name: "移动", OK: false, Error: "测试点连接失败"}, // real target loss -> recorded
+			},
+		},
+	})
+	rows, err := r.ListNodeLatencySamples(nodeID, now.Add(-time.Hour).UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Point != "移动" || rows[0].LossPct != 100 {
+		t.Fatalf("control-plane errors must be excluded, got rows = %+v", rows)
+	}
+
+	// 2. Weighted bucket aggregation: 1 failed sample in bucket A + 9 good samples in bucket B = 10% (NOT 50%).
+	bucketA := now.Add(-40 * time.Minute).UnixMilli()
+	bucketB := now.Add(-10 * time.Minute).UnixMilli()
+	samples := []model.NodeLatencySample{
+		{NodeID: nodeID, CreatedTime: bucketA, Point: "电信", OK: 0, LossPct: 100},
+	}
+	for i := 0; i < 9; i++ {
+		samples = append(samples, model.NodeLatencySample{
+			NodeID: nodeID, CreatedTime: bucketB + int64(i*1000), Point: "电信", OK: 1, LatencyMs: 40, LossPct: 0,
+		})
+	}
+	if err := r.InsertNodeLatencySamples(samples); err != nil {
+		t.Fatal(err)
+	}
+	hist, err := h.buildStatusPingHistory(nodeID, "24h", statusHistoryRanges["24h"], now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ctLoss float64 = -1
+	for _, s := range hist.Points {
+		if s.Name == "电信" {
+			ctLoss = s.Loss
+		}
+	}
+	if ctLoss != 10 {
+		t.Fatalf("weighted packet loss = %.2f%%, want exact 10.00%% (not unweighted 50%%)", ctLoss)
+	}
+}

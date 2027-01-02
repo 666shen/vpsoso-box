@@ -32,6 +32,7 @@ const (
 	notifyConfigTGChatID    = "notify_telegram_chat_id"
 	notifyConfigTGAPIBase   = "notify_telegram_api_base"
 	notifyConfigWebhookURL  = "notify_webhook_url"
+	notifyConfigQuietHours  = "notify_quiet_hours"
 	defaultTelegramAPIBase  = "https://api.telegram.org"
 	notifySendTimeout       = 10 * time.Second
 	notifyExpiryWindow      = 3 * 24 * time.Hour
@@ -66,6 +67,7 @@ type notifier struct {
 	mu             sync.Mutex
 	offlineTimers  map[int64]*time.Timer
 	offlineAlerted map[int64]bool
+	offlineSince   map[int64]time.Time
 	expiryAlerted  map[int64]int64
 	// alerted holds keys of reminders already sent (traffic, expiry).
 	alerted map[string]bool
@@ -79,11 +81,58 @@ func newNotifier() *notifier {
 	return &notifier{
 		offlineTimers:  make(map[int64]*time.Timer),
 		offlineAlerted: make(map[int64]bool),
+		offlineSince:   make(map[int64]time.Time),
 		expiryAlerted:  make(map[int64]int64),
 		alerted:        make(map[string]bool),
 		muted:          make(map[string]bool),
 		client:         &http.Client{Timeout: notifySendTimeout},
 	}
+}
+
+// inQuietHours reports whether now falls inside a configured "HH:MM-HH:MM" quiet window.
+func inQuietHours(spec string, now time.Time) bool {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return false
+	}
+	startStr, endStr, ok := strings.Cut(spec, "-")
+	if !ok {
+		return false
+	}
+	parseMin := func(s string) (int, bool) {
+		t, err := time.Parse("15:04", strings.TrimSpace(s))
+		if err != nil {
+			return 0, false
+		}
+		return t.Hour()*60 + t.Minute(), true
+	}
+	startMin, ok1 := parseMin(startStr)
+	endMin, ok2 := parseMin(endStr)
+	if !ok1 || !ok2 || startMin == endMin {
+		return false
+	}
+	cur := now.Hour()*60 + now.Minute()
+	if startMin < endMin {
+		return cur >= startMin && cur < endMin
+	}
+	return cur >= startMin || cur < endMin
+}
+
+func formatOutageDuration(d time.Duration) string {
+	if d < time.Second {
+		return "不足 1 秒"
+	}
+	sec := int(d.Seconds())
+	h := sec / 3600
+	m := (sec % 3600) / 60
+	s := sec % 60
+	if h > 0 {
+		return fmt.Sprintf("%d 小时 %d 分", h, m)
+	}
+	if m > 0 {
+		return fmt.Sprintf("%d 分 %d 秒", m, s)
+	}
+	return fmt.Sprintf("%d 秒", s)
 }
 
 // notifyConfig reads the saved settings; ok is false when notifications
@@ -110,6 +159,9 @@ func (h *Handler) notifyConfigForNode(nodeID int64, event string) (notifySetting
 		WebhookURL:      strings.TrimSpace(cfg[notifyConfigWebhookURL]),
 	}
 	if cfg[notifyConfigEnabled] != "true" || settings.empty() {
+		return settings, app, false
+	}
+	if event != notifyEventTest && inQuietHours(cfg[notifyConfigQuietHours], time.Now()) {
 		return settings, app, false
 	}
 	selected := true
@@ -301,6 +353,9 @@ func (h *Handler) notifyNodeOffline(nodeID int64) {
 	if t := n.offlineTimers[nodeID]; t != nil {
 		t.Stop()
 	}
+	if _, exists := n.offlineSince[nodeID]; !exists {
+		n.offlineSince[nodeID] = time.Now()
+	}
 	n.offlineTimers[nodeID] = time.AfterFunc(nodeOfflineGrace, func() {
 		settings, app, enabled := h.notifyConfigForNode(nodeID, notifyEventNodeOffline)
 		n.mu.Lock()
@@ -327,10 +382,16 @@ func (h *Handler) notifyNodeOnline(nodeID int64) {
 		delete(n.offlineTimers, nodeID)
 	}
 	alerted := n.offlineAlerted[nodeID]
+	since := n.offlineSince[nodeID]
 	delete(n.offlineAlerted, nodeID)
+	delete(n.offlineSince, nodeID)
 	n.mu.Unlock()
 	if alerted {
-		h.notifyForNode(nodeID, notifyEventNodeOffline, "服务器恢复在线", "服务器："+h.nodeLabel(nodeID))
+		msg := "服务器：" + h.nodeLabel(nodeID)
+		if !since.IsZero() {
+			msg += "\n离线持续：" + formatOutageDuration(time.Since(since))
+		}
+		h.notifyForNode(nodeID, notifyEventNodeOffline, "服务器恢复在线", msg)
 	}
 }
 

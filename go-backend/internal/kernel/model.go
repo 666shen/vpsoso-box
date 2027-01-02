@@ -111,6 +111,10 @@ type Security struct {
 	RealityPrivateKey string   `json:"realityPrivateKey,omitempty"`
 	RealityPublicKey  string   `json:"realityPublicKey,omitempty"`
 	RealityShortIDs   []string `json:"realityShortIds,omitempty"`
+	// RealityMLDSA65Seed / Verify: Xray v25.8+ post-quantum ML-DSA-65 server
+	// identity signature (prevents MITM/fake-server redirection).
+	RealityMLDSA65Seed   string `json:"realityMldsa65Seed,omitempty"`
+	RealityMLDSA65Verify string `json:"realityMldsa65Verify,omitempty"`
 	// RealityMinClientVer is the oldest client Xray accepts. Xray 26.7.11+
 	// defaults to 26.3.27 when unset, which locks out Mihomo/Clash (they
 	// report 1.8.2) and older mobile clients, so the panel always sets it.

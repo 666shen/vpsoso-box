@@ -10,6 +10,7 @@ type Route struct {
 	UseCFHeaders  bool   `json:"useCfHeaders,omitempty"`
 	DecoyTemplate string `json:"decoyTemplate,omitempty"` // "ai_hub" | "video_stream" | "tech_blog" | "custom_*"
 	Remark        string `json:"remark,omitempty"`
+	ExtraSnippet  string `json:"extraSnippet,omitempty"` // Optional raw Caddyfile directives for real business sites
 }
 
 const (
@@ -26,6 +27,7 @@ type ApplyRequest struct {
 	HTTPSPort     int               `json:"httpsPort,omitempty"`     // Caddy HTTPS port (default 444)
 	BlackholePort int               `json:"blackholePort,omitempty"` // Unknown SNI blackhole (default 59999)
 	DecoyDir      string            `json:"decoyDir,omitempty"`      // Static decoy root (default /var/www/vpsoso-decoy)
+	ProxyProtocol bool              `json:"proxyProtocol,omitempty"` // Forward real client IP via PROXY protocol on Nginx -> Caddy
 	Routes        []Route           `json:"routes"`
 	DecoyArchives map[string]string `json:"decoyArchives,omitempty"` // templateID -> base64-encoded zip of static site
 	DryRun        bool              `json:"dryRun,omitempty"`        // Validate rendered configs in staged temp files without touching live files or reloading

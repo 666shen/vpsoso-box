@@ -38,6 +38,10 @@ const (
 	statusPageGroupModeKey = "status_page_group_mode"
 	// Default card columns on desktop: "auto" | "2" | "3" | "4" | "5" | "6".
 	statusPageColumnsKey = "status_page_columns"
+	// Optional public announcement banner shown on top of the status page.
+	statusPageNoticeKey = "status_page_notice"
+	// Optional total monthly-value / asset summary bar on the status page.
+	statusPageShowAssetsKey = "status_page_show_assets"
 
 	// uptimeBucketSeconds is the size of a node_uptime bucket; a sample is
 	// taken every minute, so a full bucket holds 10 samples.
@@ -65,6 +69,8 @@ var statusPageConfigKeys = []string{
 	statusPageShowPriceKey,
 	statusPageGroupModeKey,
 	statusPageColumnsKey,
+	statusPageNoticeKey,
+	statusPageShowAssetsKey,
 }
 
 // statusLiveStore keeps the latest system info each node reported, plus a
@@ -329,9 +335,11 @@ type statusPagePayload struct {
 	// or "region".
 	GroupBy string `json:"groupBy"`
 	// Columns is the admin's default desktop card columns ("auto" | "2".."6").
-	Columns string           `json:"columns,omitempty"`
-	Nodes   []statusPageNode `json:"nodes"`
-	Totals  statusPageTotals `json:"totals"`
+	Columns    string           `json:"columns,omitempty"`
+	Notice     string           `json:"notice,omitempty"`
+	ShowAssets bool             `json:"showAssets,omitempty"`
+	Nodes      []statusPageNode `json:"nodes"`
+	Totals     statusPageTotals `json:"totals"`
 }
 
 // publicStatus serves the status page's data, without a login.
@@ -405,6 +413,8 @@ func (h *Handler) buildStatusPage(cfg map[string]string, now time.Time) (*status
 		GeneratedAt: now.UnixMilli(),
 		ShowTraffic: showTraffic,
 		Columns:     normalizeStatusColumns(cfg[statusPageColumnsKey]),
+		Notice:      strings.TrimSpace(cfg[statusPageNoticeKey]),
+		ShowAssets:  strings.TrimSpace(cfg[statusPageShowAssetsKey]) == "true",
 		Nodes:       []statusPageNode{},
 	}
 	local := now.In(loc)
@@ -682,29 +692,36 @@ func statusPingRows(rows []model.NodeLatencySample, pinned []string) []statusPag
 	}
 	out := make([]statusPagePing, 0, len(names))
 	for _, name := range names {
-		list := byPoint[name]
-		if len(list) > statusPingSamples {
-			list = list[len(list)-statusPingSamples:]
-		}
-		row := statusPagePing{Name: name, Samples: make([]int64, 0, len(list))}
+		full := byPoint[name]
+		// Compute loss and volatility over the FULL 1-hour window so the overview
+		// card matches the detail page's 1h summary 100%; cap sparkline points only.
 		var loss float64
-		validMs := make([]float64, 0, len(list))
-		for _, s := range list {
+		validMs := make([]float64, 0, len(full))
+		for _, s := range full {
+			if s.OK == 1 {
+				validMs = append(validMs, float64(s.LatencyMs))
+			}
+			loss += s.LossPct
+		}
+		spark := full
+		if len(spark) > statusPingSamples {
+			spark = spark[len(spark)-statusPingSamples:]
+		}
+		row := statusPagePing{Name: name, Samples: make([]int64, 0, len(spark))}
+		for _, s := range spark {
 			ms := int64(-1)
 			if s.OK == 1 {
 				ms = s.LatencyMs
-				validMs = append(validMs, float64(s.LatencyMs))
 			}
 			row.Samples = append(row.Samples, ms)
-			loss += s.LossPct
 		}
-		row.Loss = loss / float64(len(list))
+		row.Loss = round2(loss / float64(len(full)))
 		if len(validMs) >= 2 {
 			_, _, _, _, p50, p99, vol := summarizeLatencySlice(validMs)
 			_, _ = p50, p99
 			row.Volatility = vol
 		}
-		if last := list[len(list)-1]; last.OK == 1 {
+		if last := full[len(full)-1]; last.OK == 1 {
 			ms := last.LatencyMs
 			row.Ms = &ms
 		}

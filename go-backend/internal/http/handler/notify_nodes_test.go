@@ -159,7 +159,7 @@ func TestLatencyNotificationsCanBeMutedForOneServer(t *testing.T) {
 	healthy := false
 	stubLatencyPing(t, func(int64, string) (map[string]interface{}, error) {
 		if !healthy {
-			return nil, context.DeadlineExceeded
+			return map[string]interface{}{"success": false, "errorMessage": "测试点连接超时"}, nil
 		}
 		return map[string]interface{}{"success": true, "averageTime": 30.0, "packetLoss": 0.0}, nil
 	})

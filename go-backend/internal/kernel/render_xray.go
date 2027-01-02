@@ -150,7 +150,7 @@ func xrayStream(in Inbound) obj {
 		}
 		stream["tlsSettings"] = tls
 	case SecurityReality:
-		stream["realitySettings"] = obj{
+		rs := obj{
 			"show":        false,
 			"dest":        sec.RealityDest,
 			"xver":        0,
@@ -158,12 +158,16 @@ func xrayStream(in Inbound) obj {
 			"privateKey":  sec.RealityPrivateKey,
 			"shortIds":    sec.RealityShortIDs,
 		}
+		if strings.TrimSpace(sec.RealityMLDSA65Seed) != "" {
+			rs["mldsa65Seed"] = strings.TrimSpace(sec.RealityMLDSA65Seed)
+		}
 		// Inbounds saved before the field existed get the default too.
 		minVer := sec.RealityMinClientVer
 		if minVer == "" {
 			minVer = DefaultRealityMinClientVer
 		}
-		stream["realitySettings"].(obj)["minClientVer"] = minVer
+		rs["minClientVer"] = minVer
+		stream["realitySettings"] = rs
 	}
 	return stream
 }

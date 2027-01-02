@@ -27,7 +27,9 @@ const (
 	defaultCaddyfilePath = "/etc/caddy/Caddyfile"
 	defaultCaddyBinPath  = "/usr/local/bin/caddy"
 	defaultCaddyUnitPath = "/etc/systemd/system/caddy.service"
-	caddyVersionTag      = "v2.9.1"
+	// Caddy v2.10.2 is built with Go 1.24+, enabling TLS 1.3 X25519MLKEM768
+	// post-quantum key exchange natively for Xray v26.9.8+ REALITY fallbacks.
+	caddyVersionTag = "v2.10.2"
 )
 
 // Manager controls the native Nginx + Caddy 443 Gateway on the host.
@@ -602,10 +604,31 @@ func reloadOrStartOpenRC(svc string) error {
 	return nil
 }
 
-// Control starts, stops, restarts, or reloads nginx / caddy / all.
+// Control starts, stops, restarts, reloads, or hot-upgrades nginx / caddy / all.
 func (m *Manager) Control(req ControlRequest) (*StatusReport, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if req.Action == "upgrade_caddy" {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel()
+		if err := installNativeCaddy(ctx); err != nil {
+			m.lastErr = "升级 Caddy 失败: " + err.Error()
+			return nil, fmt.Errorf("%s", m.lastErr)
+		}
+		if err := ensureCaddyService(); err != nil {
+			m.lastErr = "更新 Caddy 服务失败: " + err.Error()
+			return nil, fmt.Errorf("%s", m.lastErr)
+		}
+		if _, err := os.Stat("/run/systemd/system"); err == nil {
+			if out, err := exec.Command("systemctl", "restart", "caddy").CombinedOutput(); err != nil {
+				m.lastErr = fmt.Sprintf("重启 Caddy 失败: %s", strings.TrimSpace(string(out)))
+				return nil, fmt.Errorf("%s", m.lastErr)
+			}
+		}
+		m.lastErr = ""
+		return m.statusLocked(false), nil
+	}
 
 	var svcs []string
 	switch req.Service {

@@ -69,6 +69,7 @@ const METRIC_RANGES: Array<{ key: PublicStatusRange; label: string }> = [
   { key: "6h", label: "6 小时" },
   { key: "24h", label: "24 小时" },
   { key: "7d", label: "7 天" },
+  { key: "30d", label: "30 天" },
 ];
 
 type PingRange = Exclude<PublicStatusRange, "live">;
@@ -78,6 +79,7 @@ const PING_RANGES: Array<{ key: PingRange; label: string }> = [
   { key: "6h", label: "6 小时" },
   { key: "24h", label: "24 小时" },
   { key: "7d", label: "7 天" },
+  { key: "30d", label: "30 天" },
 ];
 
 const METRIC_REFRESH_MS: Record<PublicStatusRange, number> = {
@@ -86,6 +88,7 @@ const METRIC_REFRESH_MS: Record<PublicStatusRange, number> = {
   "6h": 30_000,
   "24h": 60_000,
   "7d": 120_000,
+  "30d": 300_000,
 };
 
 const PING_REFRESH_MS: Record<PingRange, number> = {
@@ -93,6 +96,7 @@ const PING_REFRESH_MS: Record<PingRange, number> = {
   "6h": 30_000,
   "24h": 60_000,
   "7d": 120_000,
+  "30d": 300_000,
 };
 
 const COLORS = {
@@ -209,7 +213,9 @@ function timeLabel(t: number, range: PublicStatusRange) {
     hour12: false,
   });
 
-  return range === "7d" ? `${d.getMonth() + 1}/${d.getDate()} ${hm}` : hm;
+  return range === "7d" || range === "30d"
+    ? `${d.getMonth() + 1}/${d.getDate()} ${hm}`
+    : hm;
 }
 
 interface MiniSeries {
@@ -1106,7 +1112,11 @@ export default function NodeDetailPage({ id }: { id: number }) {
                       />
                       <YAxis
                         axisLine={false}
-                        domain={["auto", "auto"]}
+                        domain={[
+                          (min: number) =>
+                            Math.max(0, Math.floor((min - 15) / 10) * 10),
+                          (max: number) => Math.ceil((max + 15) / 10) * 10,
+                        ]}
                         fontSize={11}
                         stroke="currentColor"
                         tickFormatter={(v: number) => `${Math.round(v)}`}
@@ -1163,8 +1173,11 @@ export default function NodeDetailPage({ id }: { id: number }) {
 
           <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3 text-xs text-default-500">
             <span className="inline-flex items-center gap-1.5">
-              <Server className="h-3.5 w-3.5" />
-              {status?.timezone ? `按 ${status.timezone} 显示` : ""}
+              <Server className="h-3.5 w-3.5" />按{" "}
+              {Intl.DateTimeFormat().resolvedOptions().timeZone ||
+                status?.timezone ||
+                "本地时区"}{" "}
+              显示
               {error ? ` · ${error}，显示的是上次的数据` : ""}
             </span>
             <a

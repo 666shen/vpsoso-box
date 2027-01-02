@@ -24,6 +24,7 @@ import {
   getKernelLogs,
   getKernelVersions,
   installKernel,
+  previewKernelConfig,
 } from "@/api";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Card, CardBody } from "@/shadcn-bridge/heroui/card";
@@ -138,6 +139,28 @@ export function KernelPanel({
   const [logsLoading, setLogsLoading] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<KernelApiItem | null>(null);
   const [removeFailed, setRemoveFailed] = useState(false);
+  const [previewFor, setPreviewFor] = useState<KernelApiItem | null>(null);
+  const [previewFiles, setPreviewFiles] = useState<
+    Array<{ name: string; content: string }>
+  >([]);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  const openPreview = async (k: KernelApiItem) => {
+    setPreviewFor(k);
+    setPreviewLoading(true);
+    setPreviewFiles([]);
+    try {
+      const res = await previewKernelConfig(k.id);
+
+      if (res.code === 0 && res.data?.files) {
+        setPreviewFiles(res.data.files);
+      } else {
+        toast.error(res.msg || "获取配置预览失败");
+      }
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!installRequest) return;
@@ -630,6 +653,11 @@ export function KernelPanel({
                           日志
                         </RowActionButton>
                         {!isRelayEngine && (
+                          <RowActionButton onPress={() => void openPreview(k)}>
+                            配置
+                          </RowActionButton>
+                        )}
+                        {!isRelayEngine && (
                           <RowActionButton
                             onPress={() => openInstall(k.nodeId, k.kernelType)}
                           >
@@ -1050,6 +1078,71 @@ export function KernelPanel({
                   onPress={() => logsFor && openLogs(logsFor)}
                 >
                   刷新
+                </Button>
+              </ModalFooter>
+            </>
+          )}
+        </ModalContent>
+      </Modal>
+
+      <Modal
+        classNames={{ base: modalBase }}
+        isOpen={Boolean(previewFor)}
+        placement="center"
+        size="2xl"
+        onOpenChange={(open) => !open && setPreviewFor(null)}
+      >
+        <ModalContent>
+          {(onClose) => (
+            <>
+              <ModalHeader>
+                <div className="flex flex-col">
+                  <span className="text-base font-bold">
+                    {previewFor?.nodeName} ·{" "}
+                    {kernelName(previewFor?.kernelType ?? "")} 运行配置预览
+                  </span>
+                  <span className="text-xs font-normal text-default-500">
+                    下发前 Agent 将自动运行内核语法预检并保留最近 3 份快照
+                  </span>
+                </div>
+              </ModalHeader>
+              <ModalBody>
+                {previewLoading ? (
+                  <p className="py-8 text-center text-sm text-default-500">
+                    正在渲染配置...
+                  </p>
+                ) : previewFiles.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-default-500">
+                    暂无配置文件
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {previewFiles.map((f) => (
+                      <div key={f.name} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs font-medium text-default-500">
+                          <span className="font-mono">{f.name}</span>
+                          <Button
+                            size="sm"
+                            variant="flat"
+                            onPress={() => {
+                              void navigator.clipboard.writeText(f.content);
+                              toast.success(`已复制 ${f.name}`);
+                            }}
+                          >
+                            复制 JSON
+                          </Button>
+                        </div>
+                        <pre className="max-h-96 overflow-auto rounded-lg border border-divider bg-default-100/70 p-3 font-mono text-xs leading-relaxed">
+                          {f.content}
+                        </pre>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </ModalBody>
+              <ModalFooter>
+                <Button variant="light" onPress={onClose}>
+                  关闭
                 </Button>
               </ModalFooter>
             </>

@@ -55,6 +55,12 @@ func (r *Repository) NodeMetricBuckets(nodeID, startMs, endMs, bucketMs int64) (
 type LatencyBucket struct {
 	Point string `gorm:"column:point"`
 	T     int64  `gorm:"column:t"`
+	// Exact sample counts and sums so callers compute sample-weighted loss and
+	// average latency across buckets (never unweighted average-of-averages).
+	SampleCount int64           `gorm:"column:sample_count"`
+	ValidCount  int64           `gorm:"column:valid_count"`
+	MsSum       float64         `gorm:"column:ms_sum"`
+	LossSum     float64         `gorm:"column:loss_sum"`
 	// Average over the successful rounds; NULL when every round failed.
 	Ms   sql.NullFloat64 `gorm:"column:ms"`
 	Loss float64         `gorm:"column:loss"`
@@ -70,6 +76,10 @@ func (r *Repository) NodeLatencyBuckets(nodeID, startMs, endMs, bucketMs int64) 
 		return nil, errors.New("invalid bucket")
 	}
 	query := fmt.Sprintf(`SELECT point, (created_time / %[1]d) * %[1]d AS t,
+		COUNT(*) AS sample_count,
+		SUM(CASE WHEN ok = 1 THEN 1 ELSE 0 END) AS valid_count,
+		CAST(COALESCE(SUM(CASE WHEN ok = 1 THEN latency_ms ELSE 0 END), 0) AS DOUBLE PRECISION) AS ms_sum,
+		CAST(COALESCE(SUM(loss_pct), 0) AS DOUBLE PRECISION) AS loss_sum,
 		CAST(AVG(CASE WHEN ok = 1 THEN latency_ms END) AS DOUBLE PRECISION) AS ms,
 		CAST(AVG(loss_pct) AS DOUBLE PRECISION) AS loss
 		FROM node_latency_sample

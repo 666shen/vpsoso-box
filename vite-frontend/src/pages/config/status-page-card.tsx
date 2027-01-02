@@ -1,7 +1,14 @@
 import { useEffect, useState } from "react";
-import { Eye, Palette, Server, SlidersHorizontal } from "lucide-react";
+import toast from "react-hot-toast";
+import {
+  Eye,
+  Palette,
+  RotateCcw,
+  Server,
+  SlidersHorizontal,
+} from "lucide-react";
 
-import { getNodeList } from "@/api";
+import { getNodeList, resetNodeLatencyHistory } from "@/api";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
 import { Input } from "@/shadcn-bridge/heroui/input";
@@ -50,7 +57,25 @@ export function StatusPageSettings({
   const [nodes, setNodes] = useState<
     Array<{ id: number; name: string; status: number }>
   >([]);
+  const [resettingLoss, setResettingLoss] = useState(false);
   const enabled = configs.status_page_enabled === "true";
+
+  const handleResetLatencyHistory = async () => {
+    setResettingLoss(true);
+    try {
+      const res = await resetNodeLatencyHistory();
+
+      if (res.code === 0) {
+        toast.success("已清空历史丢包与延迟样本，新数据将按精准算法重新累计");
+      } else {
+        toast.error(res.msg || "清空失败");
+      }
+    } catch {
+      toast.error("清空失败");
+    } finally {
+      setResettingLoss(false);
+    }
+  };
   const hidden = hiddenIds(configs);
 
   useEffect(() => {
@@ -248,6 +273,45 @@ export function StatusPageSettings({
               「自动铺满」会按服务器数量智能选 2~4
               列避免留白；访客在公开探针页右上角也可随时临时切换。
             </p>
+          </div>
+
+          <div>
+            <span className="mb-1 block text-xs font-medium text-default-600">
+              顶部公告栏（可选）
+            </span>
+            <Input
+              aria-label="顶部公告栏"
+              classNames={{
+                input: "text-sm",
+                inputWrapper: changedClass("status_page_notice"),
+              }}
+              placeholder="留空不显示；可用于发布维护通知或服务器说明"
+              size="sm"
+              value={configs.status_page_notice ?? ""}
+              variant="bordered"
+              onChange={(e) => onChange("status_page_notice", e.target.value)}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-divider bg-surface-subtle/40 px-3 py-2.5">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-foreground">
+                清理历史丢包与延迟记录
+              </div>
+              <div className="text-[11px] text-default-500">
+                若此前因网络波动或旧版探测留下异常丢包记录，可一键重置重新统计
+              </div>
+            </div>
+            <Button
+              color="warning"
+              isLoading={resettingLoss}
+              size="sm"
+              startContent={<RotateCcw className="h-3.5 w-3.5" />}
+              variant="flat"
+              onPress={handleResetLatencyHistory}
+            >
+              重置丢包历史
+            </Button>
           </div>
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">

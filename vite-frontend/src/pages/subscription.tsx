@@ -35,7 +35,9 @@ import {
   getNodeGroups,
   getRemoteSources,
   getSubTemplates,
+  getSubscriptionAudit,
   getSubscriptions,
+  type SubAuditEntry,
   orderNodeGroups,
   orderSubscriptions,
   previewNodeGroup,
@@ -953,7 +955,26 @@ export default function SubscriptionPage() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
   const [detail, setDetail] = useState<SubscriptionItem | null>(null);
-  const [detailTab, setDetailTab] = useState<"import" | "traffic">("import");
+  const [detailTab, setDetailTab] = useState<"import" | "traffic" | "audit">(
+    "import",
+  );
+  const [auditEntries, setAuditEntries] = useState<SubAuditEntry[]>([]);
+  const [auditUnique24h, setAuditUnique24h] = useState(0);
+  const [auditLoading, setAuditLoading] = useState(false);
+
+  const loadSubAudit = useCallback(async (subId: number) => {
+    setAuditLoading(true);
+    try {
+      const res = await getSubscriptionAudit(subId);
+
+      if (res.code === 0 && res.data) {
+        setAuditEntries(res.data.entries ?? []);
+        setAuditUnique24h(res.data.uniqueIp24h ?? 0);
+      }
+    } finally {
+      setAuditLoading(false);
+    }
+  }, []);
   const [qrFor, setQrFor] = useState<number | null>(null);
   const [confirm, setConfirm] = useState<"reset" | "delete" | null>(null);
   const [toggling, setToggling] = useState<number | null>(null);
@@ -1518,12 +1539,85 @@ export default function SubscriptionPage() {
                     options={[
                       ["import", "客户端导入"],
                       ["traffic", "流量统计"],
+                      ["audit", "拉取审计"],
                     ]}
                     value={detailTab}
-                    onChange={(v) => setDetailTab(v as "import" | "traffic")}
+                    onChange={(v) => {
+                      const next = v as "import" | "traffic" | "audit";
+
+                      setDetailTab(next);
+                      if (next === "audit" && detail) {
+                        void loadSubAudit(detail.id);
+                      }
+                    }}
                   />
                   {detailTab === "traffic" ? (
                     <SubTrafficStats id={detail.id} />
+                  ) : detailTab === "audit" ? (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-divider bg-surface-subtle/40 px-3 py-2 text-xs">
+                        <span>
+                          近 24 小时独立拉取 IP：
+                          <strong
+                            className={`ml-1 tabular-nums ${
+                              auditUnique24h >= 8
+                                ? "text-danger"
+                                : "text-foreground"
+                            }`}
+                          >
+                            {auditUnique24h} 个
+                          </strong>
+                          {auditUnique24h >= 8 && (
+                            <span className="ml-1.5 text-danger">
+                              （疑似链接泄露，建议重置）
+                            </span>
+                          )}
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="flat"
+                          onPress={() => void loadSubAudit(detail.id)}
+                        >
+                          刷新
+                        </Button>
+                      </div>
+                      {auditLoading ? (
+                        <p className="py-6 text-center text-xs text-default-500">
+                          加载拉取审计日志中...
+                        </p>
+                      ) : auditEntries.length === 0 ? (
+                        <p className="py-6 text-center text-xs text-default-500">
+                          暂无订阅拉取记录（客户端更新订阅后将自动记录 IP、UA
+                          与格式）
+                        </p>
+                      ) : (
+                        <div className="max-h-72 divide-y divide-divider overflow-y-auto rounded-lg border border-divider text-xs">
+                          {auditEntries.map((entry, idx) => (
+                            <div
+                              key={`${entry.at}-${idx}`}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono font-medium text-foreground">
+                                    {entry.clientIp || "未知 IP"}
+                                  </span>
+                                  <Chip size="sm" variant="flat">
+                                    {entry.format || "auto"}
+                                  </Chip>
+                                </div>
+                                <div className="truncate text-[11px] text-default-500">
+                                  {entry.userAgent || "未知客户端 UA"}
+                                </div>
+                              </div>
+                              <span className="shrink-0 tabular-nums text-[11px] text-default-400">
+                                {new Date(entry.at).toLocaleString()}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   ) : (
                     <>
                       <div className="space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3">

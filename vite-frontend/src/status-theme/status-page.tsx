@@ -5,11 +5,14 @@ import {
   Activity,
   ArrowDown,
   ArrowUp,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Cpu,
   HardDrive,
   LayoutGrid,
   List,
+  Megaphone,
   MemoryStick,
   Search,
   Server,
@@ -871,6 +874,12 @@ export default function StatusPage() {
     }
   };
 
+  const [collapsedGroups, setCollapsedGroups] = useState<
+    Record<string, boolean>
+  >({});
+  const toggleGroupCollapse = (key: string) =>
+    setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+
   const groupBy = data?.groupBy ?? "region";
 
   const groups = useMemo(() => {
@@ -1056,6 +1065,13 @@ export default function StatusPage() {
                   其余 {t.online} 台运行正常
                 </span>
               </div>
+            </div>
+          )}
+
+          {data.notice && (
+            <div className="flex items-center gap-2.5 rounded-xl border border-sky-500/25 bg-sky-500/8 px-3.5 py-2.5 text-xs text-slate-700 backdrop-blur-md dark:border-sky-400/25 dark:bg-sky-500/12 dark:text-slate-200">
+              <Megaphone className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+              <span className="leading-relaxed">{data.notice}</span>
             </div>
           )}
 
@@ -1256,35 +1272,53 @@ export default function StatusPage() {
           ) : view === "list" ? (
             <NodeTable sections={sections} showTraffic={data.showTraffic} />
           ) : (
-            sections.map((section) => (
-              <section key={section.key} className="flex flex-col gap-2.5">
-                {sections.length > 1 && (
-                  <h3 className="flex items-center gap-1.5 pt-1 text-sm font-semibold text-default-600">
-                    {section.flag && <span>{section.flag}</span>}
-                    {section.label}
-                    <span className="tabular-nums text-default-400">
-                      {section.nodes.length}
-                    </span>
-                  </h3>
-                )}
-                <div
-                  className={`grid gap-3.5 ${resolveGridColsClass(effectiveCols, section.nodes.length)}`}
-                >
-                  {section.nodes.map((node) => (
-                    <NodeCard
-                      key={node.id}
-                      node={node}
-                      showTraffic={data.showTraffic}
-                    />
-                  ))}
-                </div>
-              </section>
-            ))
+            sections.map((section) => {
+              const collapsed = !!collapsedGroups[section.key];
+
+              return (
+                <section key={section.key} className="flex flex-col gap-2.5">
+                  {sections.length > 1 && (
+                    <button
+                      className="flex w-fit items-center gap-1.5 rounded-lg px-1.5 py-0.5 pt-1 text-sm font-semibold text-default-600 transition hover:bg-white/50 hover:text-foreground dark:hover:bg-slate-800/60"
+                      type="button"
+                      onClick={() => toggleGroupCollapse(section.key)}
+                    >
+                      {collapsed ? (
+                        <ChevronRight className="h-3.5 w-3.5 text-default-400" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 text-default-400" />
+                      )}
+                      {section.flag && <span>{section.flag}</span>}
+                      <span>{section.label}</span>
+                      <span className="tabular-nums text-default-400">
+                        {section.nodes.length}
+                      </span>
+                    </button>
+                  )}
+                  {!collapsed && (
+                    <div
+                      className={`grid gap-3.5 ${resolveGridColsClass(effectiveCols, section.nodes.length)}`}
+                    >
+                      {section.nodes.map((node) => (
+                        <NodeCard
+                          key={node.id}
+                          node={node}
+                          showTraffic={data.showTraffic}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </section>
+              );
+            })
           )}
 
           <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-default-500">
             <span>
-              点击卡片查看历史趋势 · 每 2 秒自动同步 · 按 {data.timezone} 统计
+              点击卡片查看历史趋势 · 每 2 秒自动同步 · 按{" "}
+              {Intl.DateTimeFormat().resolvedOptions().timeZone ||
+                data.timezone}{" "}
+              统计
             </span>
             <a
               className="text-default-500 underline-offset-2 hover:text-foreground hover:underline"

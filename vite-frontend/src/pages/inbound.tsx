@@ -21,6 +21,7 @@ import { useNavigate } from "react-router-dom";
 import {
   batchDeleteInbounds,
   batchToggleInbounds,
+  cloneInbound,
   deleteInbound,
   getInboundList,
   getKernelCapabilities,
@@ -41,6 +42,7 @@ import {
   PageHeader,
   PageToolbar,
   RowActionButton,
+  SelectionBar,
   StatusPill,
   type RowStatus,
 } from "@/components/page-kit";
@@ -228,6 +230,38 @@ export default function InboundPage() {
   const [formInitial, setFormInitial] = useState<InboundForm>(() =>
     emptyForm(null),
   );
+  const [cloneSource, setCloneSource] = useState<InboundApiItem | null>(null);
+  const [cloneTargets, setCloneTargets] = useState<number[]>([]);
+  const [cloning, setCloning] = useState(false);
+
+  const runCloneInbound = async () => {
+    if (!cloneSource || cloneTargets.length === 0) return;
+    setCloning(true);
+    try {
+      const res = await cloneInbound(cloneSource.id, cloneTargets);
+
+      if (res.code === 0 && res.data?.results) {
+        const okCount = res.data.results.filter((r) => r.ok).length;
+        const failMsgs = res.data.results
+          .filter((r) => !r.ok)
+          .map((r) => `${r.nodeName || r.nodeId}: ${r.message}`);
+
+        if (okCount > 0) {
+          toast.success(`已成功克隆到 ${okCount} 台服务器`);
+        }
+        if (failMsgs.length > 0) {
+          toast.error(failMsgs.join("；"), { duration: 6000 });
+        }
+        setCloneSource(null);
+        setCloneTargets([]);
+        void loadData();
+      } else {
+        toast.error(res.msg || "克隆失败");
+      }
+    } finally {
+      setCloning(false);
+    }
+  };
   const [details, setDetails] = useState<InboundApiItem | null>(null);
   const [sharing, setSharing] = useState<InboundApiItem | null>(null);
   const [diagnosing, setDiagnosing] = useState<InboundApiItem | null>(null);
@@ -626,7 +660,7 @@ export default function InboundPage() {
   };
 
   const INBOUND_TABLE_GRID =
-    "lg:grid lg:grid-cols-[72px_minmax(135px,0.95fr)_minmax(190px,1.25fr)_minmax(115px,0.75fr)_minmax(145px,0.85fr)_84px_228px] lg:items-center lg:gap-3";
+    "lg:grid lg:grid-cols-[72px_minmax(135px,0.95fr)_minmax(190px,1.25fr)_minmax(115px,0.75fr)_minmax(145px,0.85fr)_84px_248px] lg:items-center lg:gap-3";
   const gridClass =
     viewMode === "card"
       ? "grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(300px,1fr))]"
@@ -1025,11 +1059,11 @@ export default function InboundPage() {
 
         {/* Col 7: Quick Actions + Switch */}
         <div
-          className={`ml-auto flex shrink-0 items-center justify-end gap-1.5 lg:ml-0 ${selectMode ? "hidden" : ""}`}
+          className={`ml-auto flex shrink-0 items-center justify-end gap-2 whitespace-nowrap lg:ml-0 ${selectMode ? "hidden" : ""}`}
           role="presentation"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="hidden items-center gap-1 sm:flex">
+          <div className="hidden shrink-0 items-center gap-1 sm:flex">
             <RowActionButton
               danger={isAlert}
               onPress={() => setDiagnosing(item)}
@@ -1213,47 +1247,28 @@ export default function InboundPage() {
         )}
 
         {selectMode && (
-          <div className="phone-sticky-bar sticky top-0 z-10 mb-2 flex flex-wrap items-center gap-2 border-b border-divider bg-background py-2">
-            <span className="text-sm text-default-600">
-              已选 {selectedIds.size} 个
-            </span>
-            <div className="ml-auto flex flex-wrap justify-end gap-2">
-              <Button
-                color="primary"
-                isDisabled={filtered.length === 0}
-                size="sm"
-                variant="flat"
-                onPress={toggleSelectAll}
-              >
-                {allFilteredSelected ? "取消全选" : "全选"}
-              </Button>
-              <Button
-                color="success"
-                isDisabled={selectedIds.size === 0 || batchToggling}
-                size="sm"
-                variant="flat"
-                onPress={() => runBatchToggle(true)}
-              >
-                启用
-              </Button>
-              <Button
-                color="warning"
-                isDisabled={selectedIds.size === 0 || batchToggling}
-                size="sm"
-                variant="flat"
-                onPress={() => runBatchToggle(false)}
-              >
-                停用
-              </Button>
-              <Button
-                isDisabled={selectedIds.size === 0}
-                size="sm"
-                variant="flat"
-                onPress={() => {
+          <SelectionBar
+            actions={[
+              {
+                key: "enable",
+                label: "启用",
+                disabled: selectedIds.size === 0 || batchToggling,
+                onPress: () => runBatchToggle(true),
+              },
+              {
+                key: "disable",
+                label: "停用",
+                disabled: selectedIds.size === 0 || batchToggling,
+                onPress: () => runBatchToggle(false),
+              },
+              {
+                key: "tags",
+                label: "标签",
+                disabled: selectedIds.size === 0,
+                onPress: () => {
                   const chosen = selfInbounds.filter((i) =>
                     selectedIds.has(i.id),
                   );
-                  // Start from the tags they all share.
                   const shared = (chosen[0]?.tags ?? []).filter((t) =>
                     chosen.every((i) => (i.tags ?? []).includes(t)),
                   );
@@ -1263,24 +1278,21 @@ export default function InboundPage() {
                     tags: shared,
                     title: `已选 ${chosen.length} 个`,
                   });
-                }}
-              >
-                标签
-              </Button>
-              <Button
-                color="danger"
-                isDisabled={selectedIds.size === 0}
-                size="sm"
-                variant="flat"
-                onPress={() => setBatchDeleteOpen(true)}
-              >
-                删除
-              </Button>
-              <Button size="sm" variant="light" onPress={exitSelectMode}>
-                完成
-              </Button>
-            </div>
-          </div>
+                },
+              },
+              {
+                key: "delete",
+                label: "删除",
+                danger: true,
+                disabled: selectedIds.size === 0,
+                onPress: () => setBatchDeleteOpen(true),
+              },
+            ]}
+            allSelected={allFilteredSelected}
+            count={selectedIds.size}
+            onExit={exitSelectMode}
+            onToggleAll={toggleSelectAll}
+          />
         )}
 
         {filtered.length === 0 ? (
@@ -1367,6 +1379,18 @@ export default function InboundPage() {
                   label: "标签",
                   onPress: () => openTags(sheetItem),
                 },
+                ...(nodes.length > 1
+                  ? [
+                      {
+                        key: "clone",
+                        label: "克隆到其他服务器",
+                        onPress: () => {
+                          setCloneSource(sheetItem);
+                          setCloneTargets([]);
+                        },
+                      },
+                    ]
+                  : []),
                 {
                   key: "reset",
                   label: "重置流量",
@@ -1621,6 +1645,120 @@ export default function InboundPage() {
         inbound={diagnosing}
         onClose={() => setDiagnosing(null)}
       />
+      <Modal
+        classNames={{ base: modalBase }}
+        isDismissable={false}
+        isOpen={Boolean(cloneSource)}
+        placement="center"
+        onOpenChange={(open) => {
+          if (!open) {
+            setCloneSource(null);
+            setCloneTargets([]);
+          }
+        }}
+      >
+        <ModalContent>
+          {(onClose) => (
+            <>
+              <ModalHeader>
+                <div className="flex flex-col">
+                  <span className="text-base font-bold">
+                    克隆节点到其他服务器
+                  </span>
+                  <span className="text-xs font-normal text-default-500">
+                    源模板：{cloneSource?.name}
+                    （将自动生成独立密钥与不冲突的高位端口）
+                  </span>
+                </div>
+              </ModalHeader>
+              <ModalBody className="space-y-2.5">
+                {cloneSource &&
+                  (cloneSource.reuse443 ||
+                    cloneSource.realityMode === "self" ||
+                    cloneSource.security?.type === "tls") && (
+                    <div className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs leading-relaxed text-warning-700 dark:text-warning">
+                      源节点绑定了原服务器的 443
+                      网关或本地证书，克隆到其他服务器时将自动切换为
+                      <strong>
+                        独立高位端口 + 通用伪装（yahoo.com / 自签证书）
+                      </strong>
+                      ，无需目标服务器安装 Nginx/Caddy，开箱即用。
+                    </div>
+                  )}
+                <p className="text-xs text-default-500">
+                  勾选目标服务器（需已安装相同的{" "}
+                  {cloneSource
+                    ? (KERNEL_LABELS[cloneSource.kernelType] ??
+                      cloneSource.kernelType)
+                    : ""}{" "}
+                  内核）：
+                </p>
+                <div className="max-h-60 space-y-1.5 overflow-y-auto rounded-lg border border-divider p-2">
+                  {nodes
+                    .filter((n) => n.id !== cloneSource?.nodeId && !n.isRemote)
+                    .map((n) => {
+                      const hasKernel = kernels.some(
+                        (k) =>
+                          k.nodeId === n.id &&
+                          k.kernelType === cloneSource?.kernelType,
+                      );
+                      const checked = cloneTargets.includes(n.id);
+
+                      return (
+                        <label
+                          key={n.id}
+                          className={`flex items-center justify-between rounded-lg px-2.5 py-2 text-sm transition ${
+                            !hasKernel
+                              ? "cursor-not-allowed opacity-50"
+                              : checked
+                                ? "cursor-pointer bg-primary/10 text-primary"
+                                : "cursor-pointer hover:bg-default-100"
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <input
+                              checked={checked}
+                              disabled={!hasKernel}
+                              type="checkbox"
+                              onChange={() =>
+                                setCloneTargets((prev) =>
+                                  prev.includes(n.id)
+                                    ? prev.filter((x) => x !== n.id)
+                                    : [...prev, n.id],
+                                )
+                              }
+                            />
+                            <span className="font-medium">{n.name}</span>
+                          </span>
+                          <span className="text-xs text-default-400">
+                            {!hasKernel
+                              ? `未安装 ${cloneSource?.kernelType}`
+                              : n.status === 1
+                                ? "在线"
+                                : "离线"}
+                          </span>
+                        </label>
+                      );
+                    })}
+                </div>
+              </ModalBody>
+              <ModalFooter>
+                <Button variant="light" onPress={onClose}>
+                  取消
+                </Button>
+                <Button
+                  color="primary"
+                  isDisabled={cloneTargets.length === 0}
+                  isLoading={cloning}
+                  onPress={() => void runCloneInbound()}
+                >
+                  克隆到 {cloneTargets.length} 台服务器
+                </Button>
+              </ModalFooter>
+            </>
+          )}
+        </ModalContent>
+      </Modal>
     </AnimatedPage>
   );
 }

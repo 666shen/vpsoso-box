@@ -74,6 +74,7 @@ type Handler struct {
 	resourceAlerts *resourceAlertState
 	notifier       *notifier
 	bestExit       *bestExitManager
+	subAudit       *subAuditStore
 	// statusLive and statusCache serve the public status page.
 	statusLive  *statusLiveStore
 	statusCache *statusPageCache
@@ -147,6 +148,7 @@ func New(repo *repo.Repository, jwtSecret string) *Handler {
 		nodeOnlineRedeployQueued: make(map[int64]struct{}),
 		nodeOnlineRedeploying:    make(map[int64]struct{}),
 		bestExit:                 newBestExitManager(),
+		subAudit:                 newSubAuditStore(),
 		reachProbes:              newReachProbeStore(),
 		nodeLatency:              newNodeLatencyStore(),
 		nodeRoutes:               newNodeRouteStore(),
@@ -314,6 +316,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/node/latency/probe", h.nodeLatencyProbe)
 	mux.HandleFunc("/api/v1/node/latency/targets", h.nodeLatencyTargetsSet)
 	mux.HandleFunc("/api/v1/node/latency/history", h.nodeLatencyHistory)
+	mux.HandleFunc("/api/v1/node/latency/reset-history", h.nodeLatencyResetHistory)
 	mux.HandleFunc("/api/v1/node/route", h.nodeRouteGet)
 	mux.HandleFunc("/api/v1/node/route/probe", h.nodeRouteProbe)
 	mux.HandleFunc("/api/v1/inbound/batch-toggle", h.inboundBatchToggle)
@@ -325,6 +328,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/subscription/reset", h.subscriptionReset)
 	mux.HandleFunc("/api/v1/subscription/reset-traffic", h.subscriptionResetTraffic)
 	mux.HandleFunc("/api/v1/subscription/traffic", h.subscriptionTraffic)
+	mux.HandleFunc("/api/v1/subscription/audit", h.subscriptionAudit)
 	mux.HandleFunc("/api/v1/subscription/source/list", h.remoteSourceList)
 	mux.HandleFunc("/api/v1/subscription/source/save", h.remoteSourceSave)
 	mux.HandleFunc("/api/v1/subscription/source/refresh", h.remoteSourceRefresh)
@@ -351,6 +355,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/inbound/chain/test", h.inboundChainTest)
 	mux.HandleFunc("/api/v1/inbound/reset-traffic", h.inboundResetTraffic)
 	mux.HandleFunc("/api/v1/inbound/regenerate", h.inboundRegenerate)
+	mux.HandleFunc("/api/v1/inbound/clone", h.inboundClone)
+	mux.HandleFunc("/api/v1/kernel/preview", h.kernelPreview)
 	mux.HandleFunc("/api/v1/inbound/share", h.inboundShare)
 	mux.HandleFunc("/api/v1/inbound/import", h.inboundImport)
 	mux.HandleFunc("/api/v1/inbound/external/update", h.inboundExternalUpdate)
@@ -373,6 +379,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/tunnel/batch-delete-with-forwards", h.tunnelBatchDeleteWithForwards)
 	mux.HandleFunc("/api/v1/tunnel/diagnose", h.tunnelDiagnose)
 	mux.HandleFunc("/api/v1/tunnel/diagnose/stream", h.tunnelDiagnoseStream)
+	mux.HandleFunc("/api/v1/tunnel/switch-events", h.tunnelSwitchEvents)
 	mux.HandleFunc("/api/v1/tunnel/update-order", h.tunnelUpdateOrder)
 	mux.HandleFunc("/api/v1/tunnel/batch-delete", h.tunnelBatchDelete)
 	mux.HandleFunc("/api/v1/tunnel/batch-redeploy", h.tunnelBatchRedeploy)

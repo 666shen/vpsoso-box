@@ -252,6 +252,15 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 	}
 	prevFiles := readFiles(runDir, req.Files)
 	fix := adapters[req.Type].fixFile
+	// Pre-flight syntax validation for real ELF xray/sing-box binaries on a temp
+	// staged config file BEFORE touching live files or restarting the kernel.
+	if req.Enabled && len(req.Files) > 0 {
+		if err := preflightValidateKernel(req.Type, mainBin, req.Files, fix); err != nil {
+			m.setErr(inst, err)
+			return m.state(req.Type, false), err
+		}
+	}
+	saveConfigSnapshot(runDir, prevFiles)
 	for _, f := range req.Files {
 		content := f.Content
 		if fix != nil {

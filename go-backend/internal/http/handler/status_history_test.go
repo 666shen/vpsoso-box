@@ -142,10 +142,13 @@ func TestPublicStatusHistoryRefusals(t *testing.T) {
 	}
 	seedStatusHistory(t, r)
 	h.statusHistory = &statusHistoryCache{} // forget the gate read while the page was off
-	for _, q := range []string{"node=1&range=30d", "node=abc", "node=0", "range=1h"} {
+	for _, q := range []string{"node=1&range=90d", "node=abc", "node=0", "range=1h"} {
 		if a, _ := historyRequest(t, h, "/api/v1/public/status/history?"+q); a.Code != 400 {
 			t.Fatalf("%s: %d %s", q, a.Code, a.Msg)
 		}
+	}
+	if a, _ := historyRequest(t, h, "/api/v1/public/status/history?node=1&range=30d"); a.Code != 0 {
+		t.Fatalf("30d range must be supported: %d %s", a.Code, a.Msg)
 	}
 
 	w := httptest.NewRecorder()

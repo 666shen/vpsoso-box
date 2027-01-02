@@ -703,6 +703,7 @@ func (h *Handler) openSubscription(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
+	h.recordSubPull(sub, r, format)
 	_, _ = w.Write([]byte(body))
 }
 

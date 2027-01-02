@@ -456,10 +456,10 @@ func TestOutboundIPPolicyKeepsLocalResolver(t *testing.T) {
 		t.Fatal(err)
 	}
 	servers := cfg["dns"].(map[string]interface{})["servers"].([]interface{})
-	if len(servers) != 2 || servers[0].(map[string]interface{})["tag"] != "flyx-local-resolver" || servers[1].(map[string]interface{})["tag"] != ipv4ResolverTag {
+	if len(servers) != 2 || servers[0].(map[string]interface{})["tag"] != "vpsoso-local-resolver" || servers[1].(map[string]interface{})["tag"] != ipv4ResolverTag {
 		t.Fatalf("policy resolvers must be added to the local one: %v", servers)
 	}
-	if cfg["route"].(map[string]interface{})["default_domain_resolver"] != "flyx-local-resolver" {
+	if cfg["route"].(map[string]interface{})["default_domain_resolver"] != "vpsoso-local-resolver" {
 		t.Fatal("automatic dialers must keep the local default resolver")
 	}
 }

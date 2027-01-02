@@ -1110,6 +1110,22 @@ export const deleteRemoteSource = (id: number, keepNodes: boolean) =>
   Network.post("/subscription/source/delete", { id, keepNodes });
 export const resetSubscriptionTraffic = (id: number) =>
   Network.post<SubscriptionItem>("/subscription/reset-traffic", { id });
+
+export interface SubAuditEntry {
+  at: number;
+  subId: number;
+  subName: string;
+  clientIp: string;
+  userAgent: string;
+  format: string;
+}
+
+export const getSubscriptionAudit = (id?: number) =>
+  Network.post<{
+    entries: SubAuditEntry[];
+    uniqueIp24h: number;
+    leakThreshold: number;
+  }>("/subscription/audit", id ? { id } : {});
 export interface SubPreview {
   items: SubPreviewItem[];
   total: number;
@@ -1273,17 +1289,73 @@ export interface InboundChainTestResult {
   totalLatencyMs?: number;
   outboundError?: string;
   suggestion?: string;
+  hops?: Array<{
+    id: number;
+    name: string;
+    nodeName?: string;
+    protocol: string;
+    external?: boolean;
+  }>;
+  egress?: {
+    targetId: number;
+    targetName: string;
+    external?: boolean;
+    egressIp?: string;
+    resolvedIp?: string;
+    region?: string;
+    tags?: string[];
+    error?: string;
+  };
 }
 export const testInboundChain = (data: {
   inboundId: number;
   outboundId?: number;
+  verifyEgress?: boolean;
 }) => Network.post<InboundChainTestResult>("/inbound/chain/test", data);
+
+export interface TunnelSwitchEvent {
+  at: number;
+  tunnelId: number;
+  ownerNodeId: number;
+  fromExitId: number;
+  toExitId: number;
+  toExitName: string;
+  latencyMs: number;
+  lossPct: number;
+  reason: string;
+}
+
+export const getTunnelSwitchEvents = (tunnelId?: number) =>
+  Network.post<TunnelSwitchEvent[]>(
+    "/tunnel/switch-events",
+    tunnelId ? { tunnelId } : {},
+  );
 export const toggleInbound = (id: number, enabled: boolean) =>
   Network.post("/inbound/toggle", { id, enabled });
 export const resetInboundTraffic = (id: number) =>
   Network.post("/inbound/reset-traffic", { id });
 export const regenerateInbound = (id: number) =>
   Network.post("/inbound/regenerate", { id });
+
+export const cloneInbound = (id: number, targetNodeIds: number[]) =>
+  Network.post<{
+    results: Array<{
+      nodeId: number;
+      nodeName?: string;
+      ok: boolean;
+      inboundId?: number;
+      port?: number;
+      message?: string;
+    }>;
+  }>("/inbound/clone", { id, targetNodeIds });
+
+export const previewKernelConfig = (id: number) =>
+  Network.post<{
+    kernelId: number;
+    kernelType: string;
+    version: string;
+    files: Array<{ name: string; content: string }>;
+  }>("/kernel/preview", { id });
 export const importInbounds = (
   links: string,
   relayOnly: boolean,
@@ -1399,7 +1471,7 @@ export interface PublicStatusNode {
 }
 
 /** GET /public/status/history?node=&range= (node is PublicStatusNode.id). */
-export type PublicStatusRange = "live" | "1h" | "6h" | "24h" | "7d";
+export type PublicStatusRange = "live" | "1h" | "6h" | "24h" | "7d" | "30d";
 
 export interface PublicStatusMetricPoint {
   t: number;
@@ -1464,6 +1536,10 @@ export interface PublicStatus {
   groupBy?: "group" | "region";
   /** Default desktop card columns ("auto" | "2".."6"). */
   columns?: string;
+  /** Optional announcement banner shown on top of the public status page. */
+  notice?: string;
+  /** Whether to show aggregate asset valuation bar. */
+  showAssets?: boolean;
   nodes: PublicStatusNode[];
   totals: {
     nodes: number;
@@ -1478,6 +1554,9 @@ export interface PublicStatus {
 
 export const getPublicStatus = () =>
   Network.get<PublicStatus>("/public/status");
+
+export const resetNodeLatencyHistory = (id?: number) =>
+  Network.post("/node/latency/reset-history", id ? { id } : {});
 
 // ---------------------------------------------------------------- status page themes
 
@@ -1625,7 +1704,7 @@ export const deleteGatewayRoute = (id: number) =>
 export const controlGateway = (
   nodeId: number,
   service: "nginx" | "caddy" | "all",
-  action: "start" | "stop" | "restart" | "reload",
+  action: "start" | "stop" | "restart" | "reload" | "upgrade_caddy",
 ) => Network.post<unknown>("/gateway/control", { nodeId, service, action });
 
 export const applyGateway = (nodeId: number, dryRun = false) =>

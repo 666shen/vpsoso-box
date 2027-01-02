@@ -1,7 +1,13 @@
 import type * as React from "react";
 
 import { useLayoutEffect, useRef, useState } from "react";
-import { MoreHorizontal, Search, X } from "lucide-react";
+import {
+  CheckSquare,
+  ListChecks,
+  MoreHorizontal,
+  Search,
+  X,
+} from "lucide-react";
 
 import { AnimatedPage } from "@/components/animated-page";
 import { Button } from "@/shadcn-bridge/heroui/button";
@@ -249,7 +255,17 @@ export function PageToolbar({
       )}
       {children}
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
-        {actions.length > 0 && (
+        {actions.length === 1 ? (
+          <button
+            className="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-content1 px-2.5 text-xs font-medium text-default-700 shadow-[0_1px_2px_rgba(30,64,120,0.04)] transition-all hover:border-primary/45 hover:bg-primary/5 hover:text-primary disabled:pointer-events-none disabled:opacity-45"
+            disabled={actions[0].disabled}
+            type="button"
+            onClick={actions[0].onPress}
+          >
+            <ListChecks className="h-3.5 w-3.5 text-primary" />
+            <span>{actions[0].label}</span>
+          </button>
+        ) : actions.length > 1 ? (
           <Dropdown placement="bottom-end">
             <DropdownTrigger>
               <button
@@ -274,7 +290,7 @@ export function PageToolbar({
               ))}
             </DropdownMenu>
           </Dropdown>
-        )}
+        ) : null}
         {primary && (
           <Button
             className="h-8 shrink-0"
@@ -316,7 +332,7 @@ export function ToolbarButton({
   );
 }
 
-/** Bar shown while picking items for a batch action. */
+/** Sleek frosted Aurora Glass bar shown while picking items for a batch action. */
 export function SelectionBar({
   count,
   allSelected,
@@ -330,26 +346,61 @@ export function SelectionBar({
   actions: PageAction[];
   onExit: () => void;
 }) {
+  const normalActions = actions.filter((a) => !a.danger);
+  const dangerActions = actions.filter((a) => a.danger);
+
   return (
-    <div className="phone-sticky-bar sticky top-0 z-10 mb-2 flex flex-wrap items-center gap-2 border-b border-divider bg-background py-2">
-      <span className="text-sm text-default-600">已选 {count} 个</span>
-      <div className="ml-auto flex flex-wrap justify-end gap-2">
-        <Button size="sm" variant="flat" onPress={onToggleAll}>
+    <div className="phone-sticky-bar sticky top-2 z-20 mb-3 flex flex-wrap items-center gap-2 rounded-2xl border border-primary/25 bg-white/85 px-3.5 py-2.5 shadow-[0_8px_24px_rgba(30,64,120,0.08)] backdrop-blur-md dark:border-primary/30 dark:bg-slate-900/85">
+      <div className="flex items-center gap-2">
+        <span className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-primary/12 px-2.5 text-xs font-semibold text-primary">
+          <CheckSquare className="h-3.5 w-3.5" />
+          已选 <span className="tabular-nums">{count}</span> 项
+        </span>
+        <button
+          className="h-7 rounded-lg border border-border bg-content1 px-2.5 text-xs font-medium text-default-600 transition hover:border-primary/40 hover:text-foreground"
+          type="button"
+          onClick={onToggleAll}
+        >
           {allSelected ? "取消全选" : "全选"}
-        </Button>
-        {actions.map((a) => (
-          <Button
+        </button>
+      </div>
+
+      <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+        {normalActions.map((a) => (
+          <button
             key={a.key}
-            color={a.danger ? "danger" : "default"}
-            isDisabled={a.disabled || count === 0}
-            size="sm"
-            variant="flat"
-            onPress={a.onPress}
+            className="h-7 rounded-lg border border-border bg-content1 px-2.5 text-xs font-medium text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition hover:border-primary/45 hover:bg-primary/5 hover:text-primary disabled:pointer-events-none disabled:opacity-40"
+            disabled={a.disabled || count === 0}
+            type="button"
+            onClick={a.onPress}
           >
             {a.label}
-          </Button>
+          </button>
         ))}
-        <Button size="sm" variant="light" onPress={onExit}>
+
+        {dangerActions.length > 0 && (
+          <>
+            <span className="mx-0.5 hidden h-4 w-px bg-divider sm:inline-block" />
+            {dangerActions.map((a) => (
+              <button
+                key={a.key}
+                className="h-7 rounded-lg border border-danger/25 bg-danger/10 px-2.5 text-xs font-medium text-danger transition hover:bg-danger/20 disabled:pointer-events-none disabled:opacity-40"
+                disabled={a.disabled || count === 0}
+                type="button"
+                onClick={a.onPress}
+              >
+                {a.label}
+              </button>
+            ))}
+          </>
+        )}
+
+        <Button
+          className="ml-0.5 h-7 min-w-0 px-3 text-xs font-medium"
+          color="primary"
+          size="sm"
+          onPress={onExit}
+        >
           完成
         </Button>
       </div>

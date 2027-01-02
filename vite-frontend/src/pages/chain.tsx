@@ -359,6 +359,61 @@ function ChainDiagBanner({ diag }: { diag: InboundChainTestResult }) {
           </div>
         )}
       </div>
+      {diag.hops && diag.hops.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-content1/80 px-2.5 py-1.5 text-[11px]">
+          <span className="font-semibold text-default-500">链路拓扑：</span>
+          <span className="rounded bg-default-100 px-1.5 py-0.5 text-default-600">
+            用户
+          </span>
+          {diag.hops.map((hop, idx) => (
+            <span
+              key={`${hop.id}-${idx}`}
+              className="inline-flex items-center gap-1.5"
+            >
+              <ArrowRight className="h-3 w-3 text-default-400" />
+              <span className="rounded border border-primary/25 bg-primary/5 px-1.5 py-0.5 font-medium text-foreground">
+                {hop.nodeName ? `${hop.nodeName} · ` : ""}
+                {hop.name} ({hop.protocol.toUpperCase()})
+              </span>
+            </span>
+          ))}
+        </div>
+      )}
+      {diag.egress && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-success/25 bg-success/5 px-2.5 py-1.5 text-[11px]">
+          <span className="font-semibold text-success-700 dark:text-success">
+            真实落地验证 ({diag.egress.targetName})：
+          </span>
+          {diag.egress.error ? (
+            <span className="text-danger">{diag.egress.error}</span>
+          ) : (
+            <>
+              {diag.egress.egressIp && (
+                <span className="rounded bg-content1 px-1.5 py-0.5 font-mono text-foreground">
+                  出口 IP: {diag.egress.egressIp}
+                  {diag.egress.resolvedIp &&
+                  diag.egress.resolvedIp !== diag.egress.egressIp
+                    ? ` (${diag.egress.resolvedIp})`
+                    : ""}
+                </span>
+              )}
+              {diag.egress.region && (
+                <span className="rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary">
+                  {diag.egress.region}
+                </span>
+              )}
+              {(diag.egress.tags ?? []).map((t) => (
+                <span
+                  key={t}
+                  className="rounded bg-success/15 px-1.5 py-0.5 font-medium text-success-700 dark:text-success"
+                >
+                  {t}
+                </span>
+              ))}
+            </>
+          )}
+        </div>
+      )}
       {diag.suggestion && (
         <div className="rounded-lg bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning-700 dark:text-warning">
           排查建议：{diag.suggestion}
@@ -717,6 +772,7 @@ export default function ChainPage() {
     inboundId: number,
     outboundId?: number,
     forEditor = false,
+    verifyEgress = false,
   ) => {
     if (!inboundId) {
       toast.error("请先选择一个入站节点");
@@ -725,7 +781,11 @@ export default function ChainPage() {
     }
     setTestingId(inboundId);
     try {
-      const res = await testInboundChain({ inboundId, outboundId });
+      const res = await testInboundChain({
+        inboundId,
+        outboundId,
+        verifyEgress,
+      });
 
       if (res.code === 0 && res.data) {
         if (forEditor) {
@@ -1129,10 +1189,31 @@ export default function ChainPage() {
                                   item.id,
                                   item.outboundId || undefined,
                                   false,
+                                  false,
                                 )
                               }
                             >
                               测试链路
+                            </Button>
+                            <Button
+                              color="success"
+                              isLoading={testingId === item.id}
+                              size="sm"
+                              startContent={
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                              }
+                              title="验证最终落地真实出口 IP 与 AI/流媒体解锁状态"
+                              variant="flat"
+                              onPress={() =>
+                                void runDiagnostic(
+                                  item.id,
+                                  item.outboundId || undefined,
+                                  false,
+                                  true,
+                                )
+                              }
+                            >
+                              验落地
                             </Button>
                             <Button
                               color="primary"

@@ -473,8 +473,9 @@ func (h *Handler) inboundChainTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		InboundID  int64 `json:"inboundId"`
-		OutboundID int64 `json:"outboundId"`
+		InboundID    int64 `json:"inboundId"`
+		OutboundID   int64 `json:"outboundId"`
+		VerifyEgress bool  `json:"verifyEgress"`
 	}
 	if err := decodeJSON(r.Body, &req); err != nil {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
@@ -575,6 +576,86 @@ func (h *Handler) inboundChainTest(w http.ResponseWriter, r *http.Request) {
 					out["totalLatencyMs"] = inMs + ms
 				}
 			}
+		}
+	}
+
+	// Multi-hop topology chain trace (A -> B -> C ...)
+	if targetID > 0 {
+		type hopSummary struct {
+			ID       int64  `json:"id"`
+			Name     string `json:"name"`
+			NodeName string `json:"nodeName,omitempty"`
+			Protocol string `json:"protocol"`
+			External bool   `json:"external,omitempty"`
+		}
+		hops := []hopSummary{{
+			ID:       inRow.ID,
+			Name:     inRow.Name,
+			NodeName: asString(out["nodeName"]),
+			Protocol: inRow.Protocol,
+		}}
+		seen := map[int64]bool{inRow.ID: true}
+		curID := targetID
+		var finalTarget *model.NodeInbound
+		for depth := 0; depth < 6 && curID > 0 && !seen[curID]; depth++ {
+			seen[curID] = true
+			tRow, terr := h.repo.GetNodeInbound(curID)
+			if terr != nil || tRow == nil {
+				break
+			}
+			finalTarget = tRow
+			tNodeName := ""
+			if !isExternalInbound(tRow) {
+				if tn, _ := h.repo.GetNodeByID(tRow.NodeID); tn != nil {
+					tNodeName = tn.Name
+				}
+			}
+			hops = append(hops, hopSummary{
+				ID:       tRow.ID,
+				Name:     tRow.Name,
+				NodeName: tNodeName,
+				Protocol: tRow.Protocol,
+				External: isExternalInbound(tRow),
+			})
+			curID = tRow.OutboundID
+		}
+		out["hops"] = hops
+
+		// Optional landing egress IP / ASN / AI & streaming unlock verification
+		if req.VerifyEgress && finalTarget != nil {
+			egress := map[string]interface{}{
+				"targetId":   finalTarget.ID,
+				"targetName": finalTarget.Name,
+				"external":   isExternalInbound(finalTarget),
+			}
+			if !isExternalInbound(finalTarget) {
+				if tn, _ := h.repo.GetNodeByID(finalTarget.NodeID); tn != nil && tn.Status == 1 {
+					egress["egressIp"] = firstNonEmpty(strings.TrimSpace(tn.ServerIPV4.String), strings.TrimSpace(tn.ServerIP))
+					egress["region"] = tn.EffectiveRegion()
+					if ures, uerr := h.wsServer.SendCommand(tn.ID, "NodeUnlockProbe", map[string]interface{}{}, unlockProbeTimeout); uerr == nil && ures.Data != nil {
+						egress["unlock"] = ures.Data
+						if tags, ok := ures.Data["tags"]; ok {
+							egress["tags"] = tags
+						}
+						if ipVal, ok := ures.Data["ip"].(string); ok && ipVal != "" {
+							egress["egressIp"] = ipVal
+						}
+					} else if uerr != nil {
+						egress["error"] = "落地机解锁探测失败: " + uerr.Error()
+					}
+				} else {
+					egress["error"] = "最终落地服务器离线，无法探测解锁"
+				}
+			} else {
+				host := firstNonEmpty(strings.TrimSpace(finalTarget.ShareHost), finalTarget.Listen)
+				egress["egressIp"] = host
+				if host != "" {
+					if addrs, lerr := net.DefaultResolver.LookupHost(r.Context(), host); lerr == nil && len(addrs) > 0 {
+						egress["resolvedIp"] = addrs[0]
+					}
+				}
+			}
+			out["egress"] = egress
 		}
 	}
 
